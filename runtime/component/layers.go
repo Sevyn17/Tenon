@@ -43,21 +43,15 @@ type LayeredConfig interface {
 	Layers(ctx context.Context) ([]ConfigLayer, error)
 }
 
-// 来源标记（ConfigLayer.Origin）。脱敏跟来源走，不跟层的位置走：
-// 用户来源不脱敏，项目来源脱敏（18 方案第七节）。
-const (
-	OriginUser    = "user"
-	OriginProject = "project"
-)
+// 来源标记（ConfigLayer.Origin）。只有用户层：不读工作目录里的项目配置（docs/89 K1）。
+const OriginUser = "user"
 
 // ConfigLayer 一层配置。
 type ConfigLayer struct {
-	// Name 层名，explain 和报错用，如 "user"、"project"。
+	// Name 层名，explain 和报错用，如 "user"。
 	Name string
-	// Origin 来源：OriginUser 或 OriginProject。组件按它决定脱敏，不按层的先后。
+	// Origin 来源（OriginUser，或提供方自定的标记）。
 	Origin string
-	// Trusted 由提供方判定。组件只认这个标记，不自己判断项目受不受信。
-	Trusted bool
 	// Where 出错时指给用户看的位置（文件路径、"数据库 xxx"）；可空。
 	Where string
 	// Values 与格式无关的配置值，key 是文件标识（"hooks"、"permissions"、"mcp"）。

@@ -48,19 +48,7 @@ const (
 	ServiceHost    = ext.ServiceHost    // *host.Host（DB / New / Child 在装配后由应用填好）
 	ServiceUI      = ext.ServiceUI      // UI
 	ServiceWorkdir = ext.ServiceWorkdir // string：工作目录绝对路径
-	// ServiceTrust bool：项目是否受信（plugin-switch-plan §3.3）。不受信时插件不读项目 .tenon 下的配置；
-	// 未预置时按受信处理（测试 / 嵌入方）。
-	ServiceTrust = ext.ServiceTrust
 )
-
-// ProjectTrusted 取 service:trust；插件须在 Requires 里写 "?service:trust"。
-func ProjectTrusted(cx *component.Registrar) bool {
-	v, ok, err := component.UseOptional[bool](cx, ServiceTrust)
-	if err != nil {
-		return false // 类型不符等异常按不受信处理
-	}
-	return !ok || v
-}
 
 // ToolsEntry 一条工具登记，按 Order、再按插件名排列（决定工具在请求里的顺序）。
 //
@@ -296,5 +284,4 @@ func Collect(asm *component.Assembly) (*Collected, error) {
 var (
 	KeyUI      = ext.NewKey[UI](ext.ServiceUI)
 	KeyWorkdir = ext.NewKey[string](ext.ServiceWorkdir)
-	KeyTrust   = ext.NewKey[bool](ext.ServiceTrust)
 )

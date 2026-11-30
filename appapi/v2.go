@@ -87,7 +87,7 @@ func registerCommands(m map[string]handler) {
 }
 
 // 握手、会话、档位、工件、插件、工作区等基础命令（实现在本文件）。其余模块的命令在各自文件的 init 里登记：
-// interact.go、queue.go、mode_edit.go、packages.go、changes.go、skills.go、mcp.go、trust.go。
+// interact.go、queue.go、mode_edit.go、packages.go、changes.go、skills.go、mcp.go。
 func init() {
 	registerCommands(map[string]handler{
 		"hello":             bind((*App).Hello),
@@ -227,7 +227,7 @@ func (v *App) Hello(_ context.Context, in wire.HelloArgs) (wire.HelloResult, err
 		ws = o.Host.Workspace
 	}
 	return wire.HelloResult{Protocol: wire.Protocol, Server: appid.Name(), Principal: LocalPrincipal,
-		Capabilities: v.capabilities(), Model: o.Model, Workdir: o.Workdir, Trusted: o.Trusted, MaxOutput: MaxWireText,
+		Capabilities: v.capabilities(), Model: o.Model, Workdir: o.Workdir, MaxOutput: MaxWireText,
 		Workspace: ws, WorkspaceID: wire.WorkspaceID(ws), Extensions: v.extInfos()}, nil
 }
 
@@ -261,9 +261,6 @@ func (v *App) capabilities() []string {
 		// reload（客户端改进 M3）：工作区管理器能在当前目录上重建运行时（workspace.reload）。CLI 没有管理器，不报。
 		if _, ok := o.Workspaces.(Reloader); ok {
 			out = append(out, "reload")
-			if _, ok := o.Workspaces.(Truster); ok { // 客户端改进 M11：界面里信任项目（trust.go）
-				out = append(out, CapWorkspaceTrust)
-			}
 			if _, ok := o.Workspaces.(PackageManager); ok { // 客户端改进 M11 配置T22：插件包管理（packages.go）
 				out = append(out, CapPackagesManage)
 			}
@@ -1577,7 +1574,19 @@ func (v *App) selfWorkspace() wire.WorkspaceInfo {
 	if key == "" {
 		key = v.o.Workdir
 	}
-	return wire.WorkspaceInfo{ID: wire.WorkspaceID(key), Path: v.o.Workdir, Name: filepath.Base(v.o.Workdir), Trusted: v.o.Trusted, Current: true}
+	return wire.WorkspaceInfo{ID: wire.WorkspaceID(key), Path: v.o.Workdir, Name: filepath.Base(v.o.Workdir), Current: true}
+}
+
+// currentWorkspace 管理器列表里的当前工作区；列不出来时按本 App 的目录拼一个。
+func (v *App) currentWorkspace() wire.WorkspaceInfo {
+	if v.o.Workspaces != nil {
+		for _, w := range v.o.Workspaces.List() {
+			if w.Current {
+				return w
+			}
+		}
+	}
+	return v.selfWorkspace()
 }
 
 // Locate session.locate（Mortise docs/72 B2）：会话所属工作区；给了 entry 时报它所在回合与是否已被回退。
@@ -1773,7 +1782,7 @@ func (v *App) ModeList(_ context.Context, _ wire.Empty) (wire.ModeListResult, er
 	}
 	out := wire.ModeListResult{Modes: []wire.ModeInfo{}}
 	for _, d := range m.List() {
-		out.Modes = append(out.Modes, wire.ModeInfo{ID: d.ID, Label: d.Label, Short: d.Short, Builtin: d.Builtin, Project: d.Project, Widened: d.Widened,
+		out.Modes = append(out.Modes, wire.ModeInfo{ID: d.ID, Label: d.Label, Short: d.Short, Builtin: d.Builtin, Widened: d.Widened,
 			Description: d.Description})
 	}
 	// default（客户端改进 M10）：只给 modes 里有的 id，客户端可以直接拿它去 modes 里找标签。
@@ -2027,7 +2036,7 @@ func (v *App) PluginsSet(_ context.Context, in wire.PluginsSetArgs) (wire.Plugin
 		}
 	}
 	if scope == nil {
-		return wire.PluginsSetResult{}, invalid("scope must be user or project, got %q", in.Scope)
+		return wire.PluginsSetResult{}, invalid("scope must be user, got %q", in.Scope)
 	}
 	if !scope.Writable {
 		return wire.PluginsSetResult{}, Errorf(wire.CodeDenied, "%s", scope.Reason)
@@ -2037,13 +2046,6 @@ func (v *App) PluginsSet(_ context.Context, in wire.PluginsSetArgs) (wire.Plugin
 	}
 	if in.Enabled != nil && !*in.Enabled && slices.Contains(v.o.Profile.Mandatory, in.Name) {
 		return wire.PluginsSetResult{}, invalid("%s is mandatory and cannot be disabled", in.Name)
-	}
-	if in.Scope == "project" {
-		for _, k := range pr.Denied()[in.Name] {
-			if _, ok := in.Config[k]; ok {
-				return wire.PluginsSetResult{}, Errorf(wire.CodeDenied, "project profile cannot set %s.%s (endpoints, credentials and storage locations are user-level only)", in.Name, k)
-			}
-		}
 	}
 	set := map[string]any{}
 	for k, val := range in.Config {

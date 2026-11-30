@@ -105,8 +105,6 @@ type ModeDef struct {
 	// 2026-11-12（M6）：核查后不改——不是「同一事实两处存储」的隐患，而是
 	// 「内部来源字符串」与「对外布尔」两个用途。删 Builtin 会让前端协议丢字段。
 	Builtin bool
-	// Project 来自受信项目的 .tenon/modes（放宽时首次选用须用户确认，§9.6）。
-	Project bool
 	// Items 按权限项取值（§9.4）：键是项 id。取不到的项由判定方回落到建议值。
 	Items map[string]ItemSetting
 	// Root 继承链上最近的内置档位（内置档位就是自己）；链上没有内置档位时为空，
@@ -132,7 +130,7 @@ func (d *ModeDef) SandboxLevel() toolhub.SandboxMode {
 	return toolhub.SandboxWorkspaceWrite
 }
 
-// Registry 全部档位。Dirs 依次为用户级、项目级目录（后者同名覆盖前者）。
+// Registry 全部档位。Dirs 是自定义档位目录（用户级，见 ModeDirs）。
 type Registry struct {
 	Dirs []string
 
@@ -158,8 +156,7 @@ func (r *Registry) load() error {
 		files[id], src[id], builtin[id] = ModeFile{Name: builtinMeta[id][0], Description: builtinMeta[id][1]}, "builtin", true
 	}
 	stamps := map[string]time.Time{}
-	project := map[Mode]bool{}
-	for di, dir := range r.Dirs {
+	for _, dir := range r.Dirs {
 		if dir == "" {
 			continue
 		}
@@ -197,13 +194,7 @@ func (r *Registry) load() error {
 			if fi, err := e.Info(); err == nil {
 				stamps[p] = fi.ModTime()
 			}
-			isProject := di > 0 // Dirs[0] 用户级，其后是项目级（见 ModeDirs）
-			if _, dup := files[id]; dup && isProject && !project[id] {
-				// 项目档位不能顶替用户自己的同名档位：用户写的 strict 被项目改成 full，用户察觉不到。
-				return fmt.Errorf("permission: %s：项目档位与用户档位 %s 同名，不能覆盖，请改名", p, id)
-			}
 			files[id], src[id] = f, p
-			project[id] = isProject
 		}
 	}
 	defs := map[Mode]*ModeDef{}
@@ -212,7 +203,7 @@ func (r *Registry) load() error {
 		if err != nil {
 			return fmt.Errorf("permission: 档位 %s（%s）：%w", id, src[id], err)
 		}
-		d.Source, d.Builtin, d.File, d.Project = src[id], builtin[id], files[id], project[id]
+		d.Source, d.Builtin, d.File = src[id], builtin[id], files[id]
 		defs[id] = d
 	}
 	r.mu.Lock()

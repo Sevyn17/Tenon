@@ -7,7 +7,7 @@
 // 存储实现已迁出框架（docs/02 - 开发管理/20）。
 //
 // 整个应用就是：tenon.New 装配 → Start → App.API() 交给 transport/web，静态文件用框架的前端（tenon/web）。
-// 产品级的东西（profile 分层、项目信任、工作区切换）在 apphost 里，这里都没有用。
+// 产品级的东西（profile 分层、工作区切换）在 apphost 里，这里都没有用。
 package main
 
 import (
@@ -31,21 +31,20 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:0", "监听地址（只允许回环地址）")
 	base := flag.String("base", os.Getenv("TENON_BASE_URL"), "OpenAI 兼容端点（空 = 用内置模型目录）")
 	model := flag.String("model", os.Getenv("TENON_MODEL"), "模型名或别名（空 = 组件缺省）")
-	trust := flag.Bool("trust", false, "信任工作目录（读其中的 .tenon 配置、钩子、MCP）")
 	flag.Parse()
-	if err := run(*dir, *addr, *base, *model, *trust); err != nil {
+	if err := run(*dir, *addr, *base, *model); err != nil {
 		fmt.Fprintln(os.Stderr, "web-server:", err)
 		os.Exit(1)
 	}
 }
 
-func run(dir, addr, base, model string, trust bool) error {
+func run(dir, addr, base, model string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
 	db := memstore.New()
 	opts := []tenon.Option{std.Default(), tenon.WithStore(db), tenon.WithWorkdir(dir),
-		tenon.WithProjectTrust(trust), tenon.WithProtocolUI()}
+		tenon.WithProtocolUI()}
 	cfg := map[string]any{}
 	if base != "" {
 		cfg["base_url"] = base

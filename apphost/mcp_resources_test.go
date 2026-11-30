@@ -288,8 +288,8 @@ func TestMCPIdleReclaim(t *testing.T) {
 	waitUntil(t, "全局实例没有引用后回收", func() bool { n, _ := instancesOf(wm, "g"); return n == 0 })
 }
 
-// 未受信项目的 <数据目录>/mcp.toml 不加载（不起进程、不列出）；受信后作为该工作区的定义生效。
-func TestMCPUntrustedProjectNotLoaded(t *testing.T) {
+// 工作目录里的 <数据目录>/mcp.toml 在任何工作区都不加载（不起进程、不列出，docs/89 K1）。
+func TestMCPProjectFileNeverLoaded(t *testing.T) {
 	pids := filepath.Join(t.TempDir(), "p")
 	e := newMCPEnv(t, "")
 	for _, dir := range []string{e.a, e.b} {
@@ -301,31 +301,21 @@ func TestMCPUntrustedProjectNotLoaded(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := SaveTrust(ProjectKey(e.b), Trusted); err != nil {
-		t.Fatal(err)
-	}
 	wm := e.open(t, time.Hour)
-	if wm.Current().Runtime.Trusted {
-		t.Fatal("A 不应受信")
-	}
-	if got := mcpTools(t, wm); len(got) != 0 {
-		t.Fatalf("未受信项目的 mcp.toml 不应加载：%v", got)
-	}
-	if st := mcpService(t, wm).Servers(); len(st) != 0 {
-		t.Fatalf("未受信项目的服务不应列出：%+v", st)
+	for i, dir := range []string{e.a, e.b} {
+		if i > 0 {
+			if _, err := wm.Open(context.Background(), dir); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := mcpTools(t, wm); len(got) != 0 {
+			t.Fatalf("%s：项目 mcp.toml 不应加载：%v", dir, got)
+		}
+		if st := mcpService(t, wm).Servers(); len(st) != 0 {
+			t.Fatalf("%s：项目服务不应列出：%+v", dir, st)
+		}
 	}
 	if n := starts(t, pids); n != 0 {
-		t.Fatalf("未受信项目的服务不应启动，启动了 %d 次", n)
-	}
-	if _, err := wm.Open(context.Background(), e.b); err != nil {
-		t.Fatal(err)
-	}
-	if got := mcpTools(t, wm); !slices.Equal(got, []string{"mcp__p__p_tool"}) {
-		t.Fatalf("受信项目的服务应生效：%v", got)
-	}
-	st := mcpService(t, wm).Servers()
-	if len(st) != 1 || st[0].Source != mcp.SourceProject || st[0].Scope != mcp.ScopeWorkspace ||
-		st[0].Instance.Workspace != WorkspaceKey(e.b) {
-		t.Fatalf("项目定义应按工作区分配（scope=global 无效）：%+v", st)
+		t.Fatalf("项目服务不应启动，启动了 %d 次", n)
 	}
 }

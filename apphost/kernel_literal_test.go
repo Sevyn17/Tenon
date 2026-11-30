@@ -12,7 +12,7 @@ func TestBuildAppKernelWithoutStart(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("TENON_HOME", t.TempDir())
 	r, err := Start(StartOptions{Flags: Flags{Workdir: root, Yes: true, MaxSteps: -1},
-		App: AppOptions{MaxSteps: -1, ModesWorkdir: root}})
+		App: AppOptions{MaxSteps: -1}})
 	if err != nil {
 		t.Fatal(err)
 	}

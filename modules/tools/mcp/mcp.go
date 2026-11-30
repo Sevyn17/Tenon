@@ -140,9 +140,8 @@ const (
 
 // 定义来源（Server.Source）。
 const (
-	SourceUser    = "user"
-	SourceProject = "project"
-	SourceConfig  = "config"
+	SourceUser   = "user"
+	SourceConfig = "config"
 	// SourcePackage 插件包来源的前缀，完整写法 "package:<包名>"。
 	SourcePackage = "package:"
 )

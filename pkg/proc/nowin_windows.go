@@ -11,7 +11,7 @@ import (
 const createNoWindow = 0x08000000
 
 // NoWindow 让 cmd 启动时不弹控制台窗口：GUI 进程启动命令行子进程时，系统默认为它新建 conhost，
-// 用户会看到黑窗一闪（2026-11-26 Mortise 桌面端启动时 checkpoint 的 git rev-parse）。
+// 用户会看到黑窗一闪（2026-11-26 产品桌面端启动时 checkpoint 的 git rev-parse）。
 // 只用于输出走管道、不需要控制台的后台子进程；终端 / pty 不要用。
 // 合并已有的 SysProcAttr（Token、CmdLine 与其他 CreationFlags 保留），与 Group / SetTree / 沙箱的调用顺序无关。
 // 非 Windows 为空操作。

@@ -21,7 +21,7 @@ type plug struct{}
 func init() { component.Register("skills", func() component.Component { return &plug{} }) }
 
 func (*plug) Meta() component.Meta {
-	return component.Meta{Name: "skills", Version: "0.1.0", Description: "Skills: discover reusable instructions and load them into the system prompt on demand", Effects: []string{component.EffectTools, component.EffectSystemPrompt}, Requires: []string{assemble.ServiceWorkdir, assemble.ServiceUI, "?" + assemble.ServiceTrust, "?" + pkgs.Service},
+	return component.Meta{Name: "skills", Version: "0.1.0", Description: "Skills: discover reusable instructions and load them into the system prompt on demand", Effects: []string{component.EffectTools, component.EffectSystemPrompt}, Requires: []string{assemble.ServiceWorkdir, assemble.ServiceUI, "?" + pkgs.Service},
 		Provides: []string{ServiceName}}
 }
 
@@ -34,7 +34,7 @@ func (*plug) Setup(cx *component.Registrar) error {
 	if err != nil {
 		return err
 	}
-	// 插件包的技能目录排在内置根之后（同名技能项目 / 用户级优先）。
+	// 插件包的技能目录排在内置根之后（同名技能用户级优先）。
 	ps, err := pkgs.From(cx)
 	if err != nil {
 		return err
@@ -50,7 +50,7 @@ func (*plug) Setup(cx *component.Registrar) error {
 	}
 	// 技能索引装配期扫一次，各会话共用（工具与系统块读同一份）。启停记录每次建会话时重读（state.go），
 	// 所以 skills.setEnabled 之后新会话就按新记录，不用重建运行时。
-	s := NewSkillsPackages(root, assemble.ProjectTrusted(cx), extra) // 不受信项目不读项目技能（审查 P1-4）
+	s := NewSkillsPackages(root, extra)
 	for _, w := range s.Warnings {
 		ui.Warn("技能", w)
 	}

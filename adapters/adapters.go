@@ -28,15 +28,6 @@ type Parts struct {
 	Blobs  toolhub.Artifacts // 可空：工件存储
 	// Workdir 工作目录（登记的适配用，如 std 的 workspace.files）；空 = 不提供文件列表。
 	Workdir string
-	// Approvals 项目档位放宽权限的确认记录；nil = 不记，每次都要确认。
-	Approvals ModeApprovals
-}
-
-// ModeApprovals 项目档位放宽权限的确认记录：记在哪由应用决定（apphost 记在 ~/.tenon/trust.toml，按项目）。
-// widened 是放宽清单（顿号连接）；清单变了要重新确认。
-type ModeApprovals interface {
-	Approved(mode, widened string) bool
-	Approve(mode, widened string) error
 }
 
 // Adapter 登记的协议适配：按装配结果填 o 里还没设的能力。

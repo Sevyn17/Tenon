@@ -80,7 +80,6 @@ type HelloResult struct {
 	Capabilities []string  `json:"capabilities"`
 	Model        string    `json:"model"`
 	Workdir      string    `json:"workdir"`
-	Trusted      bool      `json:"trusted"`
 	MaxOutput    int       `json:"max_output"` // tool_result 线上截断阈值（字节）
 	// Workspace 当前工作区的键（与 SessionInfo.workspace 同一个值，客户端改进 M7）：缺省列表只列这个工作区的会话。
 	// 空 = 宿主不按工作区分（CLI 等），列表不过滤。
@@ -337,7 +336,6 @@ type WorkspaceInfo struct {
 	ID      string `json:"id"`
 	Path    string `json:"path"` // 绝对路径
 	Name    string `json:"name"` // 最后一级目录名
-	Trusted bool   `json:"trusted,omitempty"`
 	Current bool   `json:"current,omitempty"`
 	// OpenedAt 最近一次打开（毫秒）；0 = 没记录。
 	OpenedAt int64 `json:"opened_at,omitempty"`
@@ -398,97 +396,22 @@ type WorkspaceReloadResult struct {
 	Workspace WorkspaceInfo `json:"workspace"`
 }
 
-// 项目信任级别（workspace.trust 的 level；trust.toml 里的取值）。
-const (
-	TrustTrusted   = "trusted"
-	TrustUntrusted = "untrusted"
-)
-
-// WorkspaceTrustPreviewResult workspace.trustPreview：当前工作区受信后会生效的项目配置（只读空跑，不启动任何东西），
-// 以及当前的信任状态。已受信时列的是正在生效的内容。hello 能力 workspace.trust。
-type WorkspaceTrustPreviewResult struct {
-	Root string `json:"root"` // 工作区目录
-	// Key 信任范围：信任记录记在这个目录上（向上找到的 git 根，找不到就是工作区目录本身），其下所有子目录都继承。
-	Key     string `json:"key"`
-	Trusted bool   `json:"trusted"` // 当前运行时是否受信
-	// Level 当前适用的信任记录（最近的上级记录）：trusted / untrusted；空 = 没有记录（界面里按不受信）。
-	Level string `json:"level,omitempty"`
-	Why   string `json:"why,omitempty"` // 当前信任结果的来由（trust.toml、命令行 -trust-project、无记录……）
-	// Forced 启动参数强制受信（-trust-project / -project-hooks）：改信任记录对本次运行不起作用。
-	Forced bool `json:"forced,omitempty"`
-	// Files 受信后会被读取的项目配置文件与插件包目录（相对 root，/ 分隔）。
-	Files      []string         `json:"files"`
-	MCPServers []TrustMCPServer `json:"mcp_servers"`
-	Hooks      []TrustHook      `json:"hooks"`
-	// WidenedModes 项目 modes 目录里放宽了权限的档位。信任后首次选用（或作为缺省档位）仍要单独确认一次（approved = 已确认过同一放宽清单）。
-	WidenedModes []TrustMode `json:"widened_modes"`
-	// DefaultMode 项目 permissions.toml 设的新会话缺省档位；空 = 没设。
-	DefaultMode string               `json:"default_mode,omitempty"`
-	Packages    []TrustPackage       `json:"packages"` // 项目插件包
-	Plugins     []TrustPluginSetting `json:"plugins"`  // 项目 profile.toml 的插件开关与配置
-	// Notes 读取中的问题与提示（文件解析失败、负责的插件没开、按受信读配置会失败等），给人看。
-	Notes []string `json:"notes,omitempty"`
-}
-
-// TrustMCPServer 受信后会启动的一个项目 MCP 服务。不回显 env / headers（可能带密钥）。
+// TrustMCPServer 插件包安装预览里的一个 MCP 服务（packages.preview）。不回显 env / headers（可能带密钥）。
 type TrustMCPServer struct {
 	Name    string   `json:"name"`
 	Command string   `json:"command,omitempty"` // stdio 服务的命令
 	Args    []string `json:"args,omitempty"`
 	URL     string   `json:"url,omitempty"` // http 服务的地址
-	// Source project = 项目 mcp.toml；package:<名> = 项目插件包。
+	// Source package:<名>。
 	Source string `json:"source"`
 }
 
-// TrustHook 受信后会执行的一条项目钩子。
+// TrustHook 插件包安装预览里的一条钩子（packages.preview）。
 type TrustHook struct {
 	Event   string `json:"event"` // pre_tool_use / post_tool_use / stop
 	Matcher string `json:"matcher,omitempty"`
 	Command string `json:"command"`
 	Source  string `json:"source"` // 同 TrustMCPServer.Source
-}
-
-// TrustMode 一个放宽了权限的项目档位。
-type TrustMode struct {
-	ID       string   `json:"id"`
-	Title    string   `json:"title,omitempty"`
-	Widened  []string `json:"widened"`
-	Approved bool     `json:"approved,omitempty"`
-}
-
-// TrustPackage 一个项目插件包。
-type TrustPackage struct {
-	Name        string `json:"name"`
-	Version     string `json:"version,omitempty"`
-	Description string `json:"description,omitempty"`
-	Dir         string `json:"dir"`
-}
-
-// TrustPluginSetting 项目 profile.toml 里的一行插件设置。
-type TrustPluginSetting struct {
-	Name    string   `json:"name"`
-	Enabled *bool    `json:"enabled,omitempty"` // 没写 = 不改开关
-	Keys    []string `json:"keys,omitempty"`    // 设了的配置键
-	// Ignored 项目不能设、加载时会丢掉的键（端点、凭据、存储位置）。
-	Ignored []string `json:"ignored,omitempty"`
-}
-
-// WorkspaceTrustArgs workspace.trust：写当前工作区的信任记录（范围 = 预览里的 key），然后重建运行时。
-// Level：trusted 信任；untrusted 明确不信任；空串删除记录（撤销，按上级记录或不受信）。
-// 有会话正在跑回合时同 workspace.reload：缺省 not_idle，Force 先取消再重建。
-// 重建失败时信任记录改回原样：回到原来配置的返回 invalid（details.reverted = true）。
-type WorkspaceTrustArgs struct {
-	Level string `json:"level"`
-	Force bool   `json:"force,omitempty"`
-}
-
-// WorkspaceTrustResult workspace.trust 的结果。Reloaded 为真时旧连接随后断开，客户端重连并重新 hello；
-// 生效的信任状态没变（比如启动参数强制受信）时只写记录、不重建。
-type WorkspaceTrustResult struct {
-	Workspace WorkspaceInfo `json:"workspace"`
-	Key       string        `json:"key"`
-	Level     string        `json:"level"`
-	Reloaded  bool          `json:"reloaded,omitempty"`
 }
 
 // ModelInfo models.list 的一项。
@@ -578,7 +501,6 @@ type ModeInfo struct {
 	Label   string   `json:"label"`
 	Short   string   `json:"short,omitempty"` // 工具栏等窄处的简称；空 = 用 Label
 	Builtin bool     `json:"builtin"`
-	Project bool     `json:"project"`
 	Widened []string `json:"widened,omitempty"`
 	// Description 一句话说明（客户端改进 M10 T17）：内置档位是固定的中文说明，自定义档位取档位文件的 description；
 	// 空 = 没写说明。
@@ -647,7 +569,6 @@ type ModeShowResult struct {
 	Base        string `json:"base,omitempty"`
 	Description string `json:"description,omitempty"`
 	Builtin     bool   `json:"builtin,omitempty"`
-	Project     bool   `json:"project,omitempty"`
 	Editable    bool   `json:"editable,omitempty"`
 	Revision    string `json:"revision,omitempty"`
 }
@@ -867,7 +788,6 @@ type ChangesRevertResult struct {
 
 // 技能来源（SkillInfo.source；客户端改进 M11 配置T18）。插件包带的技能是 "package:<包名>"。
 const (
-	SkillSourceProject = "project"
 	SkillSourceUser    = "user"
 	SkillSourcePackage = "package"
 )
@@ -997,9 +917,8 @@ type MCPServerInfo struct {
 // MCPListResult mcp.list 的结果：本工作区看得到的全部服务（含停用的），顺序为用户级、项目、插件包。
 type MCPListResult struct {
 	Servers []MCPServerInfo `json:"servers"`
-	// UserPath 用户级定义文件（mcp.save / remove 写这里）；ProjectPath 当前项目的定义文件（项目受信才生效）。
-	UserPath    string `json:"user_path,omitempty"`
-	ProjectPath string `json:"project_path,omitempty"`
+	// UserPath 用户级定义文件（mcp.save / remove 写这里）。
+	UserPath string `json:"user_path,omitempty"`
 	// Revision 用户级 mcp.toml 当前内容的版本号；mcp.save / remove 带上它做并发校验。
 	Revision string `json:"revision"`
 	// Editable mcp.save / remove 可用（应用支持写定义且没用 -config 显式文件）。

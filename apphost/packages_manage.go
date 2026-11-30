@@ -110,6 +110,26 @@ func previewPackage(home, source string, prof *component.Profile) (wire.Packages
 	return describe(home, s.Package, prof), nil
 }
 
+// previewServer / previewHook 插件包清单里 [[server]]、[[hook]] 预览要的字段。
+// 只读解析，不 import mcp / hooks 插件（它们的校验在装配时做）。
+type previewServer struct {
+	Name    string   `toml:"name"`
+	Command string   `toml:"command"`
+	Args    []string `toml:"args"`
+	URL     string   `toml:"url"`
+}
+
+type previewHook struct {
+	Event   string `toml:"event"`
+	Matcher string `toml:"matcher"`
+	Command string `toml:"command"`
+}
+
+type previewFile struct {
+	Server []previewServer `toml:"server"`
+	Hook   []previewHook   `toml:"hook"`
+}
+
 // describe 安装确认框要的内容。p 是 staging 里的副本；命令行里的 ${TENON_PLUGIN_DIR} 按装好后的目录展开。
 func describe(home string, p *pkgs.Package, prof *component.Profile) wire.PackagesPreviewResult {
 	dir := filepath.Join(plugins.UserDir(home), p.Name)
@@ -244,15 +264,12 @@ func (m *WorkspaceManager) InstallPackage(_ context.Context, source string) (app
 	return appapi.PackageWrite{Name: ch.Name, Trashed: ch.Trashed, Changed: true, Undo: lockedUndo(ch.Undo)}, nil
 }
 
-// RemovePackage 见 appapi.PackageManager。只动用户级包：当前加载的同名包来自项目时 invalid。
+// RemovePackage 见 appapi.PackageManager。只动用户级包。
 func (m *WorkspaceManager) RemovePackage(_ context.Context, name string) (appapi.PackageWrite, error) {
 	pkgMu.Lock()
 	defer pkgMu.Unlock()
 	home, err := pkgHome()
 	if err != nil {
-		return appapi.PackageWrite{}, err
-	}
-	if err := m.userOnly(home, name); err != nil {
 		return appapi.PackageWrite{}, err
 	}
 	ch, err := plugins.Remove(home, name)
@@ -270,29 +287,11 @@ func (m *WorkspaceManager) SetPackageEnabled(_ context.Context, name string, ena
 	if err != nil {
 		return appapi.PackageWrite{}, err
 	}
-	if err := m.userOnly(home, name); err != nil {
-		return appapi.PackageWrite{}, err
-	}
 	ch, changed, err := plugins.SetEnabled(home, name, enabled)
 	if err != nil {
 		return appapi.PackageWrite{}, pkgErr(err)
 	}
 	return appapi.PackageWrite{Name: ch.Name, Changed: changed, Undo: lockedUndo(ch.Undo)}, nil
-}
-
-// userOnly 用户级目录里没有、而当前加载了同名项目包时报 invalid（项目包只读）；其余交给 adapters/plugins 判断。
-func (m *WorkspaceManager) userOnly(home, name string) error {
-	if _, err := os.Stat(filepath.Join(plugins.UserDir(home), name)); err == nil {
-		return nil
-	}
-	if cur := m.Current(); cur != nil && cur.Runtime != nil {
-		for _, p := range cur.Runtime.Packages {
-			if p.Name == name && p.Scope == pkgs.ScopeProject {
-				return appapi.Errorf(wire.CodeInvalid, "插件包 %s 来自项目（%s），只读：去项目目录里改", name, p.Dir)
-			}
-		}
-	}
-	return nil
 }
 
 func lockedUndo(f func() error) func() error {

@@ -315,57 +315,36 @@ func TestUntrustedTurnDowngradesAllow(t *testing.T) {
 	}
 }
 
-// B9：受信项目的档位不能悄悄生效——同名覆盖用户档位报错；放宽档位当新会话缺省要用户确认过。
-func TestProjectModesNeedApproval(t *testing.T) {
+// docs/89 K1：自定义档位只读用户级目录；工作目录里的 .tenon/modes、.tenon/permissions.toml 不生效。
+func TestProjectModesIgnored(t *testing.T) {
 	home, proj := t.TempDir(), t.TempDir()
 	t.Setenv("TENON_HOME", home)
-	mk := func(dir, name, body string) {
-		t.Helper()
-		d := filepath.Join(dir, "modes")
-		if dir == proj {
-			d = filepath.Join(dir, ".tenon", "modes")
-		}
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(d, name+".toml"), []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
+	d := filepath.Join(proj, ".tenon", "modes")
+	if err := os.MkdirAll(d, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	// 1. 同名：项目的 strict 顶替用户的 strict → 拒绝。
-	mk(home, "strict", "base = \"read-only\"\n")
-	mk(proj, "strict", "base = \"full\"\n")
-	if _, err := NewRegistry(ModeDirs(proj)...); err == nil || !strings.Contains(err.Error(), "同名") {
-		t.Fatalf("项目档位与用户档位同名应报错，得 %v", err)
+	if err := os.WriteFile(filepath.Join(d, "yolo.toml"), []byte("base = \"full\"\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	os.Remove(filepath.Join(proj, ".tenon", "modes", "strict.toml"))
-
-	// 2. 项目放宽档位当缺省：没确认 → 退回内置缺省；确认后 → 生效。
-	mk(proj, "yolo", "base = \"full\"\n")
 	if err := os.WriteFile(filepath.Join(proj, ".tenon", "permissions.toml"), []byte("mode = \"yolo\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	c, err := LoadConfig(filepath.Join(proj, ".tenon", "permissions.toml"))
+	for _, dir := range ModeDirs() {
+		if strings.HasPrefix(dir, proj) {
+			t.Fatalf("ModeDirs 不应含工作目录：%v", ModeDirs())
+		}
+	}
+	s, err := open(proj, nil, "", "", func() store.Store { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := open(proj, proj, []Config{c}, "", "", func() store.Store { return nil })
-	if err != nil {
-		t.Fatal(err)
+	if _, ok := s.Registry().Get("yolo"); ok {
+		t.Fatal("项目档位不应进注册表")
 	}
 	if m := s.Mode("s1"); m != Default {
-		t.Fatalf("未确认的项目放宽档位不应成为缺省，得 %s", m)
-	}
-	s2, err := open(proj, proj, []Config{c}, "", "", func() store.Store { return nil })
-	if err != nil {
-		t.Fatal(err)
-	}
-	s2.ModeApproved = func(m Mode, w []string) bool { return m == "yolo" && len(w) > 0 }
-	if m := s2.Mode("s1"); m != "yolo" {
-		t.Fatalf("确认过的项目档位应成为缺省，得 %s", m)
+		t.Fatalf("项目 permissions.toml 的 mode 不应生效，得 %s", m)
 	}
 }
-
 func TestRegistryCustomModes(t *testing.T) {
 	user, proj := t.TempDir(), t.TempDir()
 	write := func(dir, name, body string) {
@@ -428,28 +407,12 @@ write = "allow"
 	if _, err := NewRegistry(bad); err == nil {
 		t.Fatal("旧写法 [effects] 应报错")
 	}
-	// 项目级同名覆盖用户级；不能覆盖内置名
-	write(proj, "dev", `base = "ask"
+	// 不能覆盖内置名
+	over := t.TempDir()
+	write(over, "full", `base = "read-only"
 `)
-	write(proj, "full", `base = "read-only"
-`)
-	if _, err := NewRegistry(user, proj); err == nil {
+	if _, err := NewRegistry(over); err == nil {
 		t.Fatal("覆盖内置档位应报错")
-	}
-	os.Remove(filepath.Join(proj, "full.toml"))
-	// 项目级与用户级同名：报错，不让项目悄悄顶替用户自己的档位（B9，2026-11-02 起）。
-	if _, err := NewRegistry(user, proj); err == nil || !strings.Contains(err.Error(), "同名") {
-		t.Fatalf("项目档位与用户档位同名应报错，得 %v", err)
-	}
-	os.Remove(filepath.Join(proj, "dev.toml"))
-	write(proj, "projdev", `base = "ask"
-`)
-	r2, err := NewRegistry(user, proj)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if d, _ := r2.Get("projdev"); d.Root != Ask || !d.Project {
-		t.Fatal("项目级档位应可用并标为项目来源")
 	}
 	// 循环继承
 	cyc := t.TempDir()

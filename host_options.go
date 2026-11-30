@@ -7,7 +7,6 @@ package tenon
 import (
 	"fmt"
 
-	"github.com/Sevyn17/tenon/adapters"
 	"github.com/Sevyn17/tenon/appapi"
 	"github.com/Sevyn17/tenon/runtime/agent"
 	"github.com/Sevyn17/tenon/runtime/agentdef"
@@ -39,13 +38,12 @@ var reserved = map[string]string{
 	assemble.ServiceHost:       "（SDK 自己建宿主）",
 	assemble.ServiceUI:         "WithUI / WithProtocolUI",
 	assemble.ServiceWorkdir:    "WithWorkdir",
-	assemble.ServiceTrust:      "WithProjectTrust",
 	assemble.ServiceDB:         "WithStore",
 	component.KeyLayers.Name(): "WithLayeredConfig",
 }
 
 // WithService 给组件预置一项服务（装配时按服务键注入，如插件包列表 pkgs.Service）。
-// 宿主、界面、工作目录、信任、存储由各自的选项管，不能用它设。
+// 宿主、界面、工作目录、存储由各自的选项管，不能用它设。
 func WithService(key string, v any) Option {
 	return func(c *config) error {
 		if key == "" || v == nil {
@@ -90,14 +88,6 @@ func WithWorkspace(key string) Option {
 func WithSessionHooks(f func(*assemble.SessionCx) agent.Hooks) Option {
 	return func(c *config) error {
 		c.hooks = f
-		return nil
-	}
-}
-
-// WithModeApprovals 项目档位放宽权限的确认记录（mode.set 与新会话缺省档位共用）；缺省不记，每次都要确认。
-func WithModeApprovals(a adapters.ModeApprovals) Option {
-	return func(c *config) error {
-		c.approvals = a
 		return nil
 	}
 }

@@ -4,7 +4,7 @@ package appapi
 // 以及 packages.list 补的 enabled、dir、risks、managed、error 字段与 plugins.list 的 risks（T24）。
 // 读写磁盘由工作区管理器实现可选接口 PackageManager（apphost.WorkspaceManager）；写完重建运行时（同 workspace.reload），
 // 重建失败时调 Undo 把磁盘改回。管理器实现了 PackageManager 且能重建（Reloader）时 hello 报能力 packages.manage。
-// 只管用户级包（<home>/plugins）；项目级包只读。packages.list 只读，viewer 可调；其余只给 operator
+// 只管用户级包（<home>/plugins）。packages.list 只读，viewer 可调；其余只给 operator
 // （preview 会读服务端本机任意路径、其余写用户级目录并重建）。
 
 import (
@@ -40,7 +40,7 @@ type PackageManager interface {
 	PreviewPackage(ctx context.Context, source string) (wire.PackagesPreviewResult, error)
 	// InstallPackage 装到用户级目录；同名旧包挪进 .trash。
 	InstallPackage(ctx context.Context, source string) (PackageWrite, error)
-	// RemovePackage 把用户级包挪进 .trash。项目包 → invalid；没有 → not_found。
+	// RemovePackage 把用户级包挪进 .trash。没有 → not_found。
 	RemovePackage(ctx context.Context, name string) (PackageWrite, error)
 	// SetPackageEnabled 写启停记录；状态没变时 Changed = false、不用重建。
 	SetPackageEnabled(ctx context.Context, name string, enabled bool) (PackageWrite, error)
@@ -63,8 +63,8 @@ func (v *App) packageManager() (PackageManager, Reloader, error) {
 	return pm, rl, nil
 }
 
-// PackagesList 已加载的插件包（用户级在前、项目级在后）；支持 packages.manage 时再补上用户级目录里没加载的包
-// （停用的、清单坏了的、被同名项目包覆盖的），它们 enabled = false 或带 error，不带界面贡献。
+// PackagesList 已加载的插件包（用户级）；支持 packages.manage 时再补上用户级目录里没加载的包
+// （停用的、清单坏了的），它们 enabled = false 或带 error，不带界面贡献。
 func (v *App) PackagesList(ctx context.Context, _ wire.Empty) (wire.PackagesListResult, error) {
 	pm, _, merr := v.packageManager()
 	out := wire.PackagesListResult{Packages: []wire.PackageInfo{}}
@@ -99,11 +99,7 @@ func (v *App) PackagesList(ctx context.Context, _ wire.Empty) (wire.PackagesList
 			u.Risks = []string{}
 		}
 		if u.Enabled && u.Error == "" {
-			if loaded[u.Name] == pkgs.ScopeProject {
-				u.Error = "shadowed by a project package with the same name; not loaded"
-			} else {
-				u.Error = "not loaded (takes effect after a runtime rebuild)"
-			}
+			u.Error = "not loaded (takes effect after a runtime rebuild)"
 		}
 		if u.Error != "" {
 			u.Enabled = false // 没生效；启停记录本身看不出来时以 error 说明原因

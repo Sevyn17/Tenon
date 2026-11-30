@@ -19,29 +19,20 @@ func write(t *testing.T, dir, name, body string) {
 	}
 }
 
-func TestLayersOrderAndTrust(t *testing.T) {
-	home, proj := t.TempDir(), t.TempDir()
+// 只有用户层（docs/89 K1：不读工作目录里的项目配置）。
+func TestUserLayerOnly(t *testing.T) {
+	home := t.TempDir()
 	write(t, home, "hooks.toml", "[[hook]]\nevent = \"stop\"\ncommand = \"u\"\n")
-	write(t, proj, "permissions.toml", "mode = \"read-only\"\n")
 
-	layers, err := New(home, proj, false).Layers(context.Background())
+	layers, err := New(home).Layers(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(layers) != 2 {
-		t.Fatalf("应有两层，得 %d", len(layers))
-	}
-	if layers[0].Origin != component.OriginUser || layers[1].Origin != component.OriginProject {
-		t.Fatalf("用户层应在前：%s、%s", layers[0].Origin, layers[1].Origin)
-	}
-	if !layers[0].Trusted || layers[1].Trusted {
-		t.Fatalf("只有项目层按传入的受信标记：%v %v", layers[0].Trusted, layers[1].Trusted)
+	if len(layers) != 1 || layers[0].Origin != component.OriginUser {
+		t.Fatalf("应只有一层用户层：%+v", layers)
 	}
 	if layers[0].File("hooks") == nil || layers[0].File("permissions") != nil {
 		t.Fatal("用户层应只有 hooks")
-	}
-	if layers[1].File("permissions") == nil || layers[1].File("hooks") != nil {
-		t.Fatal("项目层应只有 permissions")
 	}
 	// 往返解码应还原成组件认得的结构。
 	var decoded struct {
@@ -59,19 +50,22 @@ func TestLayersOrderAndTrust(t *testing.T) {
 }
 
 func TestMissingFilesAreAbsent(t *testing.T) {
-	layers, err := New(t.TempDir(), "", true).Layers(context.Background())
+	layers, err := New(t.TempDir()).Layers(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(layers) != 0 {
 		t.Fatalf("没有配置文件时不应有层，得 %d", len(layers))
 	}
+	if layers, err := New("").Layers(context.Background()); err != nil || len(layers) != 0 {
+		t.Fatalf("没有用户目录时不应有层：%v %v", layers, err)
+	}
 }
 
 func TestBadFileReportsPath(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, "mcp.toml", "[[server]\n")
-	if _, err := New(dir, "", true).Layers(context.Background()); err == nil {
+	if _, err := New(dir).Layers(context.Background()); err == nil {
 		t.Fatal("语法错误应报错")
 	}
 }

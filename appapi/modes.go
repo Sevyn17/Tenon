@@ -18,7 +18,6 @@ type ModeInfo struct {
 	Label   string   `json:"label"`
 	Short   string   `json:"short,omitempty"` // 工具栏等窄处的简称；空 = 用 Label
 	Builtin bool     `json:"builtin"`
-	Project bool     `json:"project"`           // 来自项目 .tenon/modes
 	Widened []string `json:"widened,omitempty"` // 相对基础档位放宽的权限项
 	// Description 一句话说明（客户端改进 M10 T17）：内置档位的固定说明或档位文件的 description。
 	Description string `json:"description,omitempty"`
@@ -62,7 +61,7 @@ const CapModeEdit = "mode.edit"
 // ModeDetail 档位本身的信息（mode.show 的档位字段）。
 type ModeDetail struct {
 	Name, Base, Description string
-	Builtin, Project        bool
+	Builtin                 bool
 	Editable                bool   // 用户级自定义档位：能 save / remove
 	Revision                string // 档位文件当前版本
 }

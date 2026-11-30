@@ -2,8 +2,7 @@ package hooks
 
 // 插件登记（thin-kernel-plan §2.2）：用户脚本钩子。
 // 配置不自己读文件：从部署期配置来源（component.KeyLayers）按层取（18 方案第四节）。
-// 用户层总是加载；项目层会执行仓库里写的命令，需 project_hooks（命令行 -project-hooks）
-// 显式开启，或项目层标了受信。插件包里的钩子走 pkgs.Service，排在两层之后。
+// 只有用户层，不读工作目录里的钩子（docs/89 K1）。插件包里的钩子走 pkgs.Service，排在用户层之后。
 // 前置钩子是 Guard（排在权限之后：被拒的调用不触发钩子），后置钩子是 Transform（只处理执行成功的结果）。
 
 import (
@@ -15,27 +14,18 @@ import (
 	"github.com/Sevyn17/tenon/runtime/toolhub"
 )
 
-// PluginConfig hooks 插件配置。
-type PluginConfig struct {
-	ProjectHooks bool `cfg:"project_hooks" title:"加载项目级钩子" description:"加载 <dir>/.tenon/hooks.toml（会执行仓库里写的命令）"`
-}
-
 type plug struct{ r *Runner }
 
 func init() { component.Register("hooks", func() component.Component { return &plug{} }) }
 
 func (*plug) Meta() component.Meta {
-	return component.Meta{Name: "hooks", Version: "0.1.0", Description: "Hooks: run user scripts before and after tool calls and at turn end", Effects: []string{component.EffectExec, component.EffectRewriteResult}, Config: &PluginConfig{},
+	return component.Meta{Name: "hooks", Version: "0.1.0", Description: "Hooks: run user scripts before and after tool calls and at turn end", Effects: []string{component.EffectExec, component.EffectRewriteResult},
 		Requires: []string{assemble.ServiceWorkdir, assemble.ServiceUI, component.KeyLayers.Maybe(), toolhub.KeySandbox.Maybe(), "?" + pkgs.Service},
 		// service:hooks 只用来排装配顺序：文件检查点可选依赖它，于是在 hooks 之后登记中间件、包在外层（docs/50 M9）。
 		Provides: []string{"service:hooks"}}
 }
 
 func (p *plug) Setup(cx *component.Registrar) error {
-	cfg, _ := cx.Config().(*PluginConfig)
-	if cfg == nil {
-		cfg = &PluginConfig{}
-	}
 	root, err := component.Use[string](cx, assemble.ServiceWorkdir)
 	if err != nil {
 		return err
@@ -55,10 +45,6 @@ func (p *plug) Setup(cx *component.Registrar) error {
 			return err
 		}
 		for _, l := range layers {
-			// 项目层是执行闸门：显式 project_hooks，或该层标了受信，才加载。
-			if l.Origin == component.OriginProject && !cfg.ProjectHooks && !l.Trusted {
-				continue
-			}
 			var c Config
 			if err := component.DecodeValue(l.File("hooks"), &c); err != nil {
 				return err
@@ -75,7 +61,7 @@ func (p *plug) Setup(cx *component.Registrar) error {
 			cs = append(cs, c)
 		}
 	}
-	// 插件包里的钩子（已由 runtime/pkgs 校验）：排在用户级、项目级之后。
+	// 插件包里的钩子（已由 runtime/pkgs 校验）：排在用户级之后。
 	ps, err := pkgs.From(cx)
 	if err != nil {
 		return err

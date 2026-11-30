@@ -109,7 +109,6 @@ func Project(root string) string { return Get().Project(root) }
 
 // 用户级目录下由框架读写的文件与目录（UserPath 的 name）。宿主可经 SetUserPaths 改到别处。
 const (
-	FileTrust          = "trust.toml"           // 项目信任与档位放宽确认
 	FileRecent         = "workspaces.json"      // 最近工作区
 	FileSkills         = "skills.toml"          // 技能启停记录
 	FileMCPEnabled     = "mcp-enabled.toml"     // MCP 服务启用记录

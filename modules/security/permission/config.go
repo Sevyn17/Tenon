@@ -109,14 +109,11 @@ type Sessions struct {
 	Fixed toolhub.SandboxMode
 	// Load 首次用到某会话时读取其持久状态（可空）。
 	Load func(sessionID string) (Mode, []string)
-	// ModeApproved 受信项目的放宽档位是否已被用户确认（§9.6，应用按 trust.toml 实现；可空 = 一律未确认）。
-	// 项目档位当新会话缺省时也要过这道确认，没确认过退回内置缺省档位。
-	ModeApproved func(mode Mode, widened []string) bool
 	// UserHome 用户级目录（<home>/modes、<home>/permissions.toml 所在）；空 = 不能在界面里编辑档位（edit.go）。
 	UserHome string
 	// Protected 受保护目录（Setup 恒填应用 home，Mortise docs/63 W-6）：触及即 deny，不可覆盖。
 	Protected []string
-	// Pinned 非空时新会话缺省档位被固定（启动参数强制、受信项目 permissions.toml 设了 mode），
+	// Pinned 非空时新会话缺省档位被固定（启动参数强制），
 	// mode.setDefault 只写文件、不改当前进程的缺省档位；值是给人看的原因。
 	Pinned string
 
@@ -149,7 +146,7 @@ func (s *Sessions) SetDefinitionDefault(id string, m Mode) {
 	s.defDefault[id] = m
 }
 
-// sessionDefault 新会话（会话头没有档位）的缺省档位：项目钉住或启动参数强制时用全局缺省（项目层优先）；
+// sessionDefault 新会话（会话头没有档位）的缺省档位：启动参数强制时用全局缺省；
 // 否则定义给了 default 且仍可用就用它；再否则用户全局缺省（docs/69 回落顺序）。调用方不持锁。
 func (s *Sessions) sessionDefault(id string) Mode {
 	s.mu.Lock()
@@ -158,14 +155,8 @@ func (s *Sessions) sessionDefault(id string) Mode {
 	if m == "" || pinned {
 		return s.defaultMode()
 	}
-	d, ok := s.reg().Get(m)
-	if !ok {
+	if _, ok := s.reg().Get(m); !ok {
 		return s.defaultMode()
-	}
-	if d.Project {
-		if w := ProjectWidened(d, s.itemsSnapshot()); len(w) > 0 && (s.ModeApproved == nil || !s.ModeApproved(m, w)) {
-			return s.defaultMode()
-		}
 	}
 	return m
 }
@@ -260,8 +251,7 @@ func (s *Sessions) get(id string) *sessState {
 	return st
 }
 
-// defaultMode 新会话的缺省档位：permissions.toml 的 mode；它若是受信项目提交的放宽档位
-// 且用户没确认过，退回内置缺省档位（不让项目悄悄把所有新会话放宽，§9.6）。调用方不持锁。
+// defaultMode 新会话的缺省档位：用户 permissions.toml 的 mode，没写用内置缺省。调用方不持锁。
 func (s *Sessions) defaultMode() Mode {
 	s.mu.Lock()
 	m := s.Default
@@ -269,26 +259,11 @@ func (s *Sessions) defaultMode() Mode {
 	if m == "" {
 		return Default
 	}
-	if d, ok := s.reg().Get(m); ok && d.Project {
-		if w := ProjectWidened(d, s.itemsSnapshot()); len(w) > 0 && (s.ModeApproved == nil || !s.ModeApproved(m, w)) {
-			return Default
-		}
-	}
 	return m
 }
 
 // DefaultMode 新会话的缺省档位（mode.list 的 default，客户端改进 M10）：同 defaultMode，调用方不持锁。
 func (s *Sessions) DefaultMode() Mode { return s.defaultMode() }
-
-// ProjectWidened 项目档位放宽了什么（应用确认放宽、记 trust.toml 时也用它，两边清单才一致）：按权限项比对（Widened），再加上继承根比内置缺省档位宽的情况
-// （权限项注册表要到第一个会话装配时才有，这时只能从继承根看出「base = full」这类放宽）。
-func ProjectWidened(d *ModeDef, items []toolhub.Item) []string {
-	w := Widened(d, items)
-	if rank(d.Root) > rank(Default) {
-		w = append(w, "基础档位 "+string(d.Root))
-	}
-	return w
-}
 
 // rank 内置档位从严到宽的次序；未知（没有内置根）按最严。
 func rank(m Mode) int {

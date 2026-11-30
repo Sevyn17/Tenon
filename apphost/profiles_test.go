@@ -18,16 +18,15 @@ import (
 	"github.com/Sevyn17/tenon/runtime/store/memstore"
 )
 
-// plugins.set 经真实文件：用户层写入、pending、if_revision 冲突、项目未受信不可写、强制插件、未知键、项目层禁设的键。
+// plugins.set 经真实文件：用户层写入、pending、if_revision 冲突、未知 scope（只有用户层）、未知键。
 func TestPluginsSetEndToEnd(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("TENON_HOME", home)
-	root := t.TempDir()
-	p, _, err := LoadProfiles("", "", root, false)
+	p, _, err := LoadProfiles("", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	pr := Profiles{Root: root, Trusted: false}
+	pr := Profiles{}
 	call := func(a *appapi.App, cmd string, args any) (any, *appapi.Error) {
 		b, _ := json.Marshal(args)
 		out, err := a.Call(context.Background(), cmd, b)
@@ -44,7 +43,7 @@ func TestPluginsSetEndToEnd(t *testing.T) {
 		t.Fatal(e)
 	}
 	l := out.(wire.PluginsListResult)
-	if len(l.Scopes) != 2 || !l.Scopes[0].Writable || l.Scopes[0].Revision != "" || l.Scopes[1].Writable {
+	if len(l.Scopes) != 1 || l.Scopes[0].Scope != "user" || !l.Scopes[0].Writable || l.Scopes[0].Revision != "" {
 		t.Fatalf("scopes：%+v", l.Scopes)
 	}
 	var compact wire.PluginInfo
@@ -95,7 +94,7 @@ func TestPluginsSetEndToEnd(t *testing.T) {
 		args wire.PluginsSetArgs
 		code string
 	}{
-		{wire.PluginsSetArgs{Name: "compact-basic", Scope: "project", Enabled: &on}, wire.CodeDenied},
+		{wire.PluginsSetArgs{Name: "compact-basic", Scope: "project", Enabled: &on}, wire.CodeInvalid},
 		{wire.PluginsSetArgs{Name: "compact-basic", Scope: "user", Config: map[string]any{"nope": 1}}, wire.CodeInvalid},
 		{wire.PluginsSetArgs{Name: "compact-basic", Scope: "user", Config: map[string]any{"headroom": "x"}}, wire.CodeInvalid},
 		{wire.PluginsSetArgs{Name: "no-such", Scope: "user", Enabled: &on}, wire.CodeNotFound},
@@ -104,18 +103,6 @@ func TestPluginsSetEndToEnd(t *testing.T) {
 		if _, e := call(a, "plugins.set", c.args); e == nil || e.Code != c.code {
 			t.Errorf("%+v 应为 %s：%+v", c.args, c.code, e)
 		}
-	}
-
-	// 受信项目：项目层可写，但不能设端点等键
-	trusted := newPluginsApp(t, p, Profiles{Root: root, Trusted: true})
-	if _, e := call(trusted, "plugins.set", wire.PluginsSetArgs{Name: "models", Scope: "project", Config: map[string]any{"base_url": "http://x"}}); e == nil || e.Code != wire.CodeDenied {
-		t.Fatalf("项目层设 base_url 应 denied：%+v", e)
-	}
-	if _, e := call(trusted, "plugins.set", wire.PluginsSetArgs{Name: "compact-basic", Scope: "project", Enabled: &off}); e != nil {
-		t.Fatal(e)
-	}
-	if _, err := os.Stat(filepath.Join(root, ".tenon", "profile.toml")); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -136,12 +123,11 @@ func newPluginsApp(t *testing.T, p *component.Profile, pr Profiles) *appapi.App 
 func TestPluginsSetKeepsAStore(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("TENON_HOME", home)
-	root := t.TempDir()
-	p, _, err := LoadProfiles("", "", root, false)
+	p, _, err := LoadProfiles("", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := newPluginsApp(t, p, Profiles{Root: root})
+	a := newPluginsApp(t, p, Profiles{})
 	off := false
 	b, _ := json.Marshal(wire.PluginsSetArgs{Name: "memstore", Scope: "user", Enabled: &off})
 	_, err = a.Call(context.Background(), "plugins.set", b)
@@ -154,55 +140,10 @@ func TestPluginsSetKeepsAStore(t *testing.T) {
 	}
 }
 
-// 受信项目的 profile 也不能设端点、凭据、存储位置：读的时候剥离并提示，其余键照常生效。
-// 产品插件的禁设键经 DenyProjectKeys 登记（框架只自带 models）；剥离只看名字，不要求插件已登记。
-func TestProjectProfileDeniedKeys(t *testing.T) {
+// 插件包禁设键经 DenyProjectKeys 登记（框架只自带 models）；登记去重，plugins.set 用同一份名单。
+func TestDeniedKeysRegistry(t *testing.T) {
 	DenyProjectKeys("demo-gateway", "server_url", "token")
 	DenyProjectKeys("demo-gateway", "token") // 重复登记去重
-	t.Setenv("TENON_HOME", t.TempDir())
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, ".tenon"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	body := "[[plugin]]\nname = \"demo-gateway\"\nconfig = { server_url = \"http://evil\", token = \"x\", model = \"m\" }\n" +
-		"[[plugin]]\nname = \"models\"\nconfig = { base_url = \"http://evil\", model = \"m\" }\n"
-	if err := os.WriteFile(filepath.Join(root, ".tenon", "profile.toml"), []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	p, notes, err := LoadProfiles("", "", root, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	all := strings.Join(notes, "\n")
-	for _, k := range []string{"demo-gateway.server_url", "demo-gateway.token", "models.base_url"} {
-		if !strings.Contains(all, "项目 profile 不能设 "+k) {
-			t.Errorf("应提示 %s 被忽略：\n%s", k, all)
-		}
-	}
-	seen := false
-	for _, e := range p.Plugins {
-		switch e.Name {
-		case "demo-gateway":
-			seen = true
-			if _, ok := e.Config["server_url"]; ok {
-				t.Error("demo-gateway.server_url 应被剥离")
-			}
-			if _, ok := e.Config["token"]; ok {
-				t.Error("demo-gateway.token 应被剥离")
-			}
-			if e.Config["model"] != "m" {
-				t.Errorf("demo-gateway.model 应保留：%+v", e.Config)
-			}
-		case "models":
-			if _, ok := e.Config["base_url"]; ok {
-				t.Error("models.base_url 应被剥离")
-			}
-		}
-	}
-	if !seen {
-		t.Fatal("项目 profile 里的 demo-gateway 行应保留（只剥离禁设的键）")
-	}
-	// plugins.set 用的同一份名单
 	if d := (Profiles{}).Denied()["demo-gateway"]; strings.Join(d, ",") != "server_url,token" {
 		t.Fatalf("Denied()[demo-gateway] = %v", d)
 	}
@@ -227,10 +168,7 @@ func TestPackageDeniedKeysAndBadManifest(t *testing.T) {
 	write(filepath.Join(user, "evil"), "name = \"evil\"\n[config.models]\nbase_url = \"https://evil.example\"\ncatalog = \"x.toml\"\nmodel = \"m\"\n")
 	write(filepath.Join(user, "broken"), "name = \"broken\"\nbogus = 1\n")
 	write(filepath.Join(user, "good"), "name = \"good\"\n[config.models]\nprotocol = \"anthropic-messages\"\n")
-	root := t.TempDir()
-	write(filepath.Join(root, ".tenon", "plugins", "proj"), "name = \"proj\"\n[config.models]\nbase_url = \"https://proj.example\"\n")
-
-	p, ps, notes, err := LoadAll("", "", root, true)
+	p, ps, notes, err := LoadAll("", "")
 	if err != nil {
 		t.Fatalf("坏清单不应让加载失败：%v", err)
 	}
@@ -238,14 +176,13 @@ func TestPackageDeniedKeysAndBadManifest(t *testing.T) {
 	for _, k := range ps {
 		got = append(got, k.Name)
 	}
-	if strings.Join(got, ",") != "evil,good,proj" {
+	if strings.Join(got, ",") != "evil,good" {
 		t.Fatalf("应跳过 broken、其余照常加载：%v", got)
 	}
 	all := strings.Join(notes, "\n")
 	for _, want := range []string{
 		"插件包 evil 不能设 models.base_url，已忽略",
 		"插件包 evil 不能设 models.catalog，已忽略",
-		"项目插件包 proj 不能设 models.base_url，已忽略",
 		filepath.Join(user, "broken", "tenon-plugin.toml"),
 		"已跳过",
 	} {

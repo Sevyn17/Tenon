@@ -43,7 +43,7 @@ func startLive(t *testing.T) *live {
 	}
 	rt, err := Start(StartOptions{Flags: Flags{Workdir: root, Profile: extra, Yes: true, MaxSteps: -1,
 		Base: os.Getenv("TENON_BASE_URL"), Model: os.Getenv("TENON_MODEL")},
-		App: AppOptions{MaxSteps: -1, ModesWorkdir: root}})
+		App: AppOptions{MaxSteps: -1}})
 	if err != nil {
 		t.Fatal(err)
 	}

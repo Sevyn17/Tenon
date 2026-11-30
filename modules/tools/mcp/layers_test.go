@@ -21,8 +21,8 @@ func (testUI) Ask(context.Context, string, []string) (string, error) {
 	return "", errors.New("no ui")
 }
 
-func mcpLayer(origin string, trusted bool, servers ...map[string]any) component.ConfigLayer {
-	return component.ConfigLayer{Name: origin, Origin: origin, Trusted: trusted, Where: origin,
+func mcpLayer(origin string, servers ...map[string]any) component.ConfigLayer {
+	return component.ConfigLayer{Name: origin, Origin: origin, Where: origin,
 		Values: map[string]any{"mcp": map[string]any{"server": servers}}}
 }
 
@@ -47,41 +47,29 @@ func assembleMCP(t *testing.T, layers component.LayeredConfig) *plug {
 	return p
 }
 
-// docs/50 5.1（推翻 18 方案第七节）：用户层是全局定义，受信项目层是工作区定义；项目层不受信不用。
-// 项目与用户重名时项目覆盖并提示；项目定义一律按工作区分配。
+// 用户层是全局定义（docs/89 K1：没有项目层）。层之间重名时后者覆盖并提示。
 func TestMCPFromLayers(t *testing.T) {
 	t.Setenv("TENON_HOME", t.TempDir()) // 启用记录读用户级目录：用空目录
 	g := server("user", "http://user.example")
 	g["scope"] = "global"
-	dup := server("same", "http://user-same.example")
-	pg := server("proj", "http://proj.example")
-	pg["scope"] = "global" // 项目定义写 global 无效
 	p := assembleMCP(t, fakeLayers{
-		mcpLayer(component.OriginUser, true, g, dup),
-		mcpLayer(component.OriginProject, true, pg, server("same", "http://proj-same.example")),
+		mcpLayer(component.OriginUser, g, server("same", "http://a.example")),
+		mcpLayer(component.OriginUser, server("same", "http://b.example")),
 	})
 	got := map[string]Server{}
 	for _, s := range p.cfg.Server {
 		got[s.Name] = s
 	}
-	if len(p.cfg.Server) != 3 || got["user"].Source != SourceUser || got["user"].Scope != ScopeGlobal ||
-		got["proj"].Source != SourceProject || got["proj"].Scope != ScopeWorkspace ||
-		got["same"].Source != SourceProject || got["same"].URL != "http://proj-same.example" {
+	if len(p.cfg.Server) != 2 || got["user"].Source != SourceUser || got["user"].Scope != ScopeGlobal ||
+		got["same"].Source != SourceUser || got["same"].URL != "http://b.example" {
 		t.Fatalf("合并结果不对：%+v", p.cfg.Server)
-	}
-
-	p = assembleMCP(t, fakeLayers{
-		mcpLayer(component.OriginProject, false, server("proj", "http://proj.example")),
-	})
-	if n := len(p.cfg.Server); n != 0 {
-		t.Fatalf("不受信项目层不应加载，得 %d 个服务", n)
 	}
 }
 
-// 项目层的服务照样校验（与文件、插件包共用 checkServers）。
+// 配置层的服务照样校验（与文件、插件包共用 checkServers）。
 func TestMCPLayerValidates(t *testing.T) {
 	for _, l := range []component.ConfigLayer{
-		mcpLayer(component.OriginUser, true, map[string]any{"name": "a", "url": "http://x", "scope": "session"}),
+		mcpLayer(component.OriginUser, map[string]any{"name": "a", "url": "http://x", "scope": "session"}),
 	} {
 		p := &plug{}
 		if _, err := component.Assemble(component.Spec{
@@ -92,7 +80,7 @@ func TestMCPLayerValidates(t *testing.T) {
 			t.Fatal("非法 scope 应报错")
 		}
 	}
-	bad := mcpLayer(component.OriginProject, true, map[string]any{"name": "bad name", "url": "http://x"})
+	bad := mcpLayer(component.OriginUser, map[string]any{"name": "bad name", "url": "http://x"})
 	p := &plug{}
 	_, err := component.Assemble(component.Spec{
 		Plugins: []component.Entry{{Name: "mcp"}},

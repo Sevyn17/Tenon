@@ -21,7 +21,7 @@ func TestPermissionCapNeverLoosens(t *testing.T) {
 	t.Setenv("TENON_BASE_URL", "")
 	t.Setenv("TENON_MODEL", "")
 	rt, err := Start(StartOptions{Flags: Flags{Workdir: root, Yes: true, MaxSteps: -1}, // 会话档位 full
-		App: AppOptions{MaxSteps: -1, ModesWorkdir: root}})
+		App: AppOptions{MaxSteps: -1}})
 	if err != nil {
 		t.Fatal(err)
 	}

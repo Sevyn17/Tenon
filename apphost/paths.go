@@ -12,10 +12,9 @@ import (
 	"github.com/Sevyn17/tenon/runtime/appid"
 )
 
-// Paths 用户级文件与目录的位置。空字段 = 缺省 <Home>/<缺省名>（trust.toml、workspaces.json、skills.toml、
+// Paths 用户级文件与目录的位置。空字段 = 缺省 <Home>/<缺省名>（workspaces.json、skills.toml、
 // mcp-enabled.toml、plugins-enabled.toml、modes/、permissions.toml）。值应是绝对路径。
 type Paths struct {
-	Trust          string // 项目信任与档位放宽确认
 	Recent         string // 最近工作区（WorkspaceOptions.RecentPath 非空时以它为准）
 	Skills         string // 技能启停记录
 	MCPEnabled     string // MCP 服务启用记录
@@ -27,7 +26,6 @@ type Paths struct {
 // SetPaths 设置本进程的用户级路径（整体替换上一次的设置；零值 = 全部缺省）。
 func SetPaths(p Paths) {
 	appid.SetUserPaths(map[string]string{
-		appid.FileTrust:          p.Trust,
 		appid.FileRecent:         p.Recent,
 		appid.FileSkills:         p.Skills,
 		appid.FileMCPEnabled:     p.MCPEnabled,
@@ -40,7 +38,6 @@ func SetPaths(p Paths) {
 // CurrentPaths 当前生效的位置（含缺省；取不到用户目录且没设覆盖的项为空）。
 func CurrentPaths() Paths {
 	return Paths{
-		Trust:          appid.UserPath(appid.FileTrust),
 		Recent:         appid.UserPath(appid.FileRecent),
 		Skills:         appid.UserPath(appid.FileSkills),
 		MCPEnabled:     appid.UserPath(appid.FileMCPEnabled),

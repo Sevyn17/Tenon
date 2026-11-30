@@ -38,7 +38,6 @@ type Options struct {
 
 	Model   string // 缺省模型名（hello 显示）
 	Workdir string
-	Trusted bool // 项目是否受信
 
 	Modes     Modes              // 权限档位（permission 插件适配）；nil = 未装
 	Compactor Compactor          // 手动压缩（compact-basic 适配）；nil = 未装

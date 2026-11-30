@@ -11,7 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Sevyn17/tenon/adapters"
 	"github.com/Sevyn17/tenon/appapi"
 	"github.com/Sevyn17/tenon/runtime/agent"
 	"github.com/Sevyn17/tenon/runtime/agentdef"
@@ -73,8 +72,6 @@ type config struct {
 	configs map[string]map[string]any
 	// sleepAfter 空闲会话休眠超时（0 = 不休眠，02 2.2）；>0 时启动兜底扫描。
 	sleepAfter time.Duration
-	// projectTrust 工作目录是否受信（WithProjectTrust）；缺省 false。
-	projectTrust bool
 	// kernel 内核与宿主参数（WithKernel；键同 profile 的 [kernel] 节）。
 	kernel map[string]any
 	// 应用宿主用的（host_options.go）。
@@ -82,7 +79,6 @@ type config struct {
 	services  map[string]any
 	workspace string
 	hooks     func(*assemble.SessionCx) agent.Hooks
-	approvals adapters.ModeApprovals
 	protocol  []func(*appapi.Options)
 	readyErrs func([]error)
 	// 外观（tools.go、agents.go）。
@@ -235,16 +231,6 @@ func WithSleepAfter(d time.Duration) Option {
 			return fmt.Errorf("%w: WithSleepAfter 不能为负", ErrInvalid)
 		}
 		c.sleepAfter = d
-		return nil
-	}
-}
-
-// WithProjectTrust 声明工作目录受信：受信时才读其中的 .tenon/hooks.toml、mcp.toml、项目权限档位、
-// AGENTS.md 与项目技能。缺省不受信——嵌入方指向任意目录时不执行目录里的钩子与 MCP 命令
-// （2026-11-04 审查 P1-5：原先写死受信）。
-func WithProjectTrust(trusted bool) Option {
-	return func(c *config) error {
-		c.projectTrust = trusted
 		return nil
 	}
 }
@@ -442,7 +428,7 @@ func finishApp(c *config, in *assemblyInput, asm *component.Assembly) (*App, err
 		asm.SetPackages(pkgs.Infos(context.Background(), c.packages, agentdef.Scope{Tenant: store.Tenant}))
 	}
 	app := &App{asm: asm, defs: defs, host: in.host, bus: in.bus, handle: st, own: c.store, workdir: in.workdir,
-		ui: in.ui, pui: in.pui, trusted: c.projectTrust, kern: in.kern, hooks: c.hooks, approvals: c.approvals,
+		ui: in.ui, pui: in.pui, kern: in.kern, hooks: c.hooks,
 		protocol: c.protocol, readyErrs: c.readyErrs, appDefs: in.appDefs, builtinDefs: in.builtin,
 		appToolNames: in.toolNames, defaultAgent: c.defaultAgent,
 		protocolUIOn: c.protocolUI || c.ui != nil, useSource: c.useSource, storeDefs: storeDefs}
@@ -553,7 +539,6 @@ func buildInject(c *config, h *host.Host, ui assemble.UI, workdir string,
 		assemble.ServiceHost:    h,
 		assemble.ServiceUI:      ui,
 		assemble.ServiceWorkdir: workdir,
-		assemble.ServiceTrust:   c.projectTrust,
 	}
 	for k, v := range c.services {
 		inject[k] = v
@@ -716,7 +701,6 @@ type App struct {
 	handle    assemble.DBHandle
 	own       store.Store // WithStore 给的存储（Close 时关；组件提供的由组件作用域关）
 	hooks     func(*assemble.SessionCx) agent.Hooks
-	approvals adapters.ModeApprovals
 	protocol  []func(*appapi.Options)
 	readyErrs func([]error)
 	// 外观用的（agents.go、session.go）。
@@ -731,8 +715,7 @@ type App struct {
 	models       *assemble.Models
 	workdir      string
 	ui           assemble.UI
-	pui          *appapi.UI // WithProtocolUI 时的协议界面
-	trusted      bool
+	pui          *appapi.UI  // WithProtocolUI 时的协议界面
 	api          *appapi.App // 应用协议层：Start 里建
 	scope        *component.Scope
 	builder      *assemble.Builder

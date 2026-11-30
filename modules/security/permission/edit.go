@@ -110,7 +110,7 @@ func (s *Sessions) ModeRevision(id Mode) string {
 // UserEditable 档位 id 是不是用户级自定义档位（能改、能删）。
 func (s *Sessions) UserEditable(id Mode) bool {
 	d, ok := s.reg().Get(id)
-	return ok && !d.Builtin && !d.Project && s.Editable() && filepath.Clean(d.Source) == filepath.Clean(s.ModePath(id))
+	return ok && !d.Builtin && s.Editable() && filepath.Clean(d.Source) == filepath.Clean(s.ModePath(id))
 }
 
 func isBuiltin(id Mode) bool {

@@ -71,7 +71,7 @@ func TestSkillsCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	app := tenontest.New(t, tenon.WithWorkdir(dir), tenon.WithProjectTrust(true), tenon.WithPackages([]*pkgs.Package{p}))
+	app := tenontest.New(t, tenon.WithWorkdir(dir), tenon.WithPackages([]*pkgs.Package{p}))
 	ctx := context.Background()
 	call := func(cmd, args string) any {
 		t.Helper()
@@ -94,13 +94,13 @@ func TestSkillsCommands(t *testing.T) {
 			t.Fatalf("缺省应启用并带齐字段：%+v", s)
 		}
 	}
-	if src["proj"] != wire.SkillSourceProject || src["mine"] != wire.SkillSourceUser || src["pk"] != "package:demo" {
-		t.Fatalf("来源不对：%v", src)
+	if _, has := src["proj"]; has || src["mine"] != wire.SkillSourceUser || src["pk"] != "package:demo" {
+		t.Fatalf("来源不对（工作目录里的技能不应出现）：%v", src)
 	}
 	if list.Workspace == "" {
 		t.Fatal("应给出工作区键")
 	}
-	if b := skillsBlock(t, app, "s1"); !strings.Contains(b, "- mine:") || !strings.Contains(b, "- proj:") {
+	if b := skillsBlock(t, app, "s1"); !strings.Contains(b, "- mine:") || !strings.Contains(b, "- pk:") || strings.Contains(b, "proj") {
 		t.Fatalf("系统块：%q", b)
 	}
 
@@ -109,26 +109,26 @@ func TestSkillsCommands(t *testing.T) {
 	if r.Skill.Enabled || r.Skill.DisabledScope != wire.SkillScopeGlobal || r.Skill.DisabledReason == "" || r.Skill.Source != wire.SkillSourceUser {
 		t.Fatalf("停用结果：%+v", r.Skill)
 	}
-	if b := skillsBlock(t, app, "s2"); strings.Contains(b, "mine") || !strings.Contains(b, "- proj:") {
+	if b := skillsBlock(t, app, "s2"); strings.Contains(b, "mine") || !strings.Contains(b, "- pk:") {
 		t.Fatalf("停用后系统块不应有 mine：%q", b)
 	}
-	// 本工作区停用 proj
-	r = call("skills.setEnabled", `{"name":"proj","enabled":false,"scope":"workspace"}`).(wire.SkillsSetEnabledResult)
+	// 本工作区停用 pk
+	r = call("skills.setEnabled", `{"name":"pk","enabled":false,"scope":"workspace"}`).(wire.SkillsSetEnabledResult)
 	if r.Skill.Enabled || r.Skill.DisabledScope != wire.SkillScopeWorkspace {
 		t.Fatalf("工作区停用：%+v", r.Skill)
 	}
 	for _, s := range call("skills.list", `{}`).(wire.SkillsListResult).Skills {
-		if (s.Name == "pk") != s.Enabled {
-			t.Fatalf("只剩 pk 启用：%+v", s)
+		if s.Enabled {
+			t.Fatalf("应全部停用：%+v", s)
 		}
 	}
-	if b := skillsBlock(t, app, "s3"); strings.Contains(b, "mine") || strings.Contains(b, "proj") || !strings.Contains(b, "- pk:") {
+	if b := skillsBlock(t, app, "s3"); strings.Contains(b, "mine") || strings.Contains(b, "- pk:") {
 		t.Fatalf("系统块：%q", b)
 	}
 	// 重新启用：回到系统块
 	call("skills.setEnabled", `{"name":"mine","enabled":true}`)
-	call("skills.setEnabled", `{"name":"proj","enabled":true,"scope":"workspace"}`)
-	if b := skillsBlock(t, app, "s4"); !strings.Contains(b, "- mine:") || !strings.Contains(b, "- proj:") {
+	call("skills.setEnabled", `{"name":"pk","enabled":true,"scope":"workspace"}`)
+	if b := skillsBlock(t, app, "s4"); !strings.Contains(b, "- mine:") || !strings.Contains(b, "- pk:") {
 		t.Fatalf("重新启用后应回来：%q", b)
 	}
 	// skills.get：正文去掉 frontmatter；停用的也能读；工作区键不符 conflict；未知 not_found

@@ -31,7 +31,7 @@ func TestDefinitionDefaultMode(t *testing.T) {
 	put("bad", "[use.permission]\nmode = \"read-only\"\ndefault = \"workspace\"\n")
 	put("unknown", "[use.permission]\ndefault = \"nope\"\n")
 	rt, err := Start(StartOptions{Flags: Flags{Workdir: root, MaxSteps: -1},
-		App: AppOptions{MaxSteps: -1, ModesWorkdir: root, DefaultAgent: "ro", Agents: []agentdef.Source{defs}}})
+		App: AppOptions{MaxSteps: -1, DefaultAgent: "ro", Agents: []agentdef.Source{defs}}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -24,16 +24,16 @@ const (
 )
 
 // refineOrigin 把 m.Origin == config 细分（其余取值不动）。ps 是这次装配用的插件包。
-func refineOrigin(m *assemble.Models, f Flags, ps []*pkgs.Package, root string, trusted bool) {
+func refineOrigin(m *assemble.Models, f Flags, ps []*pkgs.Package) {
 	if m.Origin != assemble.OriginConfig {
 		return
 	}
-	kind, ref := modelOrigin(f, ps, root, trusted)
+	kind, ref := modelOrigin(f, ps)
 	m.Origin, m.OriginRef = kind, ref
 }
 
-// modelOrigin 按 Overrides 与 LoadAll 的叠加顺序反过来查：参数 → 环境变量 → -profile → 项目 → 用户 → 插件包 → 内置。
-func modelOrigin(f Flags, ps []*pkgs.Package, root string, trusted bool) (kind, ref string) {
+// modelOrigin 按 Overrides 与 LoadAll 的叠加顺序反过来查：参数 → 环境变量 → -profile → 用户 → 插件包 → 内置。
+func modelOrigin(f Flags, ps []*pkgs.Package) (kind, ref string) {
 	// 参数与环境变量：入口把 <前缀>_MODEL / _BASE_URL 当参数缺省值，值相同就算环境变量给的。
 	for _, x := range []struct{ val, env, flag string }{
 		{f.Model, appid.EnvName("MODEL"), "-model"},
@@ -76,11 +76,6 @@ func modelOrigin(f Flags, ps []*pkgs.Package, root string, trusted bool) (kind, 
 	if file(f.Profile, "model", "base_url") {
 		return originProfile, f.Profile
 	}
-	if trusted { // 项目层不能设 base_url（projectDenied），只看 model
-		if proj := filepath.Join(appid.Project(root), "profile.toml"); file(proj, "model") {
-			return originProfile, proj
-		}
-	}
 	if h := Home(); h != "" {
 		if user := filepath.Join(h, "profile.toml"); file(user, "model", "base_url") {
 			return originProfile, user
@@ -88,11 +83,7 @@ func modelOrigin(f Flags, ps []*pkgs.Package, root string, trusted bool) (kind, 
 	}
 	for i := len(ps) - 1; i >= 0; i-- { // 后加载的包覆盖先加载的
 		k := ps[i]
-		keys := []string{"model", "base_url"}
-		if k.Scope == pkgs.ScopeProject {
-			keys = []string{"model"}
-		}
-		if sets(k.Profile(), keys...) {
+		if sets(k.Profile(), "model", "base_url") {
 			return originProfile, k.File
 		}
 	}

@@ -63,7 +63,7 @@ func TestCheckpointWrapsHooks(t *testing.T) {
 	if goruntime.GOOS == "windows" {
 		hookCmd = `cmd /c "echo formatted> a.txt"`
 	}
-	hook := component.ConfigLayer{Name: "user", Origin: component.OriginUser, Trusted: true,
+	hook := component.ConfigLayer{Name: "user", Origin: component.OriginUser,
 		Values: map[string]any{"hooks": map[string]any{"hook": []map[string]any{
 			{"event": "post_tool_use", "matcher": "write_file", "command": hookCmd}}}}}
 	asm, err := component.Assemble(component.Spec{

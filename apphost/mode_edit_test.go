@@ -43,15 +43,15 @@ func modeItem(r wire.ModeShowResult, id string) (wire.ModeItem, bool) {
 
 func TestModeEditFlow(t *testing.T) {
 	wm, home := openModeEnv(t)
-	h := trustCall[wire.HelloResult](t, wm, "hello", `{}`)
+	h := apiCall[wire.HelloResult](t, wm, "hello", `{}`)
 	if !slices.Contains(h.Capabilities, appapi.CapModeEdit) {
 		t.Fatalf("应报 %s：%v", appapi.CapModeEdit, h.Capabilities)
 	}
 	// 建一个会话，权限项注册表与「项 → 工具」才登记
-	trustCall[wire.SessionSnapshot](t, wm, "session.create", `{"session":"s1"}`)
+	apiCall[wire.SessionSnapshot](t, wm, "session.create", `{"session":"s1"}`)
 
 	// mode.show：字段齐全；NoAuth 工具不出现在任何项的 tools 里
-	sh := trustCall[wire.ModeShowResult](t, wm, "mode.show", `{"mode":"workspace"}`)
+	sh := apiCall[wire.ModeShowResult](t, wm, "mode.show", `{"mode":"workspace"}`)
 	if !sh.Builtin || sh.Editable || sh.Name == "" || len(sh.Items) == 0 {
 		t.Fatalf("内置档位：%+v", sh)
 	}
@@ -80,7 +80,7 @@ func TestModeEditFlow(t *testing.T) {
 		t.Fatalf("内置应 invalid：%v", pe)
 	}
 	draft := `{"mode":{"id":"mine","name":"我的","base":"workspace","items":{"shell.exec":{"default":"ask","allow":["git *"],"deny":["rm -rf:*"]}}},"create":true}`
-	sv := trustCall[wire.ModeSaveResult](t, wm, "mode.save", draft)
+	sv := apiCall[wire.ModeSaveResult](t, wm, "mode.save", draft)
 	if sv.Revision == "" || sv.Mode.ID != "mine" || sv.Mode.Builtin {
 		t.Fatalf("save：%+v", sv)
 	}
@@ -90,7 +90,7 @@ func TestModeEditFlow(t *testing.T) {
 	if _, pe := mcpCall(t, wm, "mode.save", draft); pe == nil || pe.Code != wire.CodeConflict || pe.Details["reason"] != wire.ConflictExists {
 		t.Fatalf("重名 create 应 conflict/exists：%v", pe)
 	}
-	mine := trustCall[wire.ModeShowResult](t, wm, "mode.show", `{"mode":"mine"}`)
+	mine := apiCall[wire.ModeShowResult](t, wm, "mode.show", `{"mode":"mine"}`)
 	ex, _ = modeItem(mine, "shell.exec")
 	if !mine.Editable || mine.Revision != sv.Revision || mine.Base != "workspace" || !ex.Overridden || ex.Value != "ask" ||
 		!slices.Contains(ex.Allow, "git *") || !slices.Contains(ex.Deny, "rm -rf:*") {
@@ -103,7 +103,7 @@ func TestModeEditFlow(t *testing.T) {
 		t.Fatalf("旧版本应 conflict/stale：%v", pe)
 	}
 	upd = strings.Replace(upd, `"0000"`, `"`+sv.Revision+`"`, 1)
-	sv2 := trustCall[wire.ModeSaveResult](t, wm, "mode.save", upd)
+	sv2 := apiCall[wire.ModeSaveResult](t, wm, "mode.save", upd)
 	if sv2.Revision == sv.Revision {
 		t.Fatal("改写后版本应变")
 	}
@@ -112,19 +112,19 @@ func TestModeEditFlow(t *testing.T) {
 	if _, pe := mcpCall(t, wm, "mode.setDefault", `{"id":"nope"}`); pe == nil || pe.Code != wire.CodeNotFound {
 		t.Fatalf("不存在应 not_found：%v", pe)
 	}
-	sd := trustCall[wire.ModeSetDefaultResult](t, wm, "mode.setDefault", `{"id":"mine"}`)
+	sd := apiCall[wire.ModeSetDefaultResult](t, wm, "mode.setDefault", `{"id":"mine"}`)
 	if sd.Default != "mine" || sd.Pinned != "" {
 		t.Fatalf("setDefault：%+v", sd)
 	}
-	if l := trustCall[wire.ModeListResult](t, wm, "mode.list", `{}`); l.Default != "mine" {
+	if l := apiCall[wire.ModeListResult](t, wm, "mode.list", `{}`); l.Default != "mine" {
 		t.Fatalf("mode.list default：%q", l.Default)
 	}
 	b, _ := os.ReadFile(filepath.Join(home, "permissions.toml"))
 	if !strings.Contains(string(b), `mode = "mine"`) {
 		t.Fatalf("permissions.toml：%s", b)
 	}
-	trustCall[wire.SessionSnapshot](t, wm, "session.create", `{"session":"s2"}`)
-	if g := trustCall[wire.ModeSetResult](t, wm, "mode.get", `{"session":"s2"}`); g.State.Mode != "mine" {
+	apiCall[wire.SessionSnapshot](t, wm, "session.create", `{"session":"s2"}`)
+	if g := apiCall[wire.ModeSetResult](t, wm, "mode.get", `{"session":"s2"}`); g.State.Mode != "mine" {
 		t.Fatalf("新会话应按新缺省档位：%+v", g.State)
 	}
 
@@ -138,16 +138,16 @@ func TestModeEditFlow(t *testing.T) {
 	if _, pe := mcpCall(t, wm, "mode.remove", `{"id":"mine","revision":"0000"}`); pe == nil || pe.Code != wire.CodeConflict {
 		t.Fatalf("旧版本删应 conflict：%v", pe)
 	}
-	rm := trustCall[wire.ModeRemoveResult](t, wm, "mode.remove", `{"id":"mine","revision":"`+sv2.Revision+`"}`)
+	rm := apiCall[wire.ModeRemoveResult](t, wm, "mode.remove", `{"id":"mine","revision":"`+sv2.Revision+`"}`)
 	if !rm.FellBack || rm.Default != "workspace" || rm.Note == "" {
 		t.Fatalf("remove：%+v", rm)
 	}
-	if l := trustCall[wire.ModeListResult](t, wm, "mode.list", `{}`); l.Default != "workspace" ||
+	if l := apiCall[wire.ModeListResult](t, wm, "mode.list", `{}`); l.Default != "workspace" ||
 		slices.ContainsFunc(l.Modes, func(m wire.ModeInfo) bool { return m.ID == "mine" }) {
 		t.Fatalf("删后 mode.list：%+v", l)
 	}
-	trustCall[wire.SessionSnapshot](t, wm, "session.create", `{"session":"s3"}`)
-	if g := trustCall[wire.ModeSetResult](t, wm, "mode.get", `{"session":"s3"}`); g.State.Mode != "workspace" {
+	apiCall[wire.SessionSnapshot](t, wm, "session.create", `{"session":"s3"}`)
+	if g := apiCall[wire.ModeSetResult](t, wm, "mode.get", `{"session":"s3"}`); g.State.Mode != "workspace" {
 		t.Fatalf("删后新会话应回 workspace：%+v", g.State)
 	}
 }

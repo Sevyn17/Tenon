@@ -8,7 +8,7 @@ import (
 	"github.com/Sevyn17/tenon/runtime/appid"
 )
 
-// 应用身份改了以后，用户级目录、信任记录与提示里的命令名跟着变。
+// 应用身份改了以后，用户级目录与提示里的命令名跟着变。
 func TestAppIDChangesPaths(t *testing.T) {
 	old := appid.Get()
 	t.Cleanup(func() { appid.Set(old) })
@@ -16,8 +16,8 @@ func TestAppIDChangesPaths(t *testing.T) {
 	h := t.TempDir()
 	t.Setenv("MORTISE_HOME", h)
 	t.Setenv("TENON_HOME", filepath.Join(h, "wrong"))
-	if Home() != h || TrustPath() != filepath.Join(h, "trust.toml") {
-		t.Fatalf("Home=%q TrustPath=%q", Home(), TrustPath())
+	if Home() != h {
+		t.Fatalf("Home=%q", Home())
 	}
 	root := t.TempDir()
 	if appid.Project(root) != filepath.Join(root, ".mortise") {

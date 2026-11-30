@@ -36,7 +36,7 @@ var tsTypes = []any{
 	ChangesArgs{}, ChangeFile{}, ChangesResult{}, ChangesDiffArgs{}, ChangesDiffResult{}, ChangesRevertArgs{}, ChangeConflict{}, ChangesRevertResult{},
 	SkillInfo{}, SkillsListResult{}, SkillsSetEnabledArgs{}, SkillsSetEnabledResult{}, SkillsGetArgs{}, SkillsGetResult{},
 	MCPTool{}, MCPServerInfo{}, MCPListResult{}, MCPServerDraft{}, MCPTestArgs{}, MCPTestResult{}, MCPSaveArgs{}, MCPRemoveArgs{}, MCPSetEnabledArgs{}, MCPEditResult{},
-	WorkspaceTrustPreviewResult{}, TrustMCPServer{}, TrustHook{}, TrustMode{}, TrustPackage{}, TrustPluginSetting{}, WorkspaceTrustArgs{}, WorkspaceTrustResult{},
+	TrustMCPServer{}, TrustHook{},
 	ConfigField{}, PluginInfo{},
 	PluginPending{}, ProfileScope{}, PluginsListResult{}, PluginsSetArgs{}, PluginsSetResult{}, PackageInfo{}, UISlot{}, UIData{}, PackagesListResult{},
 	PackagesPreviewArgs{}, PackagesPreviewResult{}, PackageConfig{}, PackageInstalled{}, PackagesInstallArgs{}, PackagesRemoveArgs{}, PackagesSetEnabledArgs{}, PackagesEditResult{},
@@ -74,7 +74,6 @@ var tsConsts = []struct {
 	{"MCPStates", []string{MCPStateConnected, MCPStateStarting, MCPStateFailed, MCPStateDisabled}},
 	{"MCPTransports", []string{MCPTransportStdio, MCPTransportHTTP}},
 	{"NoticeLevels", []string{NoticeInfo, NoticeWarn, NoticeError}},
-	{"TrustLevels", []string{TrustTrusted, TrustUntrusted}},
 }
 
 var rawType = reflect.TypeOf(json.RawMessage(nil))

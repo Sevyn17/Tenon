@@ -31,8 +31,7 @@ const DirVar = "TENON_PLUGIN_DIR"
 
 // 来源。
 const (
-	ScopeUser    = "user"
-	ScopeProject = "project"
+	ScopeUser = "user"
 )
 
 var nameRe = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)

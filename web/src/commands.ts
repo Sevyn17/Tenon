@@ -58,8 +58,6 @@ export const COMMANDS = [
   "session.locate",
   "workspace.open",
   "workspace.reload",
-  "workspace.trustPreview",
-  "workspace.trust",
   "models.list",
   "artifact.get",
   "artifact.put",
@@ -130,8 +128,6 @@ export interface CoreCommandMap {
   "session.locate": [W.LocateArgs, W.LocateResult];
   "workspace.open": [W.WorkspaceOpenArgs, W.WorkspaceOpenResult];
   "workspace.reload": [W.WorkspaceReloadArgs, W.WorkspaceReloadResult];
-  "workspace.trustPreview": [W.Empty, W.WorkspaceTrustPreviewResult];
-  "workspace.trust": [W.WorkspaceTrustArgs, W.WorkspaceTrustResult];
   "models.list": [W.Empty, W.ModelsListResult];
   "artifact.get": [W.ArtifactGetArgs, W.ArtifactGetResult];
   "artifact.put": [W.ArtifactPutArgs, W.ArtifactPutResult];

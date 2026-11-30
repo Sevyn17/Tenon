@@ -35,58 +35,48 @@ func mk(t *testing.T, root, name, manifest string, files ...string) string {
 	return dir
 }
 
-func TestLoadTrust(t *testing.T) {
-	home, root := t.TempDir(), t.TempDir()
+// 只读用户级插件包；工作目录里的 .tenon/plugins 不读（docs/89 K1）。
+func TestLoadUserOnly(t *testing.T) {
+	home := t.TempDir()
 	mk(t, filepath.Join(home, "plugins"), "u", `name = "u"`)
 	mk(t, filepath.Join(home, "plugins"), "same", `name = "same"`)
 	os.MkdirAll(filepath.Join(home, "plugins", "not-a-package"), 0o755)
-	proj := filepath.Join(root, ".tenon", "plugins")
-	mk(t, proj, "p", `name = "p"`)
-	mk(t, proj, "same", "name = \"same\"\nversion = \"2\"")
 
-	ps, notes, err := Load(home, root, false)
+	ps, notes, err := Load(home)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ps) != 2 || ps[0].Name != "same" || ps[1].Name != "u" {
-		t.Fatalf("未受信只应加载用户级：%v", names(ps))
+	if got := strings.Join(names(ps), ","); got != "same,u" {
+		t.Fatalf("应只加载用户级：%s", got)
 	}
-	if !strings.Contains(strings.Join(notes, "\n"), "项目未受信，跳过项目插件包") || !strings.Contains(strings.Join(notes, "\n"), "not-a-package") {
+	for _, p := range ps {
+		if p.Scope != pkgs.ScopeUser {
+			t.Fatalf("来源应为用户级：%+v", p)
+		}
+	}
+	if !strings.Contains(strings.Join(notes, "\n"), "not-a-package") {
 		t.Fatalf("notes=%v", notes)
-	}
-
-	ps, notes, err = Load(home, root, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := strings.Join(names(ps), ","); got != "u,p,same" {
-		t.Fatalf("受信顺序=%s", got)
-	}
-	if ps[2].Scope != pkgs.ScopeProject || ps[2].Version != "2" || !strings.Contains(strings.Join(notes, "\n"), "覆盖用户级") {
-		t.Fatalf("项目级应覆盖用户级：%+v %v", ps[2], notes)
 	}
 }
 
 // 坏清单（解析失败、字段非法、名字与目录不符）只跳过那个包并记提示（带清单路径），其他包照常加载、Load 不报错。
 // 以前是整个 Load 失败、程序起不来（spike-config 第〇节第 5 条）。
 func TestBadManifestSkipped(t *testing.T) {
-	home, root := t.TempDir(), t.TempDir()
+	home := t.TempDir()
 	bad := mk(t, filepath.Join(home, "plugins"), "bad", `name = 1`)
 	unknown := mk(t, filepath.Join(home, "plugins"), "bogus", "name = \"bogus\"\nbogus = 1\n")
 	misnamed := mk(t, filepath.Join(home, "plugins"), "misnamed", `name = "other"`)
 	mk(t, filepath.Join(home, "plugins"), "good", `name = "good"`)
-	projBad := mk(t, filepath.Join(root, ".tenon", "plugins"), "pbad", `name = `)
-	mk(t, filepath.Join(root, ".tenon", "plugins"), "pgood", `name = "pgood"`)
 
-	ps, notes, err := Load(home, root, true)
+	ps, notes, err := Load(home)
 	if err != nil {
 		t.Fatalf("坏清单不应让 Load 失败：%v", err)
 	}
-	if got := strings.Join(names(ps), ","); got != "good,pgood" {
+	if got := strings.Join(names(ps), ","); got != "good" {
 		t.Fatalf("应只加载好包：%s", got)
 	}
 	all := strings.Join(notes, "\n")
-	for _, dir := range []string{bad, unknown, misnamed, projBad} {
+	for _, dir := range []string{bad, unknown, misnamed} {
 		if !strings.Contains(all, filepath.Join(dir, pkgs.ManifestName)) {
 			t.Errorf("提示应带坏清单路径 %s：\n%s", dir, all)
 		}
@@ -131,7 +121,7 @@ view_file = "ui/view.json"
 				t.Fatal(err)
 			}
 			// 视图不合契约的包被跳过并记提示（不让 Load 失败），见 TestBadManifestSkipped。
-			ps, notes, err := Load(home, t.TempDir(), true)
+			ps, notes, err := Load(home)
 			if err != nil {
 				t.Fatalf("Load 不应报错：%v", err)
 			}

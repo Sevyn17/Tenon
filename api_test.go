@@ -58,9 +58,6 @@ func TestAPIServesProtocol(t *testing.T) {
 			t.Errorf("hello 应带 %s：%v", want, h.Capabilities)
 		}
 	}
-	if h.Trusted {
-		t.Error("没有 WithProjectTrust 时 hello.trusted 应为 false")
-	}
 	if ms := protoCall[wire.ModelsListResult](t, c, "models.list", map[string]any{}); len(ms.Models) == 0 {
 		t.Error("models.list 应有模型")
 	}

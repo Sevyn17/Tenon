@@ -312,7 +312,7 @@ describe("M7 字段守卫", () => {
     expect(lastEndOf(bad)).toBeUndefined();
     expect(archivedOf(row("a", 1))).toBe(false);
     expect(archivedOf(r7("a", 1, { archived: true }))).toBe(true);
-    const h: HelloResult = { protocol: 2, server: "s", principal: { id: "u", role: "owner" }, capabilities: [], model: "", workdir: "", trusted: true, max_output: 0 };
+    const h: HelloResult = { protocol: 2, server: "s", principal: { id: "u", role: "owner" }, capabilities: [], model: "", workdir: "", max_output: 0 };
     expect(workspaceOf(h)).toBeUndefined();
     const h2: HelloResult = { ...h, workspace: "" };
     expect(workspaceOf(h2)).toBe("");

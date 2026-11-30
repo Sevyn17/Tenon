@@ -104,34 +104,3 @@ func TestPackageAgentsRejectsBadDir(t *testing.T) {
 		})
 	}
 }
-
-// TestAgentSourcesUserFirst 同名定义用户级包优先于项目级包（与包本身的覆盖方向相反）。
-func TestAgentSourcesUserFirst(t *testing.T) {
-	mkPkg := func(version string) *Package {
-		root := t.TempDir()
-		dir := mk(t, root, "demo", "name = \"demo\"\nagents = \"agents\"", "agents/")
-		defDir := filepath.Join(dir, "agents", "platform", "helper")
-		if err := os.MkdirAll(defDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		body := "format = \"tenon/v1\"\nid = \"helper\"\ndescription = \"" + version + "\"\n"
-		if err := os.WriteFile(filepath.Join(defDir, "agent.toml"), []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		p, err := Parse(dir, ScopeUser)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return p
-	}
-	user, proj := mkPkg("用户级"), mkPkg("项目级")
-	proj.Scope = ScopeProject
-	src := agentdef.Multi(AgentSources([]*Package{user, proj})...)
-	got, _, err := agentdef.Resolve(context.Background(), src, agentdef.Scope{}, "helper")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Description != "用户级" {
-		t.Fatalf("同名定义应取用户级，得 %q", got.Description)
-	}
-}

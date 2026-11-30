@@ -35,7 +35,7 @@ func pkgSource(t *testing.T, version, pids string) string {
 func pkgList(t *testing.T, wm *WorkspaceManager) map[string]wire.PackageInfo {
 	t.Helper()
 	out := map[string]wire.PackageInfo{}
-	for _, p := range trustCall[wire.PackagesListResult](t, wm, "packages.list", `{}`).Packages {
+	for _, p := range apiCall[wire.PackagesListResult](t, wm, "packages.list", `{}`).Packages {
 		out[p.Name+"@"+p.Scope] = p
 	}
 	return out
@@ -47,14 +47,14 @@ func TestPackagesManageFlow(t *testing.T) {
 	wm := e.open(t, time.Hour)
 	userDir := filepath.Join(e.home, "plugins")
 
-	h := trustCall[wire.HelloResult](t, wm, "hello", `{}`)
+	h := apiCall[wire.HelloResult](t, wm, "hello", `{}`)
 	if !slices.Contains(h.Capabilities, appapi.CapPackagesManage) {
 		t.Fatalf("应报 packages.manage：%v", h.Capabilities)
 	}
 
 	// preview：命令行、配置项（被忽略的键标出）、风险；不安装
 	src1 := pkgSource(t, "1.0.0", pids)
-	pv := trustCall[wire.PackagesPreviewResult](t, wm, "packages.preview", jsonOf(t, map[string]any{"source": src1}))
+	pv := apiCall[wire.PackagesPreviewResult](t, wm, "packages.preview", jsonOf(t, map[string]any{"source": src1}))
 	exe, _ := os.Executable()
 	if pv.Name != "demo" || pv.Version != "1.0.0" || pv.Description != "测试包" || pv.Installed != nil ||
 		len(pv.MCPServers) != 1 || pv.MCPServers[0].Command != exe || pv.MCPServers[0].Source != "package:demo" ||
@@ -90,7 +90,7 @@ func TestPackagesManageFlow(t *testing.T) {
 	}
 
 	// install → 重建 → list 里有、MCP 工具在
-	res := trustCall[wire.PackagesEditResult](t, wm, "packages.install", jsonOf(t, map[string]any{"source": src1}))
+	res := apiCall[wire.PackagesEditResult](t, wm, "packages.install", jsonOf(t, map[string]any{"source": src1}))
 	if !res.Reloaded || res.Name != "demo" || res.Trashed != "" {
 		t.Fatalf("install：%+v", res)
 	}
@@ -105,11 +105,11 @@ func TestPackagesManageFlow(t *testing.T) {
 
 	// 覆盖安装：preview 报已安装与版本比较；旧包进 .trash
 	src2 := pkgSource(t, "1.1.0", pids)
-	pv = trustCall[wire.PackagesPreviewResult](t, wm, "packages.preview", jsonOf(t, map[string]any{"source": src2}))
+	pv = apiCall[wire.PackagesPreviewResult](t, wm, "packages.preview", jsonOf(t, map[string]any{"source": src2}))
 	if pv.Installed == nil || pv.Installed.Version != "1.0.0" || pv.Installed.Compare != wire.VersionNewer || !pv.Installed.Enabled {
 		t.Fatalf("已安装对比：%+v", pv.Installed)
 	}
-	res = trustCall[wire.PackagesEditResult](t, wm, "packages.install", jsonOf(t, map[string]any{"source": src2}))
+	res = apiCall[wire.PackagesEditResult](t, wm, "packages.install", jsonOf(t, map[string]any{"source": src2}))
 	if res.Trashed == "" || !strings.HasPrefix(res.Trashed, filepath.Join(userDir, ".trash", "demo-")) {
 		t.Fatalf("旧包应进 .trash：%+v", res)
 	}
@@ -121,7 +121,7 @@ func TestPackagesManageFlow(t *testing.T) {
 	}
 
 	// setEnabled false → 组件消失，list 仍列出（enabled = false）
-	trustCall[wire.PackagesEditResult](t, wm, "packages.setEnabled", `{"name":"demo","enabled":false}`)
+	apiCall[wire.PackagesEditResult](t, wm, "packages.setEnabled", `{"name":"demo","enabled":false}`)
 	if got := mcpTools(t, wm); len(got) != 0 {
 		t.Fatalf("停用后不应有包里的工具：%v", got)
 	}
@@ -132,16 +132,16 @@ func TestPackagesManageFlow(t *testing.T) {
 		t.Fatalf("启停记录：%s %v", b, err)
 	}
 	// 状态没变：不重建
-	if r := trustCall[wire.PackagesEditResult](t, wm, "packages.setEnabled", `{"name":"demo","enabled":false}`); r.Reloaded {
+	if r := apiCall[wire.PackagesEditResult](t, wm, "packages.setEnabled", `{"name":"demo","enabled":false}`); r.Reloaded {
 		t.Fatal("没变不应重建")
 	}
-	trustCall[wire.PackagesEditResult](t, wm, "packages.setEnabled", `{"name":"demo","enabled":true}`)
+	apiCall[wire.PackagesEditResult](t, wm, "packages.setEnabled", `{"name":"demo","enabled":true}`)
 	if got := mcpTools(t, wm); !slices.Equal(got, []string{"mcp__pk__pk_tool"}) {
 		t.Fatalf("启用后工具回来：%v", got)
 	}
 
 	// remove → .trash；手工挪回 + reload 恢复
-	res = trustCall[wire.PackagesEditResult](t, wm, "packages.remove", `{"name":"demo"}`)
+	res = apiCall[wire.PackagesEditResult](t, wm, "packages.remove", `{"name":"demo"}`)
 	if !res.Reloaded || res.Trashed == "" {
 		t.Fatalf("remove：%+v", res)
 	}
@@ -151,7 +151,7 @@ func TestPackagesManageFlow(t *testing.T) {
 	if err := os.Rename(res.Trashed, filepath.Join(userDir, "demo")); err != nil {
 		t.Fatal(err)
 	}
-	trustCall[wire.WorkspaceReloadResult](t, wm, "workspace.reload", `{}`)
+	apiCall[wire.WorkspaceReloadResult](t, wm, "workspace.reload", `{}`)
 	if p := pkgList(t, wm)["demo@user"]; !p.Enabled || p.Version != "1.1.0" {
 		t.Fatalf("从 .trash 挪回后应恢复：%+v", p)
 	}
@@ -165,31 +165,23 @@ func TestPackagesManageFlow(t *testing.T) {
 	}
 }
 
-// 项目包只读：remove / setEnabled 项目包 → invalid；viewer 只能 list，且什么都不写。
-func TestPackagesProjectReadonlyAndViewer(t *testing.T) {
+// 工作目录里的项目插件包不加载（docs/89 K1）；viewer 只能 list，且什么都不写。
+func TestPackagesProjectIgnoredAndViewer(t *testing.T) {
 	e := newMCPEnv(t, "")
 	pd := filepath.Join(e.a, ".tenon", "plugins", "proj")
 	os.MkdirAll(pd, 0o755)
 	os.WriteFile(filepath.Join(pd, "tenon-plugin.toml"), []byte("name = \"proj\"\n"), 0o644)
-	wm, err := OpenWorkspaceManager(WorkspaceOptions{Flags: Flags{Workdir: e.a, Profile: e.profile, Yes: true, MaxSteps: -1, TrustProject: true},
+	wm, err := OpenWorkspaceManager(WorkspaceOptions{Flags: Flags{Workdir: e.a, Profile: e.profile, Yes: true, MaxSteps: -1},
 		RecentPath: filepath.Join(e.home, "recent.json"), ResourceIdle: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(wm.Close)
-	if p := pkgList(t, wm)["proj@project"]; !p.Enabled || p.Managed {
-		t.Fatalf("项目包：%+v", p)
-	}
-	for _, c := range []string{`{"name":"proj"}`, `{"name":"proj","enabled":false}`} {
-		cmd := "packages.remove"
-		if strings.Contains(c, "enabled") {
-			cmd = "packages.setEnabled"
-		}
-		if _, pe := mcpCall(t, wm, cmd, c); pe == nil || pe.Code != wire.CodeInvalid || !strings.Contains(pe.Message, "项目") {
-			t.Fatalf("%s 项目包应 invalid：%v", cmd, pe)
+	for k := range pkgList(t, wm) {
+		if strings.HasPrefix(k, "proj@") {
+			t.Fatalf("项目插件包不应加载：%v", k)
 		}
 	}
-
 	src := pkgSource(t, "1.0.0", filepath.Join(t.TempDir(), "v"))
 	v := wm.Current().Built.API.NewConn(context.Background(), wire.Principal{ID: "v", Role: wire.RoleViewer})
 	defer v.Close()
@@ -213,7 +205,7 @@ func TestPackagesProjectReadonlyAndViewer(t *testing.T) {
 func TestPluginsListRisks(t *testing.T) {
 	e := newMCPEnv(t, "")
 	wm := e.open(t, time.Hour)
-	r := trustCall[wire.PluginsListResult](t, wm, "plugins.list", `{}`)
+	r := apiCall[wire.PluginsListResult](t, wm, "plugins.list", `{}`)
 	seen := 0
 	for _, p := range r.Plugins {
 		want := appapi.PluginRisks(p.Effects)

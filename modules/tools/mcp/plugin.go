@@ -5,9 +5,8 @@ package mcp
 // 定义（Mortise 客户端改进 M11，docs/50 5.1 决定 5；推翻 18 方案第七节「不加用户级」）：
 //   - 用户级 <home>/mcp.toml：全局定义，对所有工作区可见；服务可写 scope = "global"（所有工作区共用一份进程，
 //     切换工作区不重启）或 "workspace"（缺省，每个工作区各起一份，stdio 服务工作目录缺省为项目根）。
-//   - 项目 <dir>/<数据目录>/mcp.toml：项目受信后直接生效，作为该工作区的定义，一律按工作区分配；
-//     与用户级重名时项目覆盖并提示。项目不受信不读。
-//   - 插件包的 [[server]] 走 pkgs.Service：用户级包同用户级定义，项目级包按工作区；与上面重名报错。
+//   - 不读工作目录里的任何 mcp 定义（docs/89 K1）。
+//   - 插件包的 [[server]] 走 pkgs.Service：同用户级定义；与上面重名报错。
 //   - 命令行 -config 给的显式路径直接读文件，不看分层。
 //
 // 使用分开：每个工作区按名字启用哪些服务记在用户级 mcp-enabled.toml（见 enabled.go），停用的服务不连、不出工具。
@@ -38,7 +37,7 @@ const Service = "service:mcp"
 // ResourceKind 资源管理器里 MCP 实例的类别（resmgr.Key.Kind）。
 const ResourceKind = "mcp"
 
-// ConfigFile 用户级与项目级定义的文件名。
+// ConfigFile 用户级定义的文件名。
 const ConfigFile = "mcp.toml"
 
 // UserConfigPath 用户级定义文件 <home>/mcp.toml；取不到用户目录返回空。
@@ -49,12 +48,9 @@ func UserConfigPath() string {
 	return ""
 }
 
-// ProjectConfigPath 工作区 root 的项目定义文件 <root>/<数据目录>/mcp.toml。
-func ProjectConfigPath(root string) string { return filepath.Join(appid.Project(root), ConfigFile) }
-
 // PluginConfig mcp 插件配置。
 type PluginConfig struct {
-	Config string `cfg:"config" title:"MCP 配置" description:"显式指定的 MCP 配置 TOML；空 = 用户级 mcp.toml 加受信项目的 mcp.toml"`
+	Config string `cfg:"config" title:"MCP 配置" description:"显式指定的 MCP 配置 TOML；空 = 用户级 mcp.toml"`
 }
 
 type plug struct {
@@ -66,8 +62,8 @@ type plug struct {
 	local   *resmgr.Manager
 	enabled *Enabled
 	modes   map[string]toolhub.SandboxMode // stdio 服务生效的沙箱（有沙箱插件时）
-	// trusted 项目受信（项目 mcp.toml 生效）；explicit 用了 -config 显式文件（用户级、项目定义都不读）。
-	trusted, explicit bool
+	// explicit 用了 -config 显式文件（用户级定义不读）。
+	explicit bool
 
 	mu     sync.Mutex
 	status map[string]*ServerStatus
@@ -80,7 +76,7 @@ func init() { component.Register("mcp", func() component.Component { return &plu
 func (*plug) Meta() component.Meta {
 	return component.Meta{Name: "mcp", Version: "0.2.0", Description: "Connect external MCP servers and expose their tools to the model", Effects: []string{component.EffectTools, component.EffectExec, component.EffectNetwork}, Config: &PluginConfig{},
 		Requires: []string{assemble.ServiceUI, component.KeyLayers.Maybe(), toolhub.KeySandbox.Maybe(), toolhub.KeySandboxPolicy.Maybe(), "?" + pkgs.Service,
-			"?" + assemble.ServiceWorkdir, "?" + assemble.ServiceTrust, resmgr.KeyBound.Maybe()},
+			"?" + assemble.ServiceWorkdir, resmgr.KeyBound.Maybe()},
 		Provides: []string{Service}}
 }
 
@@ -104,7 +100,7 @@ func (p *plug) Setup(cx *component.Registrar) error {
 		p.bound = b
 	}
 	var warns []string
-	p.trusted, p.explicit = assemble.ProjectTrusted(cx), pc.Config != ""
+	p.explicit = pc.Config != ""
 	if pc.Config != "" {
 		// 显式路径（命令行 -config）：调用方点名要读这个文件，路径按原样用，不看来源，也不看启用记录。
 		if p.cfg, err = LoadConfig(pc.Config); err != nil {
@@ -313,9 +309,8 @@ func (p *plug) release() {
 	}
 }
 
-// configFromLayers 从部署期配置来源取 mcp 定义：用户层（全局定义）在前，受信的项目层在后；
-// 项目层与用户层重名时项目覆盖并给出提示（warns）。项目层的服务一律按工作区分配。
-// 项目层不受信不用。没注入来源返回空配置。
+// configFromLayers 从部署期配置来源取 mcp 定义（只有用户层，docs/89 K1）。后面的层与前面重名时覆盖并提示。
+// 没注入来源返回空配置。
 func configFromLayers(cx *component.Registrar) (Config, []string, error) {
 	src, ok, err := component.GetOptional(cx, component.KeyLayers)
 	if err != nil || !ok {
@@ -329,15 +324,7 @@ func configFromLayers(cx *component.Registrar) (Config, []string, error) {
 	var warns []string
 	at := map[string]int{} // 服务名 → out.Server 下标
 	for _, l := range layers {
-		var source string
-		switch {
-		case l.Origin == component.OriginUser:
-			source = SourceUser
-		case l.Origin == component.OriginProject && l.Trusted:
-			source = SourceProject
-		default:
-			continue
-		}
+		source := SourceUser
 		var c Config
 		if err := component.DecodeValue(l.File("mcp"), &c); err != nil {
 			return Config{}, nil, fmt.Errorf("mcp: %s: %w", mcpWhere(l), err)
@@ -347,14 +334,8 @@ func configFromLayers(cx *component.Registrar) (Config, []string, error) {
 		}
 		for _, s := range c.Server {
 			s.Source = source
-			if source == SourceProject {
-				if s.Scope == ScopeGlobal {
-					warns = append(warns, fmt.Sprintf("项目定义的 MCP 服务 %s 写了 scope = \"global\"：项目定义只按工作区分配（%s）", s.Name, mcpWhere(l)))
-				}
-				s.Scope = ScopeWorkspace
-			}
 			if i, dup := at[s.Name]; dup {
-				warns = append(warns, fmt.Sprintf("项目定义的 MCP 服务 %s 覆盖了用户级的同名服务（%s）", s.Name, mcpWhere(l)))
+				warns = append(warns, fmt.Sprintf("MCP 服务 %s 覆盖了前面的同名服务（%s）", s.Name, mcpWhere(l)))
 				out.Server[i] = s
 				continue
 			}

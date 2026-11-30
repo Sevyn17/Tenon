@@ -43,12 +43,12 @@ func (v *App) modeDetail(m Modes, out *wire.ModeShowResult) {
 		return
 	}
 	out.Name, out.Base, out.Description = d.Name, d.Base, d.Description
-	out.Builtin, out.Project, out.Revision = d.Builtin, d.Project, d.Revision
+	out.Builtin, out.Revision = d.Builtin, d.Revision
 	out.Editable = d.Editable && ed.Editable()
 }
 
 func wireModeInfo(d ModeInfo) wire.ModeInfo {
-	return wire.ModeInfo{ID: d.ID, Label: d.Label, Short: d.Short, Builtin: d.Builtin, Project: d.Project, Widened: d.Widened,
+	return wire.ModeInfo{ID: d.ID, Label: d.Label, Short: d.Short, Builtin: d.Builtin, Widened: d.Widened,
 		Description: d.Description}
 }
 

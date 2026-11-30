@@ -6,7 +6,6 @@ package std
 
 import (
 	"context"
-	"strings"
 
 	"github.com/Sevyn17/tenon/adapters"
 	"github.com/Sevyn17/tenon/appapi"
@@ -57,15 +56,8 @@ func Adapters(o *appapi.Options, p adapters.Parts) error {
 	if v, ok := p.Asm.Value(permission.Service); ok {
 		perms, _ = v.(*permission.Sessions)
 	}
-	if perms != nil {
-		if o.Modes == nil {
-			o.Modes = PermModes{P: perms, Approvals: p.Approvals}
-		}
-		// 项目档位当新会话缺省时，也要用户确认过放宽（与 mode.set 切换共用同一份确认记录）。
-		ap := p.Approvals
-		perms.ModeApproved = func(m permission.Mode, widened []string) bool {
-			return ap != nil && ap.Approved(string(m), strings.Join(widened, "、"))
-		}
+	if perms != nil && o.Modes == nil {
+		o.Modes = PermModes{P: perms}
 	}
 	return nil
 }

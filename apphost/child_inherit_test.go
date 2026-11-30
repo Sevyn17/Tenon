@@ -26,7 +26,7 @@ func TestChildInheritsParentLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	rt, err := Start(StartOptions{Flags: Flags{Workdir: root, Profile: extra, Yes: true, MaxSteps: -1},
-		App: AppOptions{MaxSteps: -1, ModesWorkdir: root}})
+		App: AppOptions{MaxSteps: -1}})
 	if err != nil {
 		t.Fatal(err)
 	}

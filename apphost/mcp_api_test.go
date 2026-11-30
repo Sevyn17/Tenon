@@ -35,7 +35,7 @@ func mcpCall(t *testing.T, wm *WorkspaceManager, cmd, args string) (any, *appapi
 
 func mcpList(t *testing.T, wm *WorkspaceManager) wire.MCPListResult {
 	t.Helper()
-	return trustCall[wire.MCPListResult](t, wm, "mcp.list", `{}`)
+	return apiCall[wire.MCPListResult](t, wm, "mcp.list", `{}`)
 }
 
 func serverIn(r wire.MCPListResult, name string) (wire.MCPServerInfo, bool) {
@@ -76,7 +76,7 @@ func TestMCPCommandsFlow(t *testing.T) {
 	userFile := filepath.Join(e.home, "mcp.toml")
 	wm := e.open(t, time.Hour)
 
-	h := trustCall[wire.HelloResult](t, wm, "hello", `{}`)
+	h := apiCall[wire.HelloResult](t, wm, "hello", `{}`)
 	if !slices.Contains(h.Capabilities, appapi.CapMCP) {
 		t.Fatalf("应报 mcp 能力：%v", h.Capabilities)
 	}
@@ -90,11 +90,11 @@ func TestMCPCommandsFlow(t *testing.T) {
 	}
 
 	// test：草稿临时连一次，不保存
-	tr := trustCall[wire.MCPTestResult](t, wm, "mcp.test", jsonOf(t, map[string]any{"server": fakeDraft(t, "s", pidsS)}))
+	tr := apiCall[wire.MCPTestResult](t, wm, "mcp.test", jsonOf(t, map[string]any{"server": fakeDraft(t, "s", pidsS)}))
 	if !tr.OK || len(tr.Tools) != 1 || tr.Tools[0].Name != "s_tool" || tr.Tools[0].Public != "mcp__s__s_tool" {
 		t.Fatalf("mcp.test：%+v", tr)
 	}
-	bad := trustCall[wire.MCPTestResult](t, wm, "mcp.test", `{"server":{"name":"nope","command":"/no/such/binary-xyz"}}`)
+	bad := apiCall[wire.MCPTestResult](t, wm, "mcp.test", `{"server":{"name":"nope","command":"/no/such/binary-xyz"}}`)
 	if bad.OK || bad.Error == "" {
 		t.Fatalf("连不上应 ok=false 带原因：%+v", bad)
 	}
@@ -116,7 +116,7 @@ func TestMCPCommandsFlow(t *testing.T) {
 	}
 
 	// save → 重建 → list 看到它和工具
-	res := trustCall[wire.MCPEditResult](t, wm, "mcp.save", jsonOf(t, map[string]any{"server": fakeDraft(t, "s", pidsS), "revision": l0.Revision}))
+	res := apiCall[wire.MCPEditResult](t, wm, "mcp.save", jsonOf(t, map[string]any{"server": fakeDraft(t, "s", pidsS), "revision": l0.Revision}))
 	if !res.Reloaded || res.Revision == l0.Revision {
 		t.Fatalf("save：%+v", res)
 	}
@@ -147,7 +147,7 @@ func TestMCPCommandsFlow(t *testing.T) {
 	// 只改 FAKE_TOOL：FAKE_MCP 给 null（保留）、FAKE_PID_FILE 不提（保留）；新工具名说明两个旧值都还在
 	exe, _ := os.Executable()
 	upd := map[string]any{"name": "s", "command": exe, "timeout": 10, "env": map[string]any{"FAKE_TOOL": "s2_tool", "FAKE_MCP": nil}}
-	res = trustCall[wire.MCPEditResult](t, wm, "mcp.save", jsonOf(t, map[string]any{"server": upd, "revision": l1.Revision}))
+	res = apiCall[wire.MCPEditResult](t, wm, "mcp.save", jsonOf(t, map[string]any{"server": upd, "revision": l1.Revision}))
 	l2 := mcpList(t, wm)
 	if s, _ := serverIn(l2, "s"); s.State != wire.MCPStateConnected || len(s.Tools) != 1 || s.Tools[0].Name != "s2_tool" || len(s.EnvKeys) != 3 {
 		t.Fatalf("未给值的 env 键应保留：%+v", s)
@@ -178,13 +178,13 @@ func TestMCPCommandsFlow(t *testing.T) {
 	}
 	// 显式删除一个键
 	rm := map[string]any{"name": "s", "command": exe, "timeout": 10, "env_remove": []string{"FAKE_PID_FILE"}}
-	res = trustCall[wire.MCPEditResult](t, wm, "mcp.save", jsonOf(t, map[string]any{"server": rm, "revision": res.Revision}))
+	res = apiCall[wire.MCPEditResult](t, wm, "mcp.save", jsonOf(t, map[string]any{"server": rm, "revision": res.Revision}))
 	if s, _ := serverIn(mcpList(t, wm), "s"); !slices.Equal(s.EnvKeys, []string{"FAKE_MCP", "FAKE_TOOL"}) || s.State != wire.MCPStateConnected {
 		t.Fatalf("env_remove 应删掉键：%+v", s)
 	}
 
 	// 按工作区停用：A 没有 s 的工具，B 照常
-	trustCall[wire.MCPEditResult](t, wm, "mcp.setEnabled", `{"name":"s","enabled":false,"scope":"workspace"}`)
+	apiCall[wire.MCPEditResult](t, wm, "mcp.setEnabled", `{"name":"s","enabled":false,"scope":"workspace"}`)
 	if got := mcpTools(t, wm); !slices.Equal(got, []string{"mcp__keep__keep_tool"}) {
 		t.Fatalf("A 停用 s 后的工具：%v", got)
 	}
@@ -207,7 +207,7 @@ func TestMCPCommandsFlow(t *testing.T) {
 		t.Fatalf("删不存在的应 not_found：%v", pe)
 	}
 	cur := mcpList(t, wm)
-	res = trustCall[wire.MCPEditResult](t, wm, "mcp.remove", jsonOf(t, map[string]any{"name": "s", "revision": cur.Revision}))
+	res = apiCall[wire.MCPEditResult](t, wm, "mcp.remove", jsonOf(t, map[string]any{"name": "s", "revision": cur.Revision}))
 	if !res.Reloaded {
 		t.Fatalf("remove：%+v", res)
 	}
@@ -246,8 +246,8 @@ func TestMCPViewerForbidden(t *testing.T) {
 	}
 }
 
-// 没有任何定义：列表为空、不起进程；项目未受信时项目定义不列并给说明。
-func TestMCPListEmptyAndUntrustedNote(t *testing.T) {
+// 工作目录里的 <数据目录>/mcp.toml 一律不读（docs/89 K1）：列表为空、不起进程。
+func TestMCPListIgnoresProjectFile(t *testing.T) {
 	e := newMCPEnv(t, "")
 	pd := filepath.Join(e.a, ".tenon")
 	if err := os.MkdirAll(pd, 0o755); err != nil {
@@ -258,8 +258,8 @@ func TestMCPListEmptyAndUntrustedNote(t *testing.T) {
 	}
 	wm := e.open(t, time.Hour)
 	l := mcpList(t, wm)
-	if len(l.Servers) != 0 || l.ProjectPath == "" || !slices.ContainsFunc(l.Notes, func(s string) bool { return strings.Contains(s, "未受信") }) {
-		t.Fatalf("未受信项目：%+v", l)
+	if len(l.Servers) != 0 {
+		t.Fatalf("项目 mcp.toml 不应生效：%+v", l)
 	}
 	if n := len(wm.Resources().List()); n != 0 {
 		t.Fatalf("没有可用定义时不应起实例：%d", n)

@@ -6,7 +6,6 @@ package std
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/Sevyn17/tenon/appapi"
@@ -58,9 +57,6 @@ func mcpState(s mcp.ServerStatus) string {
 // List mcp.list。
 func (a MCP) List(context.Context) (wire.MCPListResult, error) {
 	out := wire.MCPListResult{Servers: []wire.MCPServerInfo{}, UserPath: mcp.UserConfigPath(), Editable: !a.S.Explicit()}
-	if wd := a.S.Workdir(); wd != "" {
-		out.ProjectPath = mcp.ProjectConfigPath(wd)
-	}
 	if en := a.S.Enabled(); en != nil {
 		out.Workspace = en.Workspace
 	}
@@ -97,13 +93,8 @@ func (a MCP) List(context.Context) (wire.MCPListResult, error) {
 		}
 		out.Servers = append(out.Servers, info)
 	}
-	switch {
-	case a.S.Explicit():
-		out.Notes = append(out.Notes, "用了 -config 显式指定的 MCP 配置：只读这个文件，用户级与项目 mcp.toml、启用记录都不生效，也不能在界面里编辑")
-	case out.ProjectPath != "" && !a.S.ProjectTrusted():
-		if st, err := os.Stat(out.ProjectPath); err == nil && st.Mode().IsRegular() {
-			out.Notes = append(out.Notes, fmt.Sprintf("项目未受信：%s 里定义的服务没有列出，也不会启动（信任项目后生效）", out.ProjectPath))
-		}
+	if a.S.Explicit() {
+		out.Notes = append(out.Notes, "用了 -config 显式指定的 MCP 配置：只读这个文件，用户级 mcp.toml、启用记录都不生效，也不能在界面里编辑")
 	}
 	return out, nil
 }

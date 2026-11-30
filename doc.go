@@ -27,12 +27,12 @@
 //     密钥只以引用出现（[Env]），接自己的密钥库用 [WithSecrets]。
 //   - 智能体：[WithAgent]、[WithAgents]、[Dir]、[WithDefaultAgent]。不给名字时的选法见 [App.NewSession]。
 //   - 工具：[WithTools]。
-//   - 其余：[WithWorkdir]、[WithUI]、[WithConfig]、[WithProtocolUI]、[WithSleepAfter]、[WithProjectTrust]、[WithKernel]。
+//   - 其余：[WithWorkdir]、[WithUI]、[WithConfig]、[WithProtocolUI]、[WithSleepAfter]、[WithKernel]。
 //
 // # 应用宿主选项
 //
 // 给像产品客户端那样自己管 profile、工作区和前端的程序用，只写应用不需要：
-// [WithProfile]、[WithService]、[WithWorkspace]、[WithSessionHooks]、[WithModeApprovals]、[WithProtocolOptions]、
+// [WithProfile]、[WithService]、[WithWorkspace]、[WithSessionHooks]、[WithProtocolOptions]、
 // [WithReadyErrors]。[App.Internals] 返回内核对象，不在稳定承诺里。
 //
 // # 会话

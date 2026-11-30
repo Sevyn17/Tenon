@@ -18,7 +18,7 @@ func editSessions(t *testing.T) (*Sessions, string) {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("TENON_HOME", home)
-	s, err := open(t.TempDir(), "", nil, "", "", func() store.Store { return nil })
+	s, err := open(t.TempDir(), nil, "", "", func() store.Store { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}

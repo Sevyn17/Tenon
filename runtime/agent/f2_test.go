@@ -52,7 +52,10 @@ func f2Agent(t *testing.T, names []string, extra ...*toolhub.Tool) *Agent {
 func TestF2_LoosenedToolSingleCall(t *testing.T) {
 	ran := 0
 	bash := &toolhub.Tool{Spec: session.ToolSpec{Name: "bash", Schema: json.RawMessage(`{"type":"object"}`)},
-		Call: func(context.Context, *toolhub.Cx, json.RawMessage) (toolhub.Output, error) { ran++; return toolhub.Text("x"), nil }}
+		Call: func(context.Context, *toolhub.Cx, json.RawMessage) (toolhub.Output, error) {
+			ran++
+			return toolhub.Text("x"), nil
+		}}
 	a := f2Agent(t, []string{"bash"}, bash)
 	if r, err := a.Send(context.Background(), "跑"); err != nil || r.Kind != session.EndDone {
 		t.Fatalf("%s %v", r, err)

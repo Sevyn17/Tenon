@@ -7,20 +7,22 @@ import (
 	"testing"
 )
 
-// 三种来源：项目（受信）、用户级、插件包（带包名）。
+// 两种来源：用户级、插件包（带包名）；工作目录里的技能不读（docs/89 K1）。
 func TestSkillsSources(t *testing.T) {
 	root, home, pkg := t.TempDir(), t.TempDir(), t.TempDir()
 	t.Setenv("TENON_HOME", home)
 	writeSkill(t, filepath.Join(root, ".tenon", "skills", "proj", "SKILL.md"), "---\ndescription: 项目\n---\n")
-	writeSkill(t, filepath.Join(root, ".agents", "skills", "agents.md"), "---\ndescription: 项目 agents\n---\n")
 	writeSkill(t, filepath.Join(home, "skills", "mine", "SKILL.md"), "---\ndescription: 用户\n---\n")
 	writeSkill(t, filepath.Join(pkg, "pk", "SKILL.md"), "---\ndescription: 包\n---\n")
-	s := NewSkillsPackages(root, true, []PackageDir{{Name: "demo", Dir: pkg}})
+	s := NewSkillsPackages(root, []PackageDir{{Name: "demo", Dir: pkg}})
 	got := map[string]string{}
 	for _, sk := range s.List() {
 		got[sk.Name] = sk.Source
 	}
-	want := map[string]string{"proj": SourceProject, "agents": SourceProject, "mine": SourceUser, "pk": "package:demo"}
+	want := map[string]string{"mine": SourceUser, "pk": "package:demo"}
+	if len(got) != len(want) {
+		t.Fatalf("来源：%v", got)
+	}
 	for n, src := range want {
 		if got[n] != src {
 			t.Fatalf("%s 来源应为 %s：%v", n, src, got)
@@ -37,8 +39,8 @@ func TestSkillsStateScopes(t *testing.T) {
 	t.Setenv("TENON_HOME", home)
 	writeSkill(t, filepath.Join(home, "skills", "pdf", "SKILL.md"), "---\ndescription: 处理 PDF\n---\n正文\n")
 	writeSkill(t, filepath.Join(home, "skills", "doc", "SKILL.md"), "---\ndescription: 处理文档\n---\n正文\n")
-	s := NewSkillsTrust(root, true)
-	other := NewSkillsTrust(t.TempDir(), true) // 另一个工作区，同一份用户级记录
+	s := NewSkills(root)
+	other := NewSkills(t.TempDir()) // 另一个工作区，同一份用户级记录
 	if cat := s.Catalog(); !strings.Contains(cat, "- pdf:") {
 		t.Fatal(cat)
 	}
@@ -126,7 +128,7 @@ func TestSkillsStateBroken(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, StateFile), []byte("[global\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s := NewSkillsTrust(t.TempDir(), true)
+	s := NewSkills(t.TempDir())
 	is, err := s.Infos()
 	if err == nil || len(is) != 1 || !is[0].Enabled {
 		t.Fatalf("坏文件：%+v %v", is, err)

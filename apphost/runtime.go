@@ -1,7 +1,7 @@
 package apphost
 
 // 进程装配与应用接口层构造（原 apps/tenon/main.go 的 withRuntime / chat 前半段），CLI 与桌面端共用。
-// 顺序：读信任 → 读 profile → 建总线与宿主 → 装配（预置宿主 / 界面 / 工作目录 / 信任）→ 启动进程作用域
+// 顺序：读 profile → 建总线与宿主 → 装配（预置宿主 / 界面 / 工作目录）→ 启动进程作用域
 // → 收集点位、建会话构造器 → appapi.New → 跑 ready 点位。
 
 import (
@@ -19,7 +19,6 @@ import (
 	"github.com/Sevyn17/tenon/modules/security/permission"
 	"github.com/Sevyn17/tenon/runtime/agent"
 	"github.com/Sevyn17/tenon/runtime/agentdef"
-	"github.com/Sevyn17/tenon/runtime/appid"
 	"github.com/Sevyn17/tenon/runtime/assemble"
 	"github.com/Sevyn17/tenon/runtime/bus"
 	"github.com/Sevyn17/tenon/runtime/component"
@@ -33,7 +32,7 @@ import (
 // Flags 命令行参数（CLI 与桌面端同名同义）。
 type Flags struct {
 	Base, Model, Workdir, Profile, Sandbox, MCP, Mode string
-	Yes, ProjectHooks, TrustProject                   bool
+	Yes                                               bool
 	MaxSteps                                          int // -1 = 未指定
 	// BaseProfile 产品内置的 base profile 原文（最底层，其余各层叠在上面）；空 = DefaultProfileTOML。
 	BaseProfile string
@@ -64,16 +63,13 @@ func Overrides(f Flags, root string) map[string]map[string]any {
 	if f.Sandbox != "" {
 		set("permission", "sandbox", f.Sandbox)
 	}
-	if f.ProjectHooks {
-		set("hooks", "project_hooks", true)
-	}
 	if f.MCP != "" {
 		set("mcp", "config", f.MCP)
 	}
 	return ov
 }
 
-// Runtime 打开了的工作区：建在 SDK 的 tenon.App 上（计划/07 阶段三），这里加上 profile 分层、项目信任、
+// Runtime 打开了的工作区：建在 SDK 的 tenon.App 上（计划/07 阶段三），这里加上 profile 分层、
 // 插件包与命令行覆盖。组件已启动（存储已打开）；跑会话要再调 BuildApp。用完调 Close。
 type Runtime struct {
 	App     *tenon.App
@@ -83,11 +79,9 @@ type Runtime struct {
 	Bus     *bus.Bus
 	Host    *host.Host
 	UI      assemble.UI // StartOptions.UI；nil = 协议界面（提问经协议回答）
-	// 项目信任结果与装配提示（横幅 / explain 显示）。
-	Trusted  bool
-	TrustWhy string
-	Notes    []string
-	// Packages 已加载的插件包（用户级在前、项目级在后）。
+	// Notes 装配提示（横幅 / explain 显示）。
+	Notes []string
+	// Packages 已加载的插件包（用户级）。
 	Packages []*pkgs.Package
 	// ExtraProfile -profile 指定的文件（plugins.set 重新合并时用）。
 	ExtraProfile string
@@ -95,15 +89,13 @@ type Runtime struct {
 	BaseProfile string
 
 	readyErrs []error       // ready 点位的错误（BuildApp 时跑，Built.Ready 交出）
-	loaded    *loaded       // 这次读到的信任与 profile（WorkspaceManager.Reload 回落用）
+	loaded    *loaded       // 这次读到的 profile（WorkspaceManager.Reload 回落用）
 	resources *resmgr.Bound // StartOptions.resources（Close 时交还引用）
 }
 
 // StartOptions Start 的参数。
 type StartOptions struct {
 	Flags Flags
-	// AskTrust 无信任记录且项目带 .tenon 配置时询问用户；nil = 按不受信。
-	AskTrust func(key string) bool
 	// UI 插件的界面（service:ui），如终端界面；nil = 协议界面：输出发成 notice、提问登记成交互，由前端回答。
 	UI assemble.UI
 	// SleepAfter 空闲会话的休眠超时（0 = 不休眠，02 2.2）。>0 时同时启动兜底扫描。
@@ -121,8 +113,6 @@ type AppOptions struct {
 	MaxSteps int // -1 = 用 profile [kernel] 的缺省
 	// Hooks 应用自己的会话钩子（CLI 打印正文）；可空。appapi 的流式事件钩子总会并入。
 	Hooks func(*assemble.SessionCx) agent.Hooks
-	// ModesWorkdir 项目档位确认记录（trust.toml）用的目录；空 = 工作目录。
-	ModesWorkdir string
 	// Upload 传输层会挂 appapi.UploadHandler（网页服务、桌面端）：hello 报 upload 能力。
 	Upload bool
 	// Workspaces 工作区管理器（workspace.list / workspace.open）；nil = 不能切换。
@@ -138,62 +128,50 @@ type AppOptions struct {
 	Agents []agentdef.Source
 }
 
-// Start 读信任与 profile，用 SDK 按 profile 装配（tenon.WithProfile）并启动组件（打开存储）。
-// 失败时已建的资源全部回收。
+// Start 读 profile，用 SDK 按 profile 装配（tenon.WithProfile）并启动组件（打开存储）。
+// 只读用户层与全局配置，不读工作目录里的任何项目配置（docs/89 K1）。失败时已建的资源全部回收。
 func Start(o StartOptions) (*Runtime, error) { return start(o, nil) }
 
-// loaded 已经读好的信任与 profile（workspace.reload 新配置起不来时，用上一次成功的这份再开一次）。
+// loaded 已经读好的 profile（workspace.reload 新配置起不来时，用上一次成功的这份再开一次）。
 type loaded struct {
-	trusted bool
-	why     string
-	p       *component.Profile
-	ps      []*pkgs.Package
-	notes   []string
+	p     *component.Profile
+	ps    []*pkgs.Package
+	notes []string
 }
 
-// start 见 Start；pre 非空时不重读信任与 profile，直接用它（插件 Setup 读的外部文件照常重读）。
+// start 见 Start；pre 非空时不重读 profile，直接用它（插件 Setup 读的外部文件照常重读）。
 func start(o StartOptions, pre *loaded) (*Runtime, error) {
 	root, err := filepath.Abs(o.Flags.Workdir)
 	if err != nil {
 		return nil, err
 	}
 	var (
-		trusted bool
-		why     string
-		p       *component.Profile
-		ps      []*pkgs.Package
-		notes   []string
+		p     *component.Profile
+		ps    []*pkgs.Package
+		notes []string
 	)
 	if pre != nil {
-		trusted, why, p, ps = pre.trusted, pre.why, pre.p, pre.ps
+		p, ps = pre.p, pre.ps
 		notes = append([]string(nil), pre.notes...)
 	} else {
-		trusted, why, err = ResolveTrust(o.Flags.TrustProject || o.Flags.ProjectHooks, root, o.AskTrust)
-		if err != nil {
-			return nil, err
-		}
-		p, ps, notes, err = LoadAll(o.Flags.BaseProfile, o.Flags.Profile, root, trusted)
+		p, ps, notes, err = LoadAll(o.Flags.BaseProfile, o.Flags.Profile)
 		if err != nil {
 			return nil, fmt.Errorf("读 profile: %w", err)
 		}
 	}
-	r := &Runtime{Profile: p, Root: root, UI: o.UI, Trusted: trusted, TrustWhy: why, Notes: notes, Packages: ps,
+	r := &Runtime{Profile: p, Root: root, UI: o.UI, Notes: notes, Packages: ps,
 		ExtraProfile: o.Flags.Profile, BaseProfile: o.Flags.BaseProfile,
-		loaded: &loaded{trusted: trusted, why: why, p: p, ps: ps, notes: append([]string(nil), notes...)}}
-	modesWD := o.App.ModesWorkdir
-	if modesWD == "" {
-		modesWD = root
-	}
+		loaded: &loaded{p: p, ps: ps, notes: append([]string(nil), notes...)}}
 	opts := []tenon.Option{
-		tenon.WithProfile(p), tenon.WithWorkdir(root), tenon.WithProjectTrust(trusted),
+		tenon.WithProfile(p), tenon.WithWorkdir(root),
 		tenon.WithWorkspace(WorkspaceKey(root)), tenon.WithPackages(ps),
-		// 部署期配置从文件读（18 方案）：用户级 <home>，项目级 <dir>/.tenon，项目层按信任标记。
-		tenon.WithLayeredConfig(configfile.New(Home(), appid.Project(root), trusted)),
-		tenon.WithSleepAfter(o.SleepAfter), tenon.WithModeApprovals(TrustApprovals{Root: modesWD}),
+		// 部署期配置从文件读（18 方案）：只有用户级 <home>。
+		tenon.WithLayeredConfig(configfile.New(Home())),
+		tenon.WithSleepAfter(o.SleepAfter),
 		tenon.WithReadyErrors(func(errs []error) { r.readyErrs = errs }),
 		tenon.WithProtocolOptions(func(ao *appapi.Options) {
 			ao.Profile, ao.Packages = p, ps
-			ao.Profiles = Profiles{Base: o.Flags.BaseProfile, Extra: o.Flags.Profile, Root: root, Trusted: trusted}
+			ao.Profiles = Profiles{Base: o.Flags.BaseProfile, Extra: o.Flags.Profile}
 			ao.Upload, ao.Workspaces = o.App.Upload, o.App.Workspaces
 			ao.Extensions = o.App.Extensions
 		}),
@@ -247,7 +225,7 @@ func start(o StartOptions, pre *loaded) (*Runtime, error) {
 		return nil, fmt.Errorf("装配: 没有提供 %s 的存储组件", assemble.ServiceDB)
 	}
 	if m := in.Models; m != nil { // 缺省模型由哪项设置决定（models.list 的 effective）；回落提示进横幅
-		refineOrigin(m, o.Flags, ps, root, trusted)
+		refineOrigin(m, o.Flags, ps)
 		if m.Notice != "" {
 			r.Notes = append(r.Notes, m.Notice)
 		}

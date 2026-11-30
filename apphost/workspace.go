@@ -177,7 +177,7 @@ func (m *WorkspaceManager) Open(_ context.Context, path string) (wire.WorkspaceI
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.cur != nil && NormPath(m.curRoot) == NormPath(abs) {
-		return m.info(m.cur.Runtime.Root, m.cur.Runtime.Trusted, true), nil
+		return m.info(m.cur.Runtime.Root, true), nil
 	}
 	oldRoot := m.curRoot
 	// 旧运行时交还引用到新运行时取到之间不回收：全局范围的实例（如 MCP 进程）留给新工作区接着用。
@@ -194,7 +194,7 @@ func (m *WorkspaceManager) Open(_ context.Context, path string) (wire.WorkspaceI
 	}
 	m.swap(ws, ws.Runtime.Root)
 	m.remember(ws.Runtime.Root)
-	return m.info(ws.Runtime.Root, ws.Runtime.Trusted, true), nil
+	return m.info(ws.Runtime.Root, true), nil
 }
 
 // Reload 在当前目录上重建运行时（appapi.Reloader，workspace.reload）：重读信任、各层 profile、插件包，插件 Setup
@@ -226,7 +226,7 @@ func (m *WorkspaceManager) Reload(_ context.Context) (wire.WorkspaceInfo, error)
 		return wire.WorkspaceInfo{}, &appapi.ReloadReverted{Err: err}
 	}
 	m.swap(ws, ws.Runtime.Root)
-	return m.info(ws.Runtime.Root, ws.Runtime.Trusted, true), nil
+	return m.info(ws.Runtime.Root, true), nil
 }
 
 // swap 关掉当前工作区（若有），换上 ws（nil = 暂时没有）；换上新的时通知传输层。调用方持有 m.mu。
@@ -253,15 +253,14 @@ func (m *WorkspaceManager) List() []wire.WorkspaceInfo {
 	curKey := ""
 	if cur != nil {
 		curKey = NormPath(cur.Runtime.Root)
-		out = append(out, m.info(cur.Runtime.Root, cur.Runtime.Trusted, true))
+		out = append(out, m.info(cur.Runtime.Root, true))
 	}
-	trust, _ := LoadTrust()
 	for _, r := range m.recent() {
 		if NormPath(r.Path) == curKey {
 			out[0].OpenedAt = r.At
 			continue
 		}
-		wi := m.info(r.Path, LookupTrust(trust, ProjectKey(r.Path)) == "trusted", false)
+		wi := m.info(r.Path, false)
 		wi.OpenedAt = r.At
 		if st, err := os.Stat(r.Path); err != nil || !st.IsDir() {
 			wi.Missing = true
@@ -271,8 +270,8 @@ func (m *WorkspaceManager) List() []wire.WorkspaceInfo {
 	return out
 }
 
-func (m *WorkspaceManager) info(path string, trusted, current bool) wire.WorkspaceInfo {
-	return wire.WorkspaceInfo{ID: wire.WorkspaceID(WorkspaceKey(path)), Path: path, Name: filepath.Base(path), Trusted: trusted, Current: current}
+func (m *WorkspaceManager) info(path string, current bool) wire.WorkspaceInfo {
+	return wire.WorkspaceInfo{ID: wire.WorkspaceID(WorkspaceKey(path)), Path: path, Name: filepath.Base(path), Current: current}
 }
 
 // —— 最近列表 ——

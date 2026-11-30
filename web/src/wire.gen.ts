@@ -65,9 +65,6 @@ export type MCPTransport = (typeof MCPTransports)[number];
 export const NoticeLevels = ["info", "warn", "error"] as const;
 export type NoticeLevel = (typeof NoticeLevels)[number];
 
-export const TrustLevels = ["trusted", "untrusted"] as const;
-export type TrustLevel = (typeof TrustLevels)[number];
-
 export interface Entry {
   id: string;
   idx: number;
@@ -494,7 +491,6 @@ export interface HelloResult {
   capabilities: string[];
   model: string;
   workdir: string;
-  trusted: boolean;
   max_output: number;
   workspace?: string;
   workspace_id?: string;
@@ -725,7 +721,6 @@ export interface WorkspaceInfo {
   id: string;
   path: string;
   name: string;
-  trusted?: boolean;
   current?: boolean;
   opened_at?: number;
   missing?: boolean;
@@ -789,7 +784,6 @@ export interface ModeInfo {
   label: string;
   short?: string;
   builtin: boolean;
-  project: boolean;
   widened?: string[];
   description?: string;
 }
@@ -839,7 +833,6 @@ export interface ModeShowResult {
   base?: string;
   description?: string;
   builtin?: boolean;
-  project?: boolean;
   editable?: boolean;
   revision?: string;
 }
@@ -1079,7 +1072,6 @@ export interface MCPServerInfo {
 export interface MCPListResult {
   servers: MCPServerInfo[];
   user_path?: string;
-  project_path?: string;
   revision: string;
   editable: boolean;
   workspace?: string;
@@ -1138,23 +1130,6 @@ export interface MCPEditResult {
   workspace: WorkspaceInfo;
 }
 
-export interface WorkspaceTrustPreviewResult {
-  root: string;
-  key: string;
-  trusted: boolean;
-  level?: string;
-  why?: string;
-  forced?: boolean;
-  files: string[];
-  mcp_servers: TrustMCPServer[];
-  hooks: TrustHook[];
-  widened_modes: TrustMode[];
-  default_mode?: string;
-  packages: TrustPackage[];
-  plugins: TrustPluginSetting[];
-  notes?: string[];
-}
-
 export interface TrustMCPServer {
   name: string;
   command?: string;
@@ -1168,39 +1143,6 @@ export interface TrustHook {
   matcher?: string;
   command: string;
   source: string;
-}
-
-export interface TrustMode {
-  id: string;
-  title?: string;
-  widened: string[];
-  approved?: boolean;
-}
-
-export interface TrustPackage {
-  name: string;
-  version?: string;
-  description?: string;
-  dir: string;
-}
-
-export interface TrustPluginSetting {
-  name: string;
-  enabled?: boolean;
-  keys?: string[];
-  ignored?: string[];
-}
-
-export interface WorkspaceTrustArgs {
-  level: string;
-  force?: boolean;
-}
-
-export interface WorkspaceTrustResult {
-  workspace: WorkspaceInfo;
-  key: string;
-  level: string;
-  reloaded?: boolean;
 }
 
 export interface ConfigField {

@@ -126,10 +126,7 @@ func (s *ServiceAPI) Enabled() *Enabled { return s.p.enabled }
 // Workdir 本运行时的工作区目录（项目定义文件按它找）；空 = 没有工作区。
 func (s *ServiceAPI) Workdir() string { return s.p.workdir }
 
-// ProjectTrusted 本运行时项目是否受信（受信时项目 mcp.toml 生效）。
-func (s *ServiceAPI) ProjectTrusted() bool { return s.p.trusted }
-
-// Explicit 用了 -config 显式文件：只读这个文件，用户级与项目 mcp.toml、启用记录都不生效。
+// Explicit 用了 -config 显式文件：只读这个文件，用户级 mcp.toml 与启用记录都不生效。
 func (s *ServiceAPI) Explicit() bool { return s.p.explicit }
 
 // CheckServer 按 mcp.toml 的规则校验一个服务定义（名字、command / url 二选一、trust、sandbox、scope）。

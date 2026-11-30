@@ -3,6 +3,8 @@ package apphost
 import (
 	"path/filepath"
 	"testing"
+
+	"github.com/Sevyn17/tenon/runtime/appid"
 )
 
 // 不设 Paths 时位置与原来相同；设了就用设的值，清空后回到缺省。
@@ -10,7 +12,6 @@ func TestPathsDefaultsAndOverride(t *testing.T) {
 	h := t.TempDir()
 	t.Setenv("TENON_HOME", h)
 	want := Paths{
-		Trust:          filepath.Join(h, "trust.toml"),
 		Recent:         filepath.Join(h, "workspaces.json"),
 		Skills:         filepath.Join(h, "skills.toml"),
 		MCPEnabled:     filepath.Join(h, "mcp-enabled.toml"),
@@ -23,12 +24,12 @@ func TestPathsDefaultsAndOverride(t *testing.T) {
 	}
 
 	o := t.TempDir()
-	SetPaths(Paths{Trust: filepath.Join(o, "t.toml"), Recent: filepath.Join(o, "r.json")})
+	SetPaths(Paths{Skills: filepath.Join(o, "s.toml"), Recent: filepath.Join(o, "r.json")})
 	defer SetPaths(Paths{})
-	if TrustPath() != filepath.Join(o, "t.toml") || recentFile("") != filepath.Join(o, "r.json") {
-		t.Fatalf("覆盖未生效：TrustPath=%q recent=%q", TrustPath(), recentFile(""))
+	if appid.UserPath(appid.FileSkills) != filepath.Join(o, "s.toml") || recentFile("") != filepath.Join(o, "r.json") {
+		t.Fatalf("覆盖未生效：skills=%q recent=%q", appid.UserPath(appid.FileSkills), recentFile(""))
 	}
-	if got := CurrentPaths(); got.Skills != want.Skills || got.ModesDir != want.ModesDir {
+	if got := CurrentPaths(); got.MCPEnabled != want.MCPEnabled || got.ModesDir != want.ModesDir {
 		t.Fatalf("没设的项应保持缺省：%+v", got)
 	}
 	if recentFile(filepath.Join(o, "x.json")) != filepath.Join(o, "x.json") {

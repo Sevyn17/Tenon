@@ -32,7 +32,7 @@ const CapMCP = "mcp"
 // MCP 本工作区的 MCP 服务状态、临时连接测试与启用记录（mcp 插件适配，见 adapters.MCP）。
 type MCP interface {
 	// List 全部服务（含停用的）与状态，Workspace、Notes；Editable 表示定义文件可写（没用 -config 显式文件）。
-	// UserPath / ProjectPath / Revision 也由实现填。
+	// UserPath / Revision 也由实现填。
 	List(ctx context.Context) (wire.MCPListResult, error)
 	// Test 用一份完整的草稿（env / headers 的值都已给出）临时连一次，返回工具列表。
 	// 草稿不合法返回 *Error（invalid）；连不上、tools/list 失败返回其它错误（mcp.test 当作 ok = false）。

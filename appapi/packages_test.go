@@ -79,13 +79,11 @@ func TestPackagesCommands(t *testing.T) {
 		{Name: "loaded", Enabled: true},
 		{Name: "off", Enabled: false, Contents: "技能"},
 		{Name: "broken", Enabled: true, Error: "没有 tenon-plugin.toml"},
-		{Name: "shadow", Enabled: true},
 	}}
 	app := newAppOpts(t, func(o *Options) {
 		o.Workspaces = fp
 		o.Packages = []*pkgs.Package{
 			{Manifest: pkgs.Manifest{Name: "loaded"}, Scope: pkgs.ScopeUser},
-			{Manifest: pkgs.Manifest{Name: "shadow"}, Scope: pkgs.ScopeProject},
 		}
 	})
 	if !slices.Contains(capsOf(t, app), CapPackagesManage) {
@@ -101,23 +99,17 @@ func TestPackagesCommands(t *testing.T) {
 		got[p.Name+"@"+p.Scope] = p
 		order = append(order, p.Name+"@"+p.Scope)
 	}
-	if !slices.Equal(order, []string{"loaded@user", "shadow@project", "off@user", "broken@user", "shadow@user"}) {
+	if !slices.Equal(order, []string{"loaded@user", "off@user", "broken@user"}) {
 		t.Fatalf("顺序：%v", order)
 	}
 	if p := got["loaded@user"]; !p.Enabled || !p.Managed {
 		t.Fatalf("已加载的用户包：%+v", p)
-	}
-	if p := got["shadow@project"]; p.Managed {
-		t.Fatal("项目包不可管理")
 	}
 	if p := got["off@user"]; p.Enabled || !p.Managed || p.Error != "" {
 		t.Fatalf("停用包：%+v", p)
 	}
 	if p := got["broken@user"]; p.Enabled || p.Error == "" {
 		t.Fatalf("坏包：%+v", p)
-	}
-	if p := got["shadow@user"]; p.Enabled || p.Error == "" {
-		t.Fatalf("被项目包覆盖的用户包：%+v", p)
 	}
 
 	// 参数校验与 invalid 透传

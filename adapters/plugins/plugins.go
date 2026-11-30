@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/Sevyn17/tenon/appapi/wire"
-	"github.com/Sevyn17/tenon/runtime/appid"
 	"github.com/Sevyn17/tenon/runtime/pkgs"
 )
 
@@ -102,62 +101,27 @@ func parseOne(dir, scope string) (*pkgs.Package, error) {
 	return p, nil
 }
 
-// HasAny root 下是否有子目录（用于“项目带插件包”的信任判断与提示）。
-func HasAny(root string) bool {
-	ents, err := os.ReadDir(root)
+// Load 用户级 <home>/plugins（按名字排序）。不读工作目录里的插件包（docs/89 K1）。
+// 段内容之间的冲突（如 MCP 服务重名）由处理该段的组件检查。
+func Load(home string) ([]*pkgs.Package, []string, error) {
+	if home == "" {
+		return nil, nil, nil
+	}
+	ps, notes, err := Discover(filepath.Join(home, "plugins"), pkgs.ScopeUser)
 	if err != nil {
-		return false
+		return nil, nil, err
 	}
-	for _, e := range ents {
-		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
-			return true
-		}
+	// 停用的用户级包（<home>/plugins-enabled.toml，packages.setEnabled 维护，M11 配置T22）不加载。
+	// 记录读不出来时提示一句、按全部启用。
+	dis, err := Disabled(home)
+	if err != nil {
+		notes = append(notes, err.Error()+"，按全部启用")
 	}
-	return false
-}
-
-// Load 用户级 <home>/plugins 与项目级 <dir>/.tenon/plugins（只在受信时）。
-// 同名包项目级覆盖用户级（记一条提示）；段内容之间的冲突（如 MCP 服务重名）由处理该段的组件检查。顺序：用户级在前、项目级在后，各按名字排序。
-func Load(home, root string, trusted bool) ([]*pkgs.Package, []string, error) {
 	var all []*pkgs.Package
-	var notes []string
-	if home != "" {
-		ps, ns, err := Discover(filepath.Join(home, "plugins"), pkgs.ScopeUser)
-		if err != nil {
-			return nil, nil, err
-		}
-		// 停用的用户级包（<home>/plugins-enabled.toml，packages.setEnabled 维护，M11 配置T22）不加载。
-		// 记录读不出来时提示一句、按全部启用。
-		dis, err := Disabled(home)
-		if err != nil {
-			notes = append(notes, err.Error()+"，按全部启用")
-		}
-		for _, p := range ps {
-			if !dis[p.Name] {
-				all = append(all, p)
-			}
-		}
-		notes = append(notes, ns...)
-	}
-	projDir := filepath.Join(appid.Project(root), "plugins")
-	if trusted {
-		ps, ns, err := Discover(projDir, pkgs.ScopeProject)
-		if err != nil {
-			return nil, nil, err
-		}
-		notes = append(notes, ns...)
-		for _, p := range ps {
-			for i, q := range all {
-				if q.Name == p.Name {
-					notes = append(notes, fmt.Sprintf("插件包 %s：项目级 %s 覆盖用户级 %s", p.Name, p.Dir, q.Dir))
-					all = append(all[:i], all[i+1:]...)
-					break
-				}
-			}
+	for _, p := range ps {
+		if !dis[p.Name] {
 			all = append(all, p)
 		}
-	} else if HasAny(projDir) {
-		notes = append(notes, "项目未受信，跳过项目插件包 "+projDir+"（"+appid.Command("trust")+" 可信任）")
 	}
 	return all, notes, nil
 }

@@ -174,7 +174,7 @@ func TestInstallRemoveSetEnabled(t *testing.T) {
 	}
 	loadedVersion := func() string {
 		t.Helper()
-		ps, _, err := Load(home, t.TempDir(), false)
+		ps, _, err := Load(home)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -28,9 +28,8 @@ const (
 
 var skillNameRe = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
-// 技能来源（Skill.Source、skills.list 的 source）：项目、用户级，插件包为 "package:<包名>"。
+// 技能来源（Skill.Source、skills.list 的 source）：用户级，插件包为 "package:<包名>"。
 const (
-	SourceProject = "project"
 	SourceUser    = "user"
 	SourcePackage = "package" // 后接 ":<包名>"；不知道包名时就是 "package"
 )
@@ -42,7 +41,7 @@ type Skill struct {
 	Dir               string // 资源目录（相对路径据此解析）
 	ModelInvocable    bool
 	Root              string
-	Source            string // SourceProject / SourceUser / "package:<名>"；直接给 Roots 时为空
+	Source            string // SourceUser / "package:<名>"；直接给 Roots 时为空
 }
 
 // Skills 本地技能目录：发现、目录渲染、按需装载。
@@ -60,20 +59,15 @@ type Skills struct {
 // PackageDir 插件包带的技能目录。
 type PackageDir struct{ Name, Dir string }
 
-// NewSkills 默认根：项目 .tenon/skills、.agents/skills，再用户 ~/.tenon/skills，最后 extra（插件包的技能目录）。
+// NewSkills 默认根：用户 ~/.tenon/skills，再 extra（插件包的技能目录）。不读工作目录里的技能（docs/89 K1）。
+// workdir 只用作启停记录的工作区键。
 func NewSkills(workdir string, extra ...string) *Skills {
-	return newSkills(workdir, true, pkgDirs(extra))
+	return newSkills(workdir, pkgDirs(extra))
 }
 
-// NewSkillsTrust 同 NewSkills；trusted=false（项目不受信）时不读项目里的 .tenon/skills、.agents/skills，
-// 只读用户级与插件包的技能（2026-11-04 审查 P1-4：与 permission / mcp 的项目信任语义一致）。
-func NewSkillsTrust(workdir string, trusted bool, extra ...string) *Skills {
-	return newSkills(workdir, trusted, pkgDirs(extra))
-}
-
-// NewSkillsPackages 同 NewSkillsTrust，插件包目录带包名（来源记成 "package:<包名>"）。
-func NewSkillsPackages(workdir string, trusted bool, ps []PackageDir) *Skills {
-	return newSkills(workdir, trusted, ps)
+// NewSkillsPackages 同 NewSkills，插件包目录带包名（来源记成 "package:<包名>"）。
+func NewSkillsPackages(workdir string, ps []PackageDir) *Skills {
+	return newSkills(workdir, ps)
 }
 
 func pkgDirs(extra []string) []PackageDir {
@@ -84,12 +78,8 @@ func pkgDirs(extra []string) []PackageDir {
 	return out
 }
 
-func newSkills(workdir string, trusted bool, ps []PackageDir) *Skills {
+func newSkills(workdir string, ps []PackageDir) *Skills {
 	workdir, _ = filepath.Abs(workdir)
-	root, err := workspace.ProjectRoot(workdir)
-	if err != nil {
-		root = workdir
-	}
 	src := map[string]string{}
 	roots := []string{}
 	add := func(dir, source string) {
@@ -97,12 +87,6 @@ func newSkills(workdir string, trusted bool, ps []PackageDir) *Skills {
 			src[dir] = source
 		}
 		roots = append(roots, dir)
-	}
-	if trusted {
-		for _, d := range []string{workdir, root} {
-			add(filepath.Join(appid.Project(d), "skills"), SourceProject)
-			add(filepath.Join(d, ".agents", "skills"), SourceProject)
-		}
 	}
 	if h := userHome(); h != "" {
 		add(filepath.Join(h, "skills"), SourceUser)
