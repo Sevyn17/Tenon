@@ -520,7 +520,6 @@ type ModeListResult struct {
 type ModeSetArgs struct {
 	Session string `json:"session"`
 	Mode    string `json:"mode"`
-	Confirm bool   `json:"confirm,omitempty"`
 }
 
 // ModeSetResult mode.set 的结果。

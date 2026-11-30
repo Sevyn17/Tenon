@@ -83,9 +83,8 @@ type ModeEditor interface {
 type Modes interface {
 	List() []ModeInfo
 	Get(session string) ModeState
-	// Set 切换档位（只改内存，持久化由 App 做）。项目档位放宽了权限且未确认过时，
-	// confirm=false 返回错误码 need_confirm；confirm=true 记下确认后切换。档位不存在返回 not_found。
-	Set(session, mode string, confirm bool) (ModeState, error)
+	// Set 切换档位（只改内存，持久化由 App 做）。档位不存在返回 not_found。
+	Set(session, mode string) (ModeState, error)
 	// Show 档位的完整取值表；mode 为空取 session 的当前档位。
 	Show(session, mode string) ([]ModeItem, error)
 	// Notice 档位文件有变化时的提示（每回合开始调用）；无变化返回空。

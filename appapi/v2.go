@@ -1837,7 +1837,7 @@ func (v *App) ModeSet(ctx context.Context, in wire.ModeSetArgs) (wire.ModeSetRes
 	if err != nil {
 		return wire.ModeSetResult{}, err
 	}
-	st, err := m.Set(in.Session, in.Mode, in.Confirm)
+	st, err := m.Set(in.Session, in.Mode)
 	if err != nil {
 		return wire.ModeSetResult{}, err
 	}

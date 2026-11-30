@@ -46,7 +46,7 @@ func (m PermModes) Get(id string) appapi.ModeState {
 	return appapi.ModeState{Mode: string(mode), Label: m.label(mode), Sandbox: string(m.P.SandboxMode(id))}
 }
 
-func (m PermModes) Set(id, mode string, _ bool) (appapi.ModeState, error) {
+func (m PermModes) Set(id, mode string) (appapi.ModeState, error) {
 	_, ok := m.P.Registry().Get(permission.Mode(mode))
 	if !ok {
 		return appapi.ModeState{}, appapi.Errorf(appapi.CodeNotFound, "没有档位 %q", mode)

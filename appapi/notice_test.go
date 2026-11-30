@@ -133,7 +133,7 @@ func (m *fakeModes) List() []ModeInfo {
 		{ID: "workspace", Label: "工作区允许", Builtin: true, Description: "工作区内直接做"}}
 }
 func (m *fakeModes) Get(string) ModeState { return ModeState{Mode: "ask", Label: "每次询问"} }
-func (m *fakeModes) Set(_, mode string, _ bool) (ModeState, error) {
+func (m *fakeModes) Set(_, mode string) (ModeState, error) {
 	return ModeState{Mode: mode, Label: mode}, nil
 }
 func (m *fakeModes) Show(string, string) ([]ModeItem, error) { return nil, nil }

@@ -796,7 +796,6 @@ export interface ModeListResult {
 export interface ModeSetArgs {
   session: string;
   mode: string;
-  confirm?: boolean;
 }
 
 export interface ModeSetResult {

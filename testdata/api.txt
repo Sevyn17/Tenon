@@ -262,7 +262,7 @@ github.com/Sevyn17/tenon/std: method (PermModes) RemoveMode(id string, revision 
 github.com/Sevyn17/tenon/std: method (PermModes) SaveMode(in github.com/Sevyn17/tenon/appapi/wire.ModeDraft, revision string, create bool) (github.com/Sevyn17/tenon/appapi.ModeInfo, string, error)
 github.com/Sevyn17/tenon/std: method (PermModes) SessionAllow(tool string, args encoding/json.RawMessage) (rules []string, blocked []string)
 github.com/Sevyn17/tenon/std: method (PermModes) SessionRules(id string) []string
-github.com/Sevyn17/tenon/std: method (PermModes) Set(id string, mode string, _ bool) (github.com/Sevyn17/tenon/appapi.ModeState, error)
+github.com/Sevyn17/tenon/std: method (PermModes) Set(id string, mode string) (github.com/Sevyn17/tenon/appapi.ModeState, error)
 github.com/Sevyn17/tenon/std: method (PermModes) SetDefaultMode(id string) (string, string, error)
 github.com/Sevyn17/tenon/std: method (PermModes) Show(id string, mode string) ([]github.com/Sevyn17/tenon/appapi.ModeItem, error)
 github.com/Sevyn17/tenon/std: type Skills struct{S *github.com/Sevyn17/tenon/modules/context/skills.Skills}
@@ -489,7 +489,7 @@ github.com/Sevyn17/tenon/appapi/wire: type ModeRemoveArgs struct{ID string; Revi
 github.com/Sevyn17/tenon/appapi/wire: type ModeRemoveResult struct{ID string; Default string; FellBack bool; Note string}
 github.com/Sevyn17/tenon/appapi/wire: type ModeSaveArgs struct{Mode ModeDraft; Revision string; Create bool}
 github.com/Sevyn17/tenon/appapi/wire: type ModeSaveResult struct{Mode ModeInfo; Revision string}
-github.com/Sevyn17/tenon/appapi/wire: type ModeSetArgs struct{Session string; Mode string; Confirm bool}
+github.com/Sevyn17/tenon/appapi/wire: type ModeSetArgs struct{Session string; Mode string}
 github.com/Sevyn17/tenon/appapi/wire: type ModeSetDefaultArgs struct{ID string}
 github.com/Sevyn17/tenon/appapi/wire: type ModeSetDefaultResult struct{Default string; Pinned string}
 github.com/Sevyn17/tenon/appapi/wire: type ModeSetResult struct{State Mode; Committed bool}
