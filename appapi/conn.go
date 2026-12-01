@@ -44,7 +44,7 @@ const (
 var viewerCommands = map[string]bool{
 	"hello": true, "sessions.list": true, "session.get": true, "session.entries": true, "session.stats": true,
 	"session.subscribe": true, "session.unsubscribe": true, "mode.list": true, "mode.get": true, "mode.show": true,
-	"artifact.get": true, "trace.explain": true, "interactions.list": true, "plugins.list": true, "packages.list": true, "workspace.files": true, "workspace.list": true, "models.list": true, "feedback.list": true, "session.followups": true,
+	"artifact.get": true, "trace.explain": true, "interactions.list": true, "plugins.list": true, "packages.list": true, "workspace.files": true, "models.list": true, "feedback.list": true, "session.followups": true,
 	"changes.list": true, "changes.diff": true, // changes.revert 写文件，只给 operator
 	"skills.list": true, // skills.setEnabled 写启停记录，只给 operator
 	"skills.get":  true, // 只读正文，与 skills.list 同权限
@@ -537,7 +537,7 @@ func (c *Conn) watchSessions(sub *bus.Sub) {
 			// 能据 parent / workspace / archived 判断该不该插入，不用再查一次列表。
 			row = wire.SessionsChanged{ID: e.Session, RunState: wireRun(l.RunState), Title: l.Meta.Title,
 				Pinned: pinnedOf(l.Meta.Meta), UpdatedAt: e.At, Preview: l.Preview, Parent: l.Meta.ParentID,
-				Origin: l.Meta.Origin, Workspace: l.Meta.Workspace, Agent: l.Meta.AgentID, CreatorSession: l.Meta.CreatorSession, ChainDepth: l.Meta.ChainDepth, Archived: store.ArchivedOf(l.Meta.Meta),
+				Origin: l.Meta.Origin, Workdir: l.Meta.Workdir, Agent: l.Meta.AgentID, CreatorSession: l.Meta.CreatorSession, ChainDepth: l.Meta.ChainDepth, Archived: store.ArchivedOf(l.Meta.Meta),
 				LastEnd: WireLastEnd(l.LastEnd)}
 			if e.Kind == store.EventRunState {
 				s, _ := dataMap(e.Data)["run_state"].(string)

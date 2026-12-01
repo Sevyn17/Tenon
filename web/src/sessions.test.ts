@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { applyChanged, archivedOf, createSessionsStore, isChildRow, lastEndOf, listed, mergeChanged, workspaceOf, type SessionExtra, type SessionsView } from "./sessions";
+import { applyChanged, archivedOf, createSessionsStore, isChildRow, lastEndOf, listed, mergeChanged, type SessionExtra, type SessionsView } from "./sessions";
 import { createStore } from "./store";
 import type { Connection } from "./transport";
-import type { Envelope, HelloResult, SessionInfo, SessionsChanged } from "./wire.gen";
+import type { Envelope, SessionInfo, SessionsChanged } from "./wire.gen";
 
 const row = (id: string, updated_at: number, over: Partial<SessionInfo> = {}): SessionInfo => ({
   id,
@@ -53,15 +53,15 @@ describe("sessions.changed", () => {
 
 /** 带 M7 字段的 sessions.changed（wire.gen 重录前也能写）。 */
 const ch = (id: string, updated_at: number, over: Partial<SessionsChanged> & SessionExtra = {}): SessionsChanged => {
-  const d: SessionsChanged & SessionExtra = { id, run_state: "idle", title: id, updated_at, pinned: false, preview: "", origin: "new", workspace: "W", ...over };
+  const d: SessionsChanged & SessionExtra = { id, run_state: "idle", title: id, updated_at, pinned: false, preview: "", origin: "new", workdir: "W", ...over };
   return d;
 };
 /** 带 M7 字段的列表行。 */
 const r7 = (id: string, updated_at: number, over: Partial<SessionInfo> & SessionExtra = {}): SessionInfo => {
-  const x: SessionInfo & SessionExtra = { ...row(id, updated_at), workspace: "W", ...over };
+  const x: SessionInfo & SessionExtra = { ...row(id, updated_at), workdir: "W", ...over };
   return x;
 };
-const FULL = { full: true, workspace: "W" };
+const FULL = { full: true };
 
 describe("M7 sessions.changed 插入未知会话（服务端报 sessions.changed.full）", () => {
   it("当前工作区的新会话：带预览与结束原因插入，按更新时间排", () => {
@@ -92,14 +92,11 @@ describe("M7 sessions.changed 插入未知会话（服务端报 sessions.changed
     expect(isChildRow({})).toBe(false);
   });
 
-  it("别的工作区：不插", () => {
-    const v0 = view([r7("a", 20)]);
-    expect(mergeChanged(v0, ch("o", 30, { workspace: "OTHER" }), FULL).view).toBe(v0);
-  });
-
-  it("宿主没有工作区（hello.workspace 为空）：任何 workspace 都算当前", () => {
-    const r = mergeChanged(view([r7("a", 20)]), ch("o", 30, { workspace: "X" }), { full: true, workspace: "" });
-    expect(r.view.items.map((x) => x.id)).toEqual(["o", "a"]);
+  it("列表不限目录（docs/89 K2）：别的目录、没有目录的会话都插入，行带原样 workdir", () => {
+    const r = mergeChanged(view([r7("a", 20)]), ch("o", 30, { workdir: "D:\\Other\\Proj" }), FULL);
+    expect(r.view.items.map((x) => [x.id, x.workdir])).toEqual([["o", "D:\\Other\\Proj"], ["a", "W"]]);
+    const r2 = mergeChanged(r.view, ch("none", 40, { workdir: "" }), FULL);
+    expect(r2.view.items.map((x) => x.id)).toEqual(["none", "o", "a"]);
   });
 
   it("已归档：不进缺省列表；「已归档」打开时进那一组", () => {
@@ -213,7 +210,7 @@ describe("M7 store：防抖重查、已归档、搜索、子会话", () => {
   it("新服务端：未知会话直接插入，不重查", async () => {
     vi.useFakeTimers();
     const f = conn7(() => empty);
-    const s = createSessionsStore(f.conn, 50, { full: () => true, workspace: () => "W" });
+    const s = createSessionsStore(f.conn, 50, { full: () => true });
     f.changed(ch("n", 30, { preview: "hi" }));
     await vi.advanceTimersByTimeAsync(1500);
     expect(f.lists()).toHaveLength(0);
@@ -304,7 +301,7 @@ describe("M7 store：防抖重查、已归档、搜索、子会话", () => {
 });
 
 describe("M7 字段守卫", () => {
-  it("lastEndOf / archivedOf / workspaceOf：字段缺省或类型不对时安全返回", () => {
+  it("lastEndOf / archivedOf：字段缺省或类型不对时安全返回", () => {
     expect(lastEndOf(row("a", 1))).toBeUndefined();
     expect(lastEndOf(r7("a", 1, { last_end: { turn: 1, kind: "failed" } }))?.kind).toBe("failed");
     // 线上来的坏数据（JSON 解析结果不受类型约束）
@@ -312,10 +309,6 @@ describe("M7 字段守卫", () => {
     expect(lastEndOf(bad)).toBeUndefined();
     expect(archivedOf(row("a", 1))).toBe(false);
     expect(archivedOf(r7("a", 1, { archived: true }))).toBe(true);
-    const h: HelloResult = { protocol: 2, server: "s", principal: { id: "u", role: "owner" }, capabilities: [], model: "", workdir: "", max_output: 0 };
-    expect(workspaceOf(h)).toBeUndefined();
-    const h2: HelloResult = { ...h, workspace: "" };
-    expect(workspaceOf(h2)).toBe("");
-    expect(workspaceOf(null)).toBeUndefined();
+
   });
 });

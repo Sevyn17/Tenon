@@ -12,12 +12,12 @@ import (
 // 未记的旧行按第一层、根为自身；SessionQueryStore 能按创建者筛选。
 func testChain(t *testing.T, db store.Store) {
 	ctx := context.Background()
-	create(t, db, store.SessionMeta{Workspace: "w", ID: "r"}, newCore())
+	create(t, db, store.SessionMeta{Workdir: "w", ID: "r"}, newCore())
 	create(t, db, store.SessionMeta{ID: "r/sub-1", ParentID: "r", Origin: "subagent",
 		CreatorSession: "r", ChainDepth: 2, ChainRoot: "r"}, newCore())
-	create(t, db, store.SessionMeta{Workspace: "w", ID: "ind", Origin: "agent",
+	create(t, db, store.SessionMeta{Workdir: "w", ID: "ind", Origin: "agent",
 		CreatorSession: "r", ChainDepth: 2, ChainRoot: "r"}, newCore())
-	create(t, db, store.SessionMeta{Workspace: "w", ID: "other"}, newCore())
+	create(t, db, store.SessionMeta{Workdir: "w", ID: "other"}, newCore())
 
 	l, err := db.Load(ctx, "ind", nil)
 	if err != nil {
@@ -67,7 +67,7 @@ func testChain(t *testing.T, db store.Store) {
 		t.Fatalf("按创建者且只要顶层：%+v，应只有 ind", got)
 	}
 	// ExcludeOrigins：按来源排除（Mortise docs/77 B1），可多个，与其他条件为「且」。
-	create(t, db, store.SessionMeta{Workspace: "w", ID: "rev", Origin: "review"}, newCore())
+	create(t, db, store.SessionMeta{Workdir: "w", ID: "rev", Origin: "review"}, newCore())
 	qids := func(q store.SessionQuery) []string {
 		t.Helper()
 		got, err := qs.QuerySessions(ctx, q)
@@ -81,13 +81,13 @@ func testChain(t *testing.T, db store.Store) {
 		slices.Sort(out)
 		return out
 	}
-	if got := qids(store.SessionQuery{Workspace: "w", TopOnly: true}); !slices.Equal(got, []string{"ind", "other", "r", "rev"}) {
+	if got := qids(store.SessionQuery{Workdir: "w", TopOnly: true}); !slices.Equal(got, []string{"ind", "other", "r", "rev"}) {
 		t.Fatalf("不排除时：%v", got)
 	}
-	if got := qids(store.SessionQuery{Workspace: "w", TopOnly: true, ExcludeOrigins: []string{"review"}}); !slices.Equal(got, []string{"ind", "other", "r"}) {
+	if got := qids(store.SessionQuery{Workdir: "w", TopOnly: true, ExcludeOrigins: []string{"review"}}); !slices.Equal(got, []string{"ind", "other", "r"}) {
 		t.Fatalf("排除 review：%v", got)
 	}
-	if got := qids(store.SessionQuery{Workspace: "w", ExcludeOrigins: []string{"review", "agent"}}); !slices.Equal(got, []string{"other", "r", "r/sub-1"}) {
+	if got := qids(store.SessionQuery{Workdir: "w", ExcludeOrigins: []string{"review", "agent"}}); !slices.Equal(got, []string{"other", "r", "r/sub-1"}) {
 		t.Fatalf("排除 review、agent：%v", got)
 	}
 }

@@ -29,9 +29,6 @@ var ErrConflict = errors.New("store: 头部条件写冲突")
 // ErrNotFound：会话不存在。
 var ErrNotFound = errors.New("store: 会话不存在")
 
-// ErrNoWorkspace：新建顶层会话没给工作区（docs/63 W-2：会话恒属于某个工作区）。
-var ErrNoWorkspace = errors.New("store: 新建顶层会话必须指定工作区")
-
 // ErrStateMismatch：条件更新时记录不在期望状态。
 var ErrStateMismatch = errors.New("store: 工具记录状态不符")
 
@@ -72,7 +69,7 @@ type Store interface {
 // SessionStore 会话头部、日志、外壳、请求记录、观测与删除。
 type SessionStore interface {
 	// CreateSession 新建会话（头部 + 外壳 + 可选初始条目）。同 id 或同会话键已存在返回错误。
-	// 工作区为空且不能从父会话继承时返回 ErrNoWorkspace。
+	// 工作目录可以为空；子会话没给时跟随父会话（父会话不存在就留空）。
 	CreateSession(ctx context.Context, m SessionMeta, hdr session.Header, entries []*session.Entry) error
 	// Commit 执行一次 checkpoint。条件写失败返回 ErrConflict，整体不生效。
 	Commit(ctx context.Context, cp Checkpoint) error
@@ -92,8 +89,8 @@ type SessionStore interface {
 	DeleteSession(ctx context.Context, id string, cleaners []Cleaner) error
 	// ListSessions 按更新时间倒序列出未删除会话。
 	ListSessions(ctx context.Context, before int64, limit int, topOnly bool) ([]SessionInfo, error)
-	// ListSessionsIn 同 ListSessions，只列属于 workspace 的会话；workspace 为空 = 不过滤（等于 ListSessions）。
-	ListSessionsIn(ctx context.Context, workspace string, before int64, limit int, topOnly bool) ([]SessionInfo, error)
+	// ListSessionsIn 同 ListSessions，只列工作目录与 workdir 相同（按 WorkdirKey 比较）的会话；workdir 为空 = 不过滤（等于 ListSessions）。
+	ListSessionsIn(ctx context.Context, workdir string, before int64, limit int, topOnly bool) ([]SessionInfo, error)
 	// FindSessionByKey 按会话键（定义、创建者、key）查会话 id（13 13.3 B19）。
 	// 唯一约束不看状态：墓碑占着键也会返回；调用方自行判断已关闭。不存在返回 ErrNotFound。
 	FindSessionByKey(ctx context.Context, agentID, creator, key string) (string, error)
@@ -355,6 +352,10 @@ type SessionMetaStore interface {
 	UpdateSessionMeta(ctx context.Context, id string, title *string, set map[string]any) error
 	// SessionsWithMeta 业务键 key 为 true 的未删除会话（按更新时间倒序，最多 limit 条）。
 	SessionsWithMeta(ctx context.Context, key string, limit int) ([]SessionInfo, error)
+	// SetWorkdir 改会话的工作目录（Mortise docs/89 §3.3 session.set_workdir）：原样保存 workdir（空 = 清除）。
+	// 不碰头部与日志，不改 updated_at；同事务写一条 EventMeta 持久事件（data 带 title、meta、workdir）。
+	// 回合是否在跑由调用方判断。会话不存在返回 ErrNotFound。
+	SetWorkdir(ctx context.Context, id, workdir string) error
 }
 
 // —— 共享类型 ——//
@@ -379,9 +380,9 @@ type SessionMeta struct {
 	ForkUpto   int
 	Title      string
 	SessionKey string // 会话键；空 = 不带 key（不参与唯一约束）
-	// Workspace 所属工作区（应用给的键，如规范化后的项目目录），必填（docs/63 W-2）：顶层会话为空时
-	// CreateSession 返回 ErrNoWorkspace；子会话（ParentID 非空）没给时跟随父会话。存储只按它过滤，不解释它。
-	Workspace string
+	// Workdir 会话的工作目录（Mortise docs/89 §3.3）：原样保存应用给的绝对路径（保留大小写），显示用它；
+	// 可以为空（没有工作目录）。比较、过滤一律用 WorkdirKey 规范化后的键。子会话（ParentID 非空）没给时跟随父会话。
+	Workdir   string
 	Meta      json.RawMessage // 应用写入的业务键（JSON 对象）；空 = {}
 	UseConfig json.RawMessage // 创建时算好的使用配置（JSON 对象）；空 = {}
 }
@@ -571,13 +572,13 @@ type Event struct {
 
 // SessionInfo 会话列表的一行。
 type SessionInfo struct {
-	ID        string `json:"id"`
-	Title     string `json:"title"`
-	Preview   string `json:"preview"`
-	RunState  string `json:"run_state"`
-	Origin    string `json:"origin"`
-	ParentID  string `json:"parent"`
-	Workspace string `json:"workspace,omitempty"`
+	ID       string `json:"id"`
+	Title    string `json:"title"`
+	Preview  string `json:"preview"`
+	RunState string `json:"run_state"`
+	Origin   string `json:"origin"`
+	ParentID string `json:"parent"`
+	Workdir  string `json:"workdir,omitempty"` // 原始路径（SessionMeta.Workdir）
 	// AgentID 会话绑定的定义名（SessionMeta.AgentID）；空 = 未绑定定义。
 	AgentID string `json:"agent,omitempty"`
 	// CreatorSession / ChainDepth / ChainRoot 同 SessionMeta（创建链，docs/76 C1）。

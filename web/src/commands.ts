@@ -9,6 +9,7 @@ export const COMMANDS = [
   "sessions.list",
   "session.create",
   "session.update",
+  "session.set_workdir",
   "session.delete",
   "feedback.set",
   "feedback.list",
@@ -54,7 +55,6 @@ export const COMMANDS = [
   "mcp.save",
   "mcp.remove",
   "mcp.setEnabled",
-  "workspace.list",
   "session.locate",
   "workspace.open",
   "workspace.reload",
@@ -79,6 +79,7 @@ export interface CoreCommandMap {
   "sessions.list": [W.ListArgs, W.ListResult];
   "session.create": [W.CreateArgs, W.SessionSnapshot];
   "session.update": [W.UpdateArgs, W.SessionSnapshot];
+  "session.set_workdir": [W.SetWorkdirArgs, W.Empty];
   "session.delete": [W.SessionArgs, W.Empty];
   "feedback.set": [W.FeedbackArgs, W.Feedback];
   "feedback.list": [W.SessionArgs, W.FeedbackListResult];
@@ -124,7 +125,6 @@ export interface CoreCommandMap {
   "mcp.save": [W.MCPSaveArgs, W.MCPEditResult];
   "mcp.remove": [W.MCPRemoveArgs, W.MCPEditResult];
   "mcp.setEnabled": [W.MCPSetEnabledArgs, W.MCPEditResult];
-  "workspace.list": [W.Empty, W.WorkspaceListResult];
   "session.locate": [W.LocateArgs, W.LocateResult];
   "workspace.open": [W.WorkspaceOpenArgs, W.WorkspaceOpenResult];
   "workspace.reload": [W.WorkspaceReloadArgs, W.WorkspaceReloadResult];

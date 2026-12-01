@@ -22,7 +22,7 @@ func TestOpenNewRecordsWorkspaceAndOrigin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l.Meta.Workspace != "wa" || l.Meta.Origin != "new" {
+	if l.Meta.Workdir != "wa" || l.Meta.Origin != "new" {
 		t.Fatalf("Open 新建的会话应带 workspace=wa、origin=new：%+v", l.Meta)
 	}
 	// 按工作区列会话（sessions.list 缺省走这条）能看到它。
@@ -46,7 +46,7 @@ func TestOpenExistingKeepsMeta(t *testing.T) {
 	r.h.Workspace = "wa"
 	c := session.New(&session.Config{Model: "m", Policy: session.DefaultPolicy()})
 	// 存储对空 origin 缺省填 new；这里给 fork 以便看出字段没被 Open 的新建字段覆盖。
-	if err := r.db.CreateSession(ctx, store.SessionMeta{Workspace: "wa", ID: "old", Origin: "fork", Title: "旧"}, c.Snapshot().Header, nil); err != nil {
+	if err := r.db.CreateSession(ctx, store.SessionMeta{Workdir: "wa", ID: "old", Origin: "fork", Title: "旧"}, c.Snapshot().Header, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.h.Open(ctx, "old"); err != nil {
@@ -56,7 +56,7 @@ func TestOpenExistingKeepsMeta(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l.Meta.Workspace != "wa" || l.Meta.Origin != "fork" || l.Meta.Title != "旧" {
+	if l.Meta.Workdir != "wa" || l.Meta.Origin != "fork" || l.Meta.Title != "旧" {
 		t.Fatalf("旧会话的会话行不应被改写：%+v", l.Meta)
 	}
 }
@@ -67,7 +67,7 @@ func TestForkChecksWorkspaceBeforeCreate(t *testing.T) {
 	r := newRig(t, nil, &fakeModel{})
 	r.h.Workspace = "wa"
 	c := session.New(&session.Config{Model: "m", Policy: session.DefaultPolicy()})
-	if err := r.db.CreateSession(ctx, store.SessionMeta{ID: "src", Workspace: "wa"}, c.Snapshot().Header, nil); err != nil {
+	if err := r.db.CreateSession(ctx, store.SessionMeta{ID: "src", Workdir: "wa"}, c.Snapshot().Header, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -89,7 +89,7 @@ func TestForkChecksWorkspaceBeforeCreate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l.Meta.Workspace != "wa" || l.Meta.ParentID != "src" {
+	if l.Meta.Workdir != "wa" || l.Meta.ParentID != "src" {
 		t.Fatalf("分叉应继承来源工作区 wa：%+v", l.Meta)
 	}
 }

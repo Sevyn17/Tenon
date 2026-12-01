@@ -4,15 +4,15 @@
 //
 // Mortise 客户端改进 M7（spike-protocol 第 3、4 节，协议T11、T14）：
 // - 服务端报 sessions.changed.full 时每条 sessions.changed 都带全套字段（preview、last_end、parent、origin、
-//   workspace、archived），列表里没有的会话按规则插入（mergeChanged）；旧服务端退回一次防抖 refresh()。
+//   workdir、archived），列表里没有的会话按规则插入（mergeChanged）；旧服务端退回一次防抖 refresh()。
 // - 已归档的会话不在缺省列表里，左栏「已归档」打开后单独查（sessions.list {archived:"only"}）。
 // - 搜索、子会话走服务端（能力 sessions.query）；没有能力时由调用方本地过滤。
-// 新字段在旧服务端上没有，读的时候一律经类型守卫（lastEndOf、archivedOf、workspaceOf），不做断言。
+// 列表不按目录过滤（Mortise docs/89 K2）：任何目录的会话都列、都插入。
 
 import type { Connection } from "./transport";
 import { LOCAL_RECONNECTED } from "./commands";
 import { createStore, type ReadStore } from "./store";
-import type { Envelope, HelloResult, ListArgs, SessionInfo, SessionsChanged, TurnEnded, UpdateArgs } from "./wire.gen";
+import type { Envelope, ListArgs, SessionInfo, SessionsChanged, TurnEnded, UpdateArgs } from "./wire.gen";
 
 /** 能力：每条 sessions.changed 都带全套字段（M7）。 */
 export const CAP_CHANGED_FULL = "sessions.changed.full";
@@ -25,7 +25,8 @@ export interface SessionExtra {
   last_end?: TurnEnded;
   parent?: string;
   origin?: string;
-  workspace?: string;
+  /** 会话工作目录（原始路径，保留大小写）；空 = 没有工作目录。 */
+  workdir?: string;
   archived?: boolean;
 }
 
@@ -60,11 +61,6 @@ function str(v: unknown): string | undefined {
   return typeof v === "string" ? v : undefined;
 }
 
-/** 握手里当前工作区的键（与 SessionInfo.workspace 同值）；空串或 undefined = 宿主不按工作区区分。 */
-export function workspaceOf(h: HelloResult | null | undefined): string | undefined {
-  return h ? str(h.workspace) : undefined;
-}
-
 /** 已归档的会话（左栏「已归档」打开后才查；undefined = 没打开）。 */
 export interface ArchivedView {
   items: SessionRow[];
@@ -89,8 +85,6 @@ export interface SessionsView {
 export interface SessionsStoreOptions {
   /** sessions.changed 是否带全套字段（client.can(CAP_CHANGED_FULL)）。 */
   full?: () => boolean;
-  /** 当前工作区的键（hello.workspace）；空串或 undefined = 不按工作区区分。 */
-  workspace?: () => string | undefined;
   /** 是否支持服务端查询（client.can(CAP_QUERY)）。 */
   query?: () => boolean;
   /** 旧服务端收到未知会话后补一次 refresh() 的防抖（毫秒，缺省 1000）。 */
@@ -191,7 +185,7 @@ export function createSessionsStore(conn: Connection, limit = 50, opts: Sessions
     if (ev.kind !== "sessions.changed") return;
     const d = ev.data as SessionsChanged;
     if (d.origin && opts.excludeOrigins?.includes(d.origin)) return;
-    const ctx: ChangedContext = { full: !!opts.full?.(), workspace: opts.workspace?.() };
+    const ctx: ChangedContext = { full: !!opts.full?.() };
     let refresh = false;
     store.update((v) => {
       const r = mergeChanged(v, ev.data as SessionsChanged, ctx);
@@ -280,8 +274,6 @@ export function createSessionsStore(conn: Connection, limit = 50, opts: Sessions
 export interface ChangedContext {
   /** 服务端报了 sessions.changed.full：每条事件都带全套字段。 */
   full: boolean;
-  /** 当前工作区的键（hello.workspace）；空串或 undefined = 不按工作区区分（任何 workspace 都算当前）。 */
-  workspace?: string;
 }
 
 /**
@@ -289,7 +281,7 @@ export interface ChangedContext {
  * 没有更新时间的新行），调用方应防抖重查第一页。
  *
  * 列表里已有的行：原地更新（全套字段时连 preview、last_end、archived 一起）；归档了就挪进「已归档」（打开时）。
- * 列表里没有的行（只在全套字段时插入）：不是子会话（或开了「含子会话」）、属于当前工作区、没归档、更新时间不早于已加载的最后一行（或已到末页）。置顶的不看更新时间。
+ * 列表里没有的行（只在全套字段时插入）：不是子会话（或开了「含子会话」）、没归档、更新时间不早于已加载的最后一行（或已到末页）。置顶的不看更新时间。
  */
 export function mergeChanged(v: SessionsView, d: SessionsChanged, ctx: ChangedContext = { full: false }): { view: SessionsView; refresh: boolean } {
   const keep = (view: SessionsView) => ({ view, refresh: false });
@@ -307,7 +299,7 @@ export function mergeChanged(v: SessionsView, d: SessionsChanged, ctx: ChangedCo
     // 在「已归档」里且恢复了：拿掉，放回缺省列表（按插入规则）。
     if (ctx.full && v.archived?.items.some((x) => x.id === d.id)) {
       const rest = without(v, d.id);
-      return insertNew(rest, row, ctx);
+      return insertNew(rest, row);
     }
     if (v.archived?.items.some((x) => x.id === d.id)) return keep({ ...v, archived: { ...v.archived, items: replaceIn(v.archived.items, row) } });
     return keep(place({ ...v, items: v.items.filter((x) => x.id !== d.id), pinned: v.pinned.filter((x) => x.id !== d.id) }, row));
@@ -322,10 +314,10 @@ export function mergeChanged(v: SessionsView, d: SessionsChanged, ctx: ChangedCo
 
   const row = newRow(d, true);
   if (archived) {
-    if (!v.archived || !sameWorkspace(row, ctx)) return keep(v);
+    if (!v.archived) return keep(v);
     return keep(fits(v.archived.items, v.archived.next, row) ? { ...v, archived: { ...v.archived, items: sortByUpdated([row, ...v.archived.items]) } } : v);
   }
-  return insertNew(v, row, ctx);
+  return insertNew(v, row);
 }
 
 /** sessions.changed 合进列表（只要结果视图；需要重查的情况由 store 处理）。 */
@@ -334,21 +326,14 @@ export function applyChanged(v: SessionsView, d: SessionsChanged, ctx?: ChangedC
 }
 
 /** 按插入规则放一行列表里原来没有的会话。 */
-function insertNew(v: SessionsView, row: SessionRow, ctx: ChangedContext): { view: SessionsView; refresh: boolean } {
+function insertNew(v: SessionsView, row: SessionRow): { view: SessionsView; refresh: boolean } {
   if (isChildRow(row) && !v.all) return { view: v, refresh: false };
-  const ws = row.workspace ?? "";
-  if (ctx.workspace && ws !== ctx.workspace) return { view: v, refresh: false }; // 别的工作区的不显示
   if (row.pinned) return { view: place(v, row), refresh: false };
   // 改名、置顶这类事件 updated_at = 0：不知道排在哪，重查。
   if (!row.updated_at) return { view: v, refresh: true };
   // 比已加载的最后一行还旧：等翻页时自然出现，现在插进来会排错位置。
   if (!fits(v.items, v.next, row)) return { view: v, refresh: false };
   return { view: place(v, row), refresh: false };
-}
-
-/** 行属于当前工作区（ctx 没有工作区时都算）。 */
-function sameWorkspace(row: SessionRow, ctx: ChangedContext): boolean {
-  return !ctx.workspace || (row.workspace ?? "") === ctx.workspace;
 }
 
 /** 新行能否插进已加载的列表：已到末页，或不早于已加载的最后一行。 */
@@ -373,7 +358,7 @@ function newRow(d: SessionsChanged, full: boolean): SessionRow {
   const parent = str(d.parent);
   const end = lastEndOf(d);
   if (parent) row.parent = parent;
-  row.workspace = str(d.workspace) ?? "";
+  row.workdir = str(d.workdir) ?? "";
   if (end) row.last_end = end;
   if (archivedOf(d)) row.archived = true;
   return row;
@@ -400,7 +385,7 @@ function patch(known: SessionRow, d: SessionsChanged, full: boolean): SessionRow
   if (parent) row.parent = parent;
   else delete row.parent;
   row.origin = str(d.origin) || known.origin;
-  row.workspace = str(d.workspace) ?? "";
+  row.workdir = str(d.workdir) ?? "";
   return row;
 }
 

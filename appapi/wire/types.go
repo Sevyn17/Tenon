@@ -370,9 +370,9 @@ type SessionInfo struct {
 	Parent    string `json:"parent,omitempty"`
 	UpdatedAt int64  `json:"updated_at"`
 	Pinned    bool   `json:"pinned,omitempty"`
-	// Workspace 所属工作区的键（sessions.list {all_workspaces} 时用来分组）；空 = 不属于任何工作区。
-	Workspace string `json:"workspace,omitempty"`
-	// WorkspaceID 所属工作区的稳定 id（WorkspaceID(workspace)，Mortise docs/74 D6）；空 = 不属于任何工作区。
+	// Workdir 会话的工作目录，原样保留大小写（显示用；比较按规范化键，Mortise docs/89 §3.3）；空 = 没有工作目录。
+	Workdir string `json:"workdir,omitempty"`
+	// WorkspaceID 工作目录的稳定 id（WorkspaceID(workdir)，先规范化再哈希，Mortise docs/74 D6）；空 = 没有工作目录。
 	WorkspaceID string `json:"workspace_id,omitempty"`
 	// Agent 会话绑定的定义名；空 = 未绑定定义。
 	Agent string `json:"agent,omitempty"`

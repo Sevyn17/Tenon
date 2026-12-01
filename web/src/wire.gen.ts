@@ -286,7 +286,7 @@ export interface SessionInfo {
   parent?: string;
   updated_at: number;
   pinned?: boolean;
-  workspace?: string;
+  workdir?: string;
   workspace_id?: string;
   agent?: string;
   creator_session?: string;
@@ -466,7 +466,7 @@ export interface SessionsChanged {
   preview?: string;
   parent?: string;
   origin?: string;
-  workspace?: string;
+  workdir?: string;
   agent?: string;
   creator_session?: string;
   chain_depth?: number;
@@ -512,7 +512,7 @@ export interface ListArgs {
   limit?: number;
   all?: boolean;
   pinned?: boolean;
-  all_workspaces?: boolean;
+  workdir?: string;
   query?: string;
   parent?: string;
   archived?: string;
@@ -668,6 +668,11 @@ export interface ForkArgs {
   client_id?: string;
 }
 
+export interface SetWorkdirArgs {
+  session: string;
+  workdir: string;
+}
+
 export interface SettingsArgs {
   session: string;
   max_steps?: number;
@@ -724,10 +729,6 @@ export interface WorkspaceInfo {
   current?: boolean;
   opened_at?: number;
   missing?: boolean;
-}
-
-export interface WorkspaceListResult {
-  items: WorkspaceInfo[];
 }
 
 export interface LocateArgs {

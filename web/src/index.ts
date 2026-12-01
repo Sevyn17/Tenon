@@ -3,7 +3,7 @@
 
 import { autoTransport, connect, type Connection, type Transport } from "./transport";
 import { createSessionStore, type SessionStore } from "./session";
-import { CAP_CHANGED_FULL, CAP_QUERY, createSessionsStore, workspaceOf, type SessionsStore } from "./sessions";
+import { CAP_CHANGED_FULL, CAP_QUERY, createSessionsStore, type SessionsStore } from "./sessions";
 import { createInteractionsStore, type InteractionsStore } from "./interactions";
 import { createNoticeFeed, type NoticeFeed } from "./notices";
 import { createStore, type ReadStore } from "./store";
@@ -95,7 +95,6 @@ export function createClient(opts: ClientOptions = {}): Client {
   // M7：sessions.changed 带全套字段时按工作区插入未知会话；搜索、归档、子会话走 sessions.query。
   const sessions = createSessionsStore(conn, 50, {
     full: () => has(CAP_CHANGED_FULL),
-    workspace: () => workspaceOf(hello.get()),
     query: () => has(CAP_QUERY),
     excludeOrigins: opts.excludeOrigins,
   });

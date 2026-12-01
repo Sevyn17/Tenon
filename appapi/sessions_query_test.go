@@ -104,7 +104,7 @@ func TestSessionsChangedFullFields(t *testing.T) {
 		}
 		return false
 	}))
-	if got.LastEnd == nil || got.LastEnd.Kind != "done" || got.LastEnd.At == 0 || got.Origin != "new" || got.Workspace != "wa" ||
+	if got.LastEnd == nil || got.LastEnd.Kind != "done" || got.LastEnd.At == 0 || got.Origin != "new" || got.Workdir != "wa" ||
 		got.Parent != "" || got.Archived {
 		t.Fatalf("sessions.changed 应带齐字段：%+v（last_end %+v）", got, got.LastEnd)
 	}
@@ -119,7 +119,7 @@ func TestSessionsChangedFullFields(t *testing.T) {
 		t.Fatal(e)
 	}
 	waitAll(t, c, changed(func(d wire.SessionsChanged) bool {
-		return d.ID == "a/sub" && d.Title == "子" && d.Parent == "a" && d.Origin == "subagent" && d.Workspace == "wa" && d.UpdatedAt == 0
+		return d.ID == "a/sub" && d.Title == "子" && d.Parent == "a" && d.Origin == "subagent" && d.Workdir == "wa" && d.UpdatedAt == 0
 	}))
 }
 
@@ -218,14 +218,14 @@ func TestSessionsListQueryAndParent(t *testing.T) {
 	}
 	c := subscribeLive(t, app, "b")
 	sendTurnEnded(t, app, c, "b", "请找到我")
-	storeSession(t, app, store.SessionMeta{ID: "w2", Title: "alpha 别处", Workspace: "wb"})
+	storeSession(t, app, store.SessionMeta{ID: "w2", Title: "alpha 别处", Workdir: "wb"})
 	storeSession(t, app, store.SessionMeta{ID: "w2/sub", ParentID: "w2", Origin: "subagent"})
 
-	if got := listIDs(t, app, wire.ListArgs{Query: "ALPHA"}); !slices.Equal(got, []string{"a"}) {
-		t.Fatalf("query 按标题、只在当前工作区：%v", got)
+	if got := listIDs(t, app, wire.ListArgs{Query: "ALPHA", Workdir: "wa"}); !slices.Equal(got, []string{"a"}) {
+		t.Fatalf("query 按标题 + workdir 过滤：%v", got)
 	}
-	if got := listIDs(t, app, wire.ListArgs{Query: "alpha", AllWorkspaces: true}); !slices.Equal(got, []string{"a", "w2"}) {
-		t.Fatalf("query + all_workspaces：%v", got)
+	if got := listIDs(t, app, wire.ListArgs{Query: "alpha"}); !slices.Equal(got, []string{"a", "w2"}) {
+		t.Fatalf("query 缺省不限目录（docs/89 K2）：%v", got)
 	}
 	if got := listIDs(t, app, wire.ListArgs{Query: "找到"}); !slices.Equal(got, []string{"b"}) {
 		t.Fatalf("query 按用户消息正文：%v", got)
@@ -239,8 +239,11 @@ func TestSessionsListQueryAndParent(t *testing.T) {
 	if got := listIDs(t, app, wire.ListArgs{Parent: "w2", Query: "无"}); len(got) != 0 {
 		t.Fatalf("parent + query：%v", got)
 	}
-	if got := listIDs(t, app, wire.ListArgs{}); !slices.Equal(got, []string{"a", "b"}) {
-		t.Fatalf("缺省列表不变：%v", got)
+	if got := listIDs(t, app, wire.ListArgs{}); !slices.Equal(got, []string{"a", "b", "w2"}) {
+		t.Fatalf("operator 缺省列表不限目录（docs/89 K2）：%v", got)
+	}
+	if got := listIDs(t, app, wire.ListArgs{Workdir: "wa"}); !slices.Equal(got, []string{"a", "b"}) {
+		t.Fatalf("按 workdir 过滤：%v", got)
 	}
 	for _, a := range []wire.ListArgs{{Pinned: true, Query: "a"}, {Pinned: true, Parent: "w2"},
 		{Query: strings.Repeat("x", MaxQuery+1)}} {

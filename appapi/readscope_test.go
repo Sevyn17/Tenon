@@ -15,8 +15,8 @@ import (
 func TestReadScope(t *testing.T) {
 	app := newApp(t)
 	app.o.Host.Workspace = "wa"
-	storeSession(t, app, store.SessionMeta{ID: "here", Workspace: "wa"})
-	storeSession(t, app, store.SessionMeta{ID: "other", Workspace: "wb"})
+	storeSession(t, app, store.SessionMeta{ID: "here", Workdir: "wa"})
+	storeSession(t, app, store.SessionMeta{ID: "other", Workdir: "wb"})
 
 	ctx := context.Background()
 	op := app.NewConn(ctx, LocalPrincipal)

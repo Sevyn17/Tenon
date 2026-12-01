@@ -317,7 +317,7 @@ func (h *Host) deliverAgentID(ctx context.Context, env mail.Envelope, bizMeta js
 			return "", err
 		}
 	}
-	meta := store.SessionMeta{ID: id, AgentID: env.To.ID, Creator: creator, SessionKey: env.Key, Origin: newSessionOrigin(env), Meta: bizMeta, Workspace: h.Workspace}
+	meta := store.SessionMeta{ID: id, AgentID: env.To.ID, Creator: creator, SessionKey: env.Key, Origin: newSessionOrigin(env), Meta: bizMeta, Workdir: h.Workspace}
 	probe := env
 	probe.To = mail.Address{Kind: mail.AddrSession, ID: id}
 	verdict, reason := h.evalGuard(ctx, component.GuardRequest{Point: component.GuardDeliver, Envelope: &probe})
@@ -419,7 +419,7 @@ func (h *Host) deliverResident(ctx context.Context, env mail.Envelope, bizMeta j
 		return "", fmt.Errorf("%w: %s", ErrNotAllowed, why)
 	}
 	meta := store.SessionMeta{ID: id, AgentID: env.To.ID, Creator: "system:" + store.Tenant,
-		SessionKey: "", Origin: "agent", Meta: bizMeta, Workspace: h.Workspace}
+		SessionKey: "", Origin: "agent", Meta: bizMeta, Workdir: h.Workspace}
 	probe := env
 	probe.To = mail.Address{Kind: mail.AddrSession, ID: id}
 	verdict, reason := h.evalGuard(ctx, component.GuardRequest{Point: component.GuardDeliver, Envelope: &probe})

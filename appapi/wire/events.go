@@ -279,7 +279,7 @@ type SessionsChanged struct {
 	Preview        string     `json:"preview,omitempty"`
 	Parent         string     `json:"parent,omitempty"`
 	Origin         string     `json:"origin,omitempty"`
-	Workspace      string     `json:"workspace,omitempty"`
+	Workdir        string     `json:"workdir,omitempty"`         // 同 SessionInfo.workdir（原始路径）
 	Agent          string     `json:"agent,omitempty"`           // 同 SessionInfo.agent
 	CreatorSession string     `json:"creator_session,omitempty"` // 同 SessionInfo.creator_session
 	ChainDepth     int        `json:"chain_depth,omitempty"`     // 同 SessionInfo.chain_depth

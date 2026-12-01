@@ -18,7 +18,7 @@ func TestAllWorkspacesOperatorOnly(t *testing.T) {
 		"x.probe.run": {Viewer: true, Handler: Bind(func(ctx context.Context, c ExtCall, _ wire.Empty) (wire.Empty, error) {
 			got = got[:0]
 			for _, q := range []struct{ cmd, args string }{
-				{"sessions.list", `{"all_workspaces":true}`},
+				{"sessions.list", `{"workdir":"wb"}`},
 				{"sessions.list", `{"workspace_id":"` + wire.WorkspaceID("wb") + `"}`},
 				{"session.get", `{"session":"other","all_workspaces":true}`},
 				{"session.entries", `{"session":"other","all_workspaces":true}`},
@@ -31,14 +31,24 @@ func TestAllWorkspacesOperatorOnly(t *testing.T) {
 	}}
 	app := newAppOpts(t, func(o *Options) { o.Extensions = []Extension{probe} })
 	app.o.Host.Workspace = "wa"
-	storeSession(t, app, store.SessionMeta{ID: "here", Workspace: "wa"})
-	storeSession(t, app, store.SessionMeta{ID: "other", Workspace: "wb"})
+	storeSession(t, app, store.SessionMeta{ID: "here", Workdir: "wa"})
+	storeSession(t, app, store.SessionMeta{ID: "other", Workdir: "wb"})
 	ctx := context.Background()
 
 	op := app.NewConn(ctx, LocalPrincipal)
 	defer op.Close()
-	if _, err := op.Call(ctx, "sessions.list", json.RawMessage(`{"all_workspaces":true}`)); err != nil {
-		t.Fatalf("本机操作者连接应能用 all_workspaces：%v", err)
+	// docs/89 K2：本机操作者缺省列全部目录的会话。
+	r, err := op.Call(ctx, "sessions.list", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("本机操作者连接列会话：%v", err)
+	}
+	if lr, ok := r.(wire.ListResult); !ok || len(lr.Items) != 2 {
+		t.Fatalf("本机操作者缺省应列全部目录：%+v", r)
+	}
+	// 扩展命令里的进程内调用缺省仍只看当前工作区。
+	r2, err := app.Call(withoutAllWorkspaces(ctx), "sessions.list", json.RawMessage(`{}`))
+	if lr, ok := r2.(wire.ListResult); err != nil || !ok || len(lr.Items) != 1 || lr.Items[0].ID != "here" {
+		t.Fatalf("扩展命令缺省只列当前工作区：%+v %v", r2, err)
 	}
 
 	for _, p := range []wire.Principal{LocalPrincipal, {ID: "v", Role: wire.RoleViewer}} {

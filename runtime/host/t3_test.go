@@ -212,7 +212,7 @@ func TestDeliverControlOnlyCreator(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t, nil, &fakeModel{block: make(chan struct{})})
 	hd, err := r.h.open(ctx, "s1", "", r.h.New, func(ag *agent.Agent, cfg *session.Config) error {
-		_, err := ag.OpenAs(ctx, cfg, store.SessionMeta{Workspace: "w", ID: "s1", Creator: "u1"})
+		_, err := ag.OpenAs(ctx, cfg, store.SessionMeta{Workdir: "w", ID: "s1", Creator: "u1"})
 		return err
 	})
 	if err != nil {
@@ -255,7 +255,7 @@ func TestControlCloseMidTurnDoesNotBlock(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t, nil, &fakeModel{block: make(chan struct{})})
 	hd, err := r.h.open(ctx, "s1", "", r.h.New, func(ag *agent.Agent, cfg *session.Config) error {
-		_, err := ag.OpenAs(ctx, cfg, store.SessionMeta{Workspace: "w", ID: "s1", Creator: "u1"})
+		_, err := ag.OpenAs(ctx, cfg, store.SessionMeta{Workdir: "w", ID: "s1", Creator: "u1"})
 		return err
 	})
 	if err != nil {
@@ -398,7 +398,7 @@ func TestGuardContactAndHop(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t, nil, &fakeModel{})
 	if _, err := r.h.open(ctx, "s1", "", r.h.New, func(ag *agent.Agent, cfg *session.Config) error {
-		_, err := ag.OpenAs(ctx, cfg, store.SessionMeta{Workspace: "w", ID: "s1", Creator: "u1"})
+		_, err := ag.OpenAs(ctx, cfg, store.SessionMeta{Workdir: "w", ID: "s1", Creator: "u1"})
 		return err
 	}); err != nil {
 		t.Fatal(err)

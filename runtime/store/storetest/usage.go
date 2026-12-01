@@ -39,12 +39,12 @@ func testUsageSummary(t *testing.T, st store.Store) {
 		}
 	}
 	for _, m := range []store.SessionMeta{
-		{ID: "u1", AgentID: "main", Workspace: "w"},
-		{ID: "u2", AgentID: "main", Workspace: "w2"},
+		{ID: "u1", AgentID: "main", Workdir: "w"},
+		{ID: "u2", AgentID: "main", Workdir: "w2"},
 		{ID: "u1/c", AgentID: "helper", ParentID: "u1", Origin: "subagent"},
-		{ID: "u3", AgentID: "reviewer", Workspace: "w"},
-		{ID: "u4", Workspace: "w"}, // 未绑定定义
-		{ID: "u5", AgentID: "main", Workspace: "w"},
+		{ID: "u3", AgentID: "reviewer", Workdir: "w"},
+		{ID: "u4", Workdir: "w"}, // 未绑定定义
+		{ID: "u5", AgentID: "main", Workdir: "w"},
 	} {
 		create(t, st, m, newCore())
 	}

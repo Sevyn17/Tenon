@@ -90,13 +90,14 @@ func registerCommands(m map[string]handler) {
 // interact.go、queue.go、mode_edit.go、packages.go、changes.go、skills.go、mcp.go。
 func init() {
 	registerCommands(map[string]handler{
-		"hello":             bind((*App).Hello),
-		"sessions.list":     bind((*App).SessionsList),
-		"session.create":    bind((*App).Create),
-		"session.update":    bind((*App).Update),
-		"session.delete":    bind((*App).Delete),
-		"feedback.list":     bind((*App).FeedbackList),
-		"session.followups": bind((*App).SessionFollowups),
+		"hello":               bind((*App).Hello),
+		"sessions.list":       bind((*App).SessionsList),
+		"session.create":      bind((*App).Create),
+		"session.update":      bind((*App).Update),
+		"session.set_workdir": bind((*App).SetWorkdir),
+		"session.delete":      bind((*App).Delete),
+		"feedback.list":       bind((*App).FeedbackList),
+		"session.followups":   bind((*App).SessionFollowups),
 		"feedback.set": bind(func(v *App, ctx context.Context, in wire.FeedbackArgs) (wire.Feedback, error) {
 			return v.FeedbackSet(ctx, in, LocalPrincipal.ID) // 进程内调用按本机身份；连接上按连接身份（conn.go）
 		}),
@@ -121,7 +122,6 @@ func init() {
 		"plugins.set":      bind((*App).PluginsSet),
 		"workspace.files":  bind((*App).WorkspaceFiles),
 		"models.list":      bind((*App).ModelsList),
-		"workspace.list":   bind((*App).WorkspaceList),
 		"session.locate":   bind((*App).Locate),
 		"workspace.open":   bind((*App).WorkspaceOpen),
 		"workspace.reload": bind((*App).WorkspaceReload),
@@ -342,21 +342,19 @@ func (v *App) SessionsList(ctx context.Context, in wire.ListArgs) (wire.ListResu
 	if limit <= 0 || limit > 500 {
 		limit = 50
 	}
-	ws := v.o.Host.Workspace // 缺省只列当前工作区的会话
-	if (in.AllWorkspaces || (in.WorkspaceID != "" && in.WorkspaceID != wire.WorkspaceID(v.o.Host.Workspace))) && !mayAllWorkspaces(ctx) {
-		// docs/63 W-3：跨工作区列表只给本机操作者连接；扩展命令里的进程内调用不行。
-		return wire.ListResult{}, Errorf(wire.CodeForbidden, "all_workspaces is only available to the local operator")
+	// Mortise docs/89 K2：本机操作者缺省列全部会话，可选 workdir（按 WorkdirKey 比较）或 workspace_id 过滤。
+	// docs/63 W-3：viewer 与扩展命令里的进程内调用仍只能看当前工作区：缺省按当前工作区过滤，指向别处返回 forbidden。
+	cur := v.o.Host.Workspace
+	ws, wsID := in.Workdir, in.WorkspaceID
+	if !mayAllWorkspaces(ctx) {
+		if (wsID != "" && wsID != wire.WorkspaceID(cur)) || (ws != "" && !store.SameWorkdir(ws, cur)) {
+			return wire.ListResult{}, Errorf(wire.CodeForbidden, "listing other workspaces is only available to the local operator")
+		}
+		ws = cur
 	}
-	if in.AllWorkspaces {
-		ws = ""
-	}
-	// workspace_id（Mortise docs/74 W4a）：按工作区稳定 id 列。是当前工作区就按当前列；别的工作区视同
-	// all_workspaces 再按 id 下推到存储（viewer 由 viewerscope.go 拒绝）。
-	wsID := in.WorkspaceID
-	if wsID != "" && wsID == wire.WorkspaceID(v.o.Host.Workspace) {
-		wsID = ""
-	} else if wsID != "" {
-		ws = ""
+	// workspace_id 是当前工作区时按目录过滤，不要求存储支持 SessionQueryStore。
+	if wsID != "" && wsID == wire.WorkspaceID(cur) && (ws == "" || store.SameWorkdir(ws, cur)) {
+		ws, wsID = cur, ""
 	}
 	// query / parent / archived（客户端改进 M7 协议T13）：要存储实现 SessionQueryStore（能力 sessions.query）。
 	archived, err := archivedFilter(in.Archived)
@@ -375,7 +373,7 @@ func (v *App) SessionsList(ctx context.Context, in wire.ListArgs) (wire.ListResu
 		return wire.ListResult{}, invalid("pinned cannot be combined with query or parent")
 	}
 	inWS := func(s store.SessionInfo) bool {
-		return (ws == "" || s.Workspace == ws) && (wsID == "" || wire.WorkspaceID(s.Workspace) == wsID)
+		return (ws == "" || store.SameWorkdir(s.Workdir, ws)) && (wsID == "" || wire.WorkspaceID(s.Workdir) == wsID)
 	}
 	if in.Pinned { // 置顶的会话：单独一页，不分页
 		ms, ok := v.o.DB.(store.SessionMetaStore)
@@ -399,11 +397,11 @@ func (v *App) SessionsList(ctx context.Context, in wire.ListArgs) (wire.ListResu
 	var items []store.SessionInfo
 	switch {
 	case canQuery:
-		q := store.SessionQuery{Workspace: ws, Before: in.Cursor, Limit: limit, TopOnly: !in.All,
+		q := store.SessionQuery{Workdir: ws, Before: in.Cursor, Limit: limit, TopOnly: !in.All,
 			Parent: in.Parent, Text: query, Archived: archived, Agent: in.Agent, WorkspaceID: wsID,
 			ExcludeOrigins: in.ExcludeOrigins}
 		if in.Parent != "" { // 子会话跟随父会话的工作区，按 parent 列时不再按工作区、顶层过滤
-			q.Workspace, q.WorkspaceID, q.TopOnly = "", "", false
+			q.Workdir, q.WorkspaceID, q.TopOnly = "", "", false
 		}
 		items, err = qs.QuerySessions(ctx, q)
 	default:
@@ -444,7 +442,7 @@ func sourceOf(meta json.RawMessage) (source, ref string) {
 func wireInfo(s store.SessionInfo) wire.SessionInfo {
 	src, ref := sourceOf(s.Meta)
 	return wire.SessionInfo{ID: s.ID, Title: s.Title, Preview: s.Preview, RunState: wireRun(s.RunState),
-		Origin: s.Origin, Parent: s.ParentID, UpdatedAt: s.UpdatedAt, Pinned: pinnedOf(s.Meta), Workspace: s.Workspace, WorkspaceID: wire.WorkspaceID(s.Workspace), Agent: s.AgentID, CreatorSession: s.CreatorSession, ChainDepth: s.ChainDepth,
+		Origin: s.Origin, Parent: s.ParentID, UpdatedAt: s.UpdatedAt, Pinned: pinnedOf(s.Meta), Workdir: s.Workdir, WorkspaceID: wire.WorkspaceID(s.Workdir), Agent: s.AgentID, CreatorSession: s.CreatorSession, ChainDepth: s.ChainDepth,
 		Archived: store.ArchivedOf(s.Meta), LastEnd: WireLastEnd(s.LastEnd), Source: src, Ref: ref}
 }
 
@@ -486,6 +484,35 @@ func (v *App) unarchive(ctx context.Context, id string) {
 
 // MaxTitle 会话标题上限（字节）。
 const MaxTitle = 200
+
+// SetWorkdir session.set_workdir（Mortise docs/89 §3.3）：改会话工作目录，原样保存（保留大小写）。
+// 回合进行中返回 not_idle；空闲时立即生效，并写一条系统条目。workdir 必须是绝对路径；
+// 空串（清除目录）暂时返回 invalid：组件仍按装配时的目录执行，K9 按会话取目录后再放开。
+func (v *App) SetWorkdir(ctx context.Context, in wire.SetWorkdirArgs) (wire.Empty, error) {
+	if err := need(in.Session); err != nil {
+		return wire.Empty{}, err
+	}
+	if strings.TrimSpace(in.Workdir) == "" {
+		return wire.Empty{}, invalid("clearing the workdir is not supported yet (waits for per-session workdir, docs/89 K9)")
+	}
+	if !filepath.IsAbs(in.Workdir) {
+		return wire.Empty{}, invalid("workdir must be an absolute path: %q", in.Workdir)
+	}
+	if err := v.inWorkspace(ctx, in.Session); err != nil {
+		return wire.Empty{}, err
+	}
+	if _, ok := v.o.DB.(store.SessionMetaStore); !ok {
+		return wire.Empty{}, Errorf(wire.CodeUnsupported, "store does not support changing the workdir")
+	}
+	hd, err := v.idleHandle(ctx, in.Session)
+	if err != nil {
+		return wire.Empty{}, err
+	}
+	if err := hd.Do(host.Command{Kind: host.SetWorkdir, Text: in.Workdir}); err != nil {
+		return wire.Empty{}, err
+	}
+	return wire.Empty{}, nil
+}
 
 // Update 改会话标题、置顶（会话行，不碰日志，回合中也能改）。落库后发 session.updated（持久）与 sessions.changed。
 func (v *App) Update(ctx context.Context, in wire.UpdateArgs) (wire.SessionSnapshot, error) {
@@ -1547,18 +1574,6 @@ func (v *App) Settings(ctx context.Context, in wire.SettingsArgs) (wire.Settings
 	return wire.SettingsResult{Settings: cur, Committed: ok}, nil
 }
 
-// WorkspaceList 当前与最近打开的工作区。没有工作区管理器时只报当前目录。
-func (v *App) WorkspaceList(_ context.Context, _ wire.Empty) (wire.WorkspaceListResult, error) {
-	if v.o.Workspaces == nil {
-		return wire.WorkspaceListResult{Items: []wire.WorkspaceInfo{v.selfWorkspace()}}, nil
-	}
-	items := v.o.Workspaces.List()
-	if items == nil {
-		items = []wire.WorkspaceInfo{}
-	}
-	return wire.WorkspaceListResult{Items: items}, nil
-}
-
 // workspaceKey 当前工作区的键（Host.Workspace）；宿主不按工作区分时为空。
 func (v *App) workspaceKey() string {
 	if v.o.Host != nil {
@@ -1599,7 +1614,7 @@ func (v *App) Locate(ctx context.Context, in wire.LocateArgs) (wire.LocateResult
 	if err != nil {
 		return wire.LocateResult{}, err
 	}
-	out := wire.LocateResult{Workspace: l.Meta.Workspace, WorkspaceID: wire.WorkspaceID(l.Meta.Workspace)}
+	out := wire.LocateResult{Workspace: l.Meta.Workdir, WorkspaceID: wire.WorkspaceID(l.Meta.Workdir)}
 	if in.Entry == "" {
 		return out, nil
 	}

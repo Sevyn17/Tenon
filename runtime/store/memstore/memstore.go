@@ -261,13 +261,10 @@ func (s *Store) CreateSession(ctx context.Context, m store.SessionMeta, hdr sess
 			return err
 		}
 	}
-	if m.Workspace == "" && m.ParentID != "" { // 子会话跟随父会话的工作区（与 sqlite 一致）
+	if m.Workdir == "" && m.ParentID != "" { // 子会话跟随父会话的工作目录（与 sqlite 一致）；父会话不存在就留空
 		if p, ok := s.sessions[m.ParentID]; ok {
-			m.Workspace = p.meta.Workspace
+			m.Workdir = p.meta.Workdir
 		}
-	}
-	if m.Workspace == "" { // docs/63 W-2：会话恒属于某个工作区
-		return fmt.Errorf("%w：会话 %s", store.ErrNoWorkspace, m.ID)
 	}
 	m.Meta, m.UseConfig = cloneRaw(m.Meta), cloneRaw(m.UseConfig)
 	x := &sess{meta: m, header: hb, shellHash: hash, nextSeq: 1, runState: "idle", status: "active",
@@ -786,10 +783,10 @@ func (s *Store) ListSessions(ctx context.Context, before int64, limit int, topOn
 	return s.ListSessionsIn(ctx, "", before, limit, topOnly)
 }
 
-// ListSessionsIn 同 ListSessions，只列属于 workspace 的会话（空 = 不过滤）。
-func (s *Store) ListSessionsIn(ctx context.Context, workspace string, before int64, limit int, topOnly bool) ([]store.SessionInfo, error) {
+// ListSessionsIn 同 ListSessions，只列工作目录与 workdir 相同（WorkdirKey 比较）的会话（空 = 不过滤）。
+func (s *Store) ListSessionsIn(ctx context.Context, workdir string, before int64, limit int, topOnly bool) ([]store.SessionInfo, error) {
 	// 旧方法不看归档（与升级前一致），归档筛选只在 QuerySessions 里。
-	return s.query(store.SessionQuery{Workspace: workspace, Before: before, Limit: limit, TopOnly: topOnly},
+	return s.query(store.SessionQuery{Workdir: workdir, Before: before, Limit: limit, TopOnly: topOnly},
 		store.ArchivedInclude)
 }
 
@@ -812,11 +809,11 @@ func (s *Store) query(q store.SessionQuery, archived store.ArchivedFilter) ([]st
 	for _, x := range s.sessions {
 		if x.status == "deleted" || (q.Before > 0 && x.updatedAt >= q.Before) || (q.TopOnly && !store.TopLevel(x.meta.ParentID, x.meta.Origin)) ||
 			(q.Parent != "" && x.meta.ParentID != q.Parent) || (q.Agent != "" && x.meta.AgentID != q.Agent) ||
-			(q.WorkspaceID != "" && store.WorkspaceID(x.meta.Workspace) != q.WorkspaceID) ||
+			(q.WorkspaceID != "" && store.WorkspaceID(x.meta.Workdir) != q.WorkspaceID) ||
 			(q.CreatorSession != "" && x.meta.CreatorSession != q.CreatorSession) || q.Excludes(x.meta.Origin) {
 			continue
 		}
-		if q.Workspace != "" && x.meta.Workspace != q.Workspace {
+		if q.Workdir != "" && !store.SameWorkdir(x.meta.Workdir, q.Workdir) {
 			continue
 		}
 		if a := store.ArchivedOf(x.meta.Meta); (archived == store.ArchivedExclude && a) || (archived == store.ArchivedOnly && !a) {
@@ -841,7 +838,7 @@ func (s *Store) query(q store.SessionQuery, archived store.ArchivedFilter) ([]st
 
 func (x *sess) info() store.SessionInfo {
 	i := store.SessionInfo{ID: x.meta.ID, Title: x.meta.Title, Preview: x.preview, RunState: x.runState,
-		Origin: x.meta.Origin, ParentID: x.meta.ParentID, Workspace: x.meta.Workspace, AgentID: x.meta.AgentID, UpdatedAt: x.updatedAt,
+		Origin: x.meta.Origin, ParentID: x.meta.ParentID, Workdir: x.meta.Workdir, AgentID: x.meta.AgentID, UpdatedAt: x.updatedAt,
 		CreatorSession: x.meta.CreatorSession, ChainDepth: x.meta.ChainDepth, ChainRoot: x.meta.ChainRoot,
 		LastEnd: copyLastEnd(x.lastEnd)}
 	if m := x.meta.Meta; len(m) > 0 && string(m) != "{}" {
@@ -887,6 +884,32 @@ func (s *Store) UpdateSessionMeta(ctx context.Context, id string, title *string,
 	}
 	x.meta.Meta = meta
 	data, _ := json.Marshal(map[string]any{"title": x.meta.Title, "meta": meta})
+	now := s.now()
+	seq := int64(x.nextSeq)
+	x.events = append(x.events, evRow{cursor: seq, kind: store.EventMeta, data: data, at: now})
+	x.nextSeq++
+	s.mu.Unlock()
+	s.notify([]bus.Envelope{{V: bus.Version, Seq: seq, At: now, Session: id, Kind: store.EventMeta,
+		Data: json.RawMessage(append([]byte(nil), data...))}})
+	return nil
+}
+
+// SetWorkdir 改会话工作目录，同时写 meta 事件（与 sqlite 同语义）。
+func (s *Store) SetWorkdir(ctx context.Context, id, workdir string) error {
+	if err := s.lock(); err != nil {
+		return err
+	}
+	x := s.live(id)
+	if x == nil {
+		s.mu.Unlock()
+		return store.ErrNotFound
+	}
+	x.meta.Workdir = workdir
+	meta := x.meta.Meta
+	if len(meta) == 0 {
+		meta = json.RawMessage("{}")
+	}
+	data, _ := json.Marshal(map[string]any{"title": x.meta.Title, "meta": meta, "workdir": workdir})
 	now := s.now()
 	seq := int64(x.nextSeq)
 	x.events = append(x.events, evRow{cursor: seq, kind: store.EventMeta, data: data, at: now})

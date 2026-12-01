@@ -52,10 +52,13 @@ const (
 	SetExt  Kind = "set_ext"
 	// SetConfig 改会话配置（外部白名单：MaxSteps、Model 与推理强度 Reasoning，其余 Params 不开放）；Idle 立即生效，回合中到步边界生效。
 	SetConfig Kind = "set_config"
-	Compact   Kind = "compact"
-	Rewind    Kind = "rewind"
-	Close     Kind = "close"
-	Drain     Kind = "drain"
+	// SetWorkdir 改会话工作目录（Mortise docs/89 §3.3）：只在空闲时执行，回合中到达返回 session.ErrNotIdle。
+	// Text = 新目录（原样保存，空 = 清除）。成功后会话写一条系统条目「工作目录已改为 X」。
+	SetWorkdir Kind = "set_workdir"
+	Compact    Kind = "compact"
+	Rewind     Kind = "rewind"
+	Close      Kind = "close"
+	Drain      Kind = "drain"
 	// Deliver 信封已落 inbox，叫醒 actor 去 drainInbox（投递本身走 Host.Deliver）。
 	Deliver Kind = "deliver"
 	// Suspend 预算挂起（02 2.2）：Idle 命令；回合进行中到达时排到本回合结束后执行。Text = 原因。
@@ -391,7 +394,7 @@ func (h *Host) Create(ctx context.Context, id, def string, bizMeta json.RawMessa
 // newMeta 新建顶层会话的会话行字段：origin = new、当前工作区、智能体定义的 id 与版本。
 // Create 与 Open 新建会话共用（客户端改进 M6 协议T5：CLI 走 Open 建的会话此前不记工作区）。
 func (h *Host) newMeta(ag *agent.Agent, bizMeta json.RawMessage) store.SessionMeta {
-	meta := store.SessionMeta{Origin: "new", Meta: bizMeta, Workspace: h.Workspace}
+	meta := store.SessionMeta{Origin: "new", Meta: bizMeta, Workdir: h.Workspace}
 	if ag.Def != nil {
 		meta.AgentID, meta.AgentHash = ag.Def.ID, ag.Def.Version
 	}
@@ -546,7 +549,7 @@ func (h *Host) checkWorkspace(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if w := l.Meta.Workspace; w != h.Workspace {
+	if w := l.Meta.Workdir; !store.SameWorkdir(w, h.Workspace) {
 		return fmt.Errorf("%w（%s）：切到那个工作区再打开", ErrOtherWorkspace, w)
 	}
 	return nil

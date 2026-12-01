@@ -13,8 +13,8 @@ import (
 func TestWorkspaceGuard(t *testing.T) {
 	app := newApp(t)
 	app.o.Host.Workspace = "wa"
-	storeSession(t, app, store.SessionMeta{ID: "other", Title: "别处", Workspace: "wb"})
-	storeSession(t, app, store.SessionMeta{Workspace: "wa", ID: "here", Title: "本处"})
+	storeSession(t, app, store.SessionMeta{ID: "other", Title: "别处", Workdir: "wb"})
+	storeSession(t, app, store.SessionMeta{Workdir: "wa", ID: "here", Title: "本处"})
 
 	blocked := []struct{ cmd, args string }{
 		{"session.send", `{"session":"%s","text":"hi","client_id":"c1"}`},
@@ -60,7 +60,7 @@ func TestWorkspaceGuard(t *testing.T) {
 // docs/63 W-2：空工作区不再表示「不区分」，宿主工作区与会话不同就拦。
 func TestWorkspaceGuardNoHostWorkspace(t *testing.T) {
 	app := newApp(t)
-	storeSession(t, app, store.SessionMeta{ID: "other", Workspace: "wb"})
+	storeSession(t, app, store.SessionMeta{ID: "other", Workdir: "wb"})
 	app.o.Host.Workspace = ""
 	if err := app.inWorkspace(t.Context(), "other"); err == nil {
 		t.Fatal("宿主工作区为空时也应拦别的工作区的会话")

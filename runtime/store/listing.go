@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 
 	"github.com/Sevyn17/tenon/runtime/session"
@@ -89,8 +90,8 @@ func TopLevel(parentID, origin string) bool {
 
 // SessionQuery 会话列表的查询条件（各条件之间是「且」）。
 type SessionQuery struct {
-	// Workspace 非空：只列属于它的会话。
-	Workspace string
+	// Workdir 非空：只列工作目录与它相同（WorkdirKey 比较）的会话。
+	Workdir string
 	// Before > 0：只列 updated_at < Before 的（分页游标）。
 	Before int64
 	// Limit 每页条数；<= 0 或 > 500 按 50。
@@ -106,8 +107,8 @@ type SessionQuery struct {
 	Archived ArchivedFilter
 	// Agent 非空：只列绑定这个定义名的会话（SessionMeta.AgentID）。
 	Agent string
-	// WorkspaceID 非空：只列 WorkspaceID(Workspace) 等于它的会话（工作区稳定 id，Mortise docs/74 W4a）。
-	// 与 Workspace 同时给时两者都要满足。
+	// WorkspaceID 非空：只列 WorkspaceID(Workdir) 等于它的会话（工作区稳定 id，Mortise docs/74 W4a）。
+	// 与 Workdir 同时给时两者都要满足。
 	WorkspaceID string
 	// CreatorSession 非空：只列由这个会话创建的会话（创建链，docs/76 C1；session_list 与并发计数用）。
 	CreatorSession string
@@ -125,8 +126,26 @@ func (q SessionQuery) Excludes(origin string) bool {
 	return false
 }
 
-// WorkspaceID 工作区键的稳定 id：sha256 前 16 位十六进制（与 wire.WorkspaceID 同一算法）；空键返回空。
-func WorkspaceID(key string) string {
+// WorkdirKey 工作目录的比较键：filepath.Clean 后的路径，Windows 下转小写（与 apphost.NormPath 同规则）；空串返回空。
+// 会话行原样存路径（保留大小写，显示用），比较、过滤、算 id 一律先过它（Mortise docs/89 §3.3）。
+func WorkdirKey(p string) string {
+	if p == "" {
+		return ""
+	}
+	p = filepath.Clean(p)
+	if filepath.Separator == '\\' {
+		p = strings.ToLower(p)
+	}
+	return p
+}
+
+// SameWorkdir 两个工作目录按 WorkdirKey 比较是否相同。
+func SameWorkdir(a, b string) bool { return WorkdirKey(a) == WorkdirKey(b) }
+
+// WorkspaceID 工作目录的稳定 id：WorkdirKey 后 sha256 前 16 位十六进制（与 wire.WorkspaceID 同一算法）；空返回空。
+// 先规范化再哈希：同一目录大小写、斜杠不同得到同一个 id，与改名前按规范化键算的 id 一致。
+func WorkspaceID(dir string) string {
+	key := WorkdirKey(dir)
 	if key == "" {
 		return ""
 	}

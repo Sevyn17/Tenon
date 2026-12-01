@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"path/filepath"
+	"strings"
 )
 
 // 错误码（10.7）：按客户端要做的决定划分。
@@ -110,8 +112,10 @@ type ListArgs struct {
 	All    bool  `json:"all,omitempty"`
 	// Pinned 只列置顶的会话（不分页，最多 limit 条；含子会话与否同 all）。
 	Pinned bool `json:"pinned,omitempty"`
-	// AllWorkspaces 列所有工作区的会话；缺省只列当前工作区的（会话库是用户级的，多个工作区共用）。
-	AllWorkspaces bool `json:"all_workspaces,omitempty"`
+	// Workdir 非空：只列工作目录与它相同（规范化后比较，Windows 不分大小写）的会话。
+	// 缺省列全部目录的会话（Mortise docs/89 K2）；viewer 与扩展命令里的进程内调用只能看当前工作区（docs/63 W-3），
+	// 缺省就按当前工作区列，给别的目录返回 forbidden。
+	Workdir string `json:"workdir,omitempty"`
 	// 以下三项要服务端报能力 sessions.query（客户端改进 M7）；不支持的服务端返回 unsupported（旧服务端会静默忽略，
 	// 所以先查能力再用）。
 	//
@@ -318,6 +322,14 @@ type ForkArgs struct {
 	ClientID string  `json:"client_id,omitempty"`
 }
 
+// SetWorkdirArgs session.set_workdir（Mortise docs/89 §3.3）：改会话的工作目录。workdir 是绝对路径，原样保存（保留大小写）。
+// 回合进行中返回 not_idle；空闲时立即生效，并往会话写一条系统条目。workdir 为空（清除目录）暂时返回 invalid：
+// 组件仍按装配时的目录执行，清空要等 K9 按会话取目录后再放开。
+type SetWorkdirArgs struct {
+	Session string `json:"session"`
+	Workdir string `json:"workdir"`
+}
+
 // SettingsArgs session.settings：读会话设置。
 type SettingsArgs struct {
 	Session  string  `json:"session"`
@@ -330,7 +342,7 @@ type SettingsArgs struct {
 	WorkMode *string `json:"work_mode,omitempty"`
 }
 
-// WorkspaceInfo 一个工作区（项目目录）。workspace.list 的一项、workspace.open 的结果。
+// WorkspaceInfo 一个工作区（项目目录）。workspace.open / workspace.reload 的结果。
 type WorkspaceInfo struct {
 	// ID 稳定 id（WorkspaceID：工作区键的 sha256 前 16 位十六进制）。地址栏、链接用它，不暴露路径；目录改名即新工作区。
 	ID      string `json:"id"`
@@ -343,18 +355,18 @@ type WorkspaceInfo struct {
 	Missing bool `json:"missing,omitempty"`
 }
 
-// WorkspaceID 工作区键（SessionInfo.workspace、hello.workspace 同一个值）的稳定 id：sha256 前 16 位十六进制。空键返回空。
-func WorkspaceID(key string) string {
-	if key == "" {
+// WorkspaceID 工作目录的稳定 id：先规范化（filepath.Clean，Windows 下转小写，同 store.WorkdirKey）再取 sha256 前 16 位十六进制。
+// 同一目录大小写、斜杠不同得到同一个 id。空返回空。
+func WorkspaceID(dir string) string {
+	if dir == "" {
 		return ""
+	}
+	key := filepath.Clean(dir)
+	if filepath.Separator == '\\' {
+		key = strings.ToLower(key)
 	}
 	sum := sha256.Sum256([]byte(key))
 	return hex.EncodeToString(sum[:8])
-}
-
-// WorkspaceListResult workspace.list：当前工作区在前，其余按最近打开倒序。
-type WorkspaceListResult struct {
-	Items []WorkspaceInfo `json:"items"`
 }
 
 // LocateArgs session.locate（Mortise docs/72 B2）：会话属于哪个工作区；给了 entry 时再报它所在的回合。

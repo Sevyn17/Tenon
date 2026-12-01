@@ -18,15 +18,11 @@ func (f *fakeWorkspaces) Open(_ context.Context, path string) (wire.WorkspaceInf
 	return wire.WorkspaceInfo{Path: path, Name: path, Current: true}, nil
 }
 
-// workspace.list / open：没有管理器时 list 只报当前目录、open 报 unsupported；
+// workspace.open：没有管理器时报 unsupported；
 // 有会话在跑回合（这里停在工具确认上）时 open 拒绝（not_idle），回合结束后放行。
 func TestV2Workspaces(t *testing.T) {
 	app := newApp(t)
-	r, e := call2(t, app, "workspace.list", `{}`)
-	if e != nil || len(r.(wire.WorkspaceListResult).Items) != 1 || !r.(wire.WorkspaceListResult).Items[0].Current {
-		t.Fatalf("无管理器的 list：%+v %v", r, e)
-	}
-	_, e = call2(t, app, "workspace.open", `{"path":"x"}`)
+	_, e := call2(t, app, "workspace.open", `{"path":"x"}`)
 	wantCode(t, e, wire.CodeUnsupported, "")
 
 	ws := &fakeWorkspaces{}

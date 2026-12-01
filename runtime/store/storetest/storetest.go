@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -62,7 +63,7 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 		{"EventsCursorExpired", testEventsCursorExpired},
 		{"Interactions", testInteractions},
 		{"SessionMetaUpdate", testSessionMetaUpdate},
-		{"Workspace", testWorkspace},
+		{"Workdir", testWorkdir},
 		{"TopLevelFork", testTopLevelFork},
 		{"Preview", testPreview},
 		{"SessionQuery", testSessionQuery},
@@ -88,47 +89,54 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 	}
 }
 
-// testWorkspace 会话的工作区：建会话时记下、子会话跟随父会话、Load 读回、ListSessionsIn 只列该工作区的（空 = 全部）。
-func testWorkspace(t *testing.T, db store.Store) {
+// testWorkdir 会话的工作目录（Mortise docs/89 §3.3）：原样保存（保留大小写）、可以为空、子会话跟随父会话、
+// ListSessionsIn 按规范化键过滤（Windows 下不分大小写；空 = 全部）。
+func testWorkdir(t *testing.T, db store.Store) {
 	ctx := context.Background()
-	create(t, db, store.SessionMeta{ID: "a1", Workspace: "wa"}, newCore())
+	dirA := filepath.Join(string(filepath.Separator)+"Proj", "MixedCase")
+	create(t, db, store.SessionMeta{ID: "a1", Workdir: dirA}, newCore())
 	create(t, db, store.SessionMeta{ID: "a1/sub", ParentID: "a1", Origin: "subagent"}, newCore())
-	create(t, db, store.SessionMeta{ID: "b1", Workspace: "wb"}, newCore())
-	l, err := db.Load(ctx, "a1/sub", nil)
-	if err != nil || l.Meta.Workspace != "wa" {
-		t.Fatalf("子会话应跟随父会话的工作区：%+v %v", l, err)
+	create(t, db, store.SessionMeta{ID: "b1", Workdir: "wb"}, newCore())
+	create(t, db, store.SessionMeta{ID: "none"}, newCore()) // 没有工作目录也能建
+	create(t, db, store.SessionMeta{ID: "orphan/sub", ParentID: "orphan", Origin: "subagent"}, newCore())
+	for id, want := range map[string]string{"a1": dirA, "a1/sub": dirA, "b1": "wb", "none": "", "orphan/sub": ""} {
+		l, err := db.Load(ctx, id, nil)
+		if err != nil || l.Meta.Workdir != want {
+			t.Fatalf("%s 的工作目录应原样为 %q：%+v %v", id, want, l, err)
+		}
 	}
-	ids := func(ws string, top bool) map[string]string {
-		ls, err := db.ListSessionsIn(ctx, ws, 0, 50, top)
+	ids := func(dir string, top bool) map[string]string {
+		ls, err := db.ListSessionsIn(ctx, dir, 0, 50, top)
 		if err != nil {
 			t.Fatal(err)
 		}
 		m := map[string]string{}
 		for _, x := range ls {
-			m[x.ID] = x.Workspace
+			m[x.ID] = x.Workdir
 		}
 		return m
 	}
-	if m := ids("wa", false); len(m) != 2 || m["a1"] != "wa" || m["a1/sub"] != "wa" {
-		t.Fatalf("wa：%v", m)
+	if m := ids(dirA, false); len(m) != 2 || m["a1"] != dirA || m["a1/sub"] != dirA {
+		t.Fatalf("按目录：%v", m)
 	}
-	if m := ids("wa", true); len(m) != 1 {
-		t.Fatalf("wa 顶层：%v", m)
+	if m := ids(dirA+string(filepath.Separator), true); len(m) != 1 || m["a1"] != dirA {
+		t.Fatalf("尾部分隔符不同应算同一目录：%v", m)
+	}
+	if filepath.Separator == '\\' {
+		if m := ids(strings.ToLower(dirA), true); len(m) != 1 || m["a1"] != dirA {
+			t.Fatalf("Windows 下大小写不同应算同一目录，列表显示原值：%v", m)
+		}
 	}
 	if m := ids("wb", true); len(m) != 1 || m["b1"] != "wb" {
 		t.Fatalf("wb：%v", m)
 	}
-	if m := ids("", true); len(m) != 2 {
-		t.Fatalf("不过滤：%v", m)
+	if m := ids("", true); len(m) != 3 || m["none"] != "" {
+		t.Fatalf("不过滤应列全部顶层会话（含无目录的）：%v", m)
 	}
-	// docs/63 W-2：会话恒属于某个工作区。顶层会话没给工作区、子会话的父会话不存在（无从继承）都拒绝，且不建行。
-	h := newCore().Snapshot().Header
-	for _, m := range []store.SessionMeta{{ID: "none"}, {ID: "orphan/sub", ParentID: "orphan", Origin: "subagent"}} {
-		if err := db.CreateSession(ctx, m, h, nil); !errors.Is(err, store.ErrNoWorkspace) {
-			t.Fatalf("%s 没有工作区应报 ErrNoWorkspace，得到 %v", m.ID, err)
-		}
-		if ok, err := db.Exists(ctx, m.ID); err != nil || ok {
-			t.Fatalf("%s 被拒后不应留下会话行：%v %v", m.ID, ok, err)
+	if qs, ok := db.(store.SessionQueryStore); ok {
+		ls, err := qs.QuerySessions(ctx, store.SessionQuery{WorkspaceID: store.WorkspaceID(strings.ToUpper(dirA)), TopOnly: true})
+		if filepath.Separator == '\\' && (err != nil || len(ls) != 1 || ls[0].ID != "a1") {
+			t.Fatalf("按工作区 id（大小写不同）：%+v %v", ls, err)
 		}
 	}
 }
@@ -137,12 +145,12 @@ func testWorkspace(t *testing.T, db store.Store) {
 // 两条列表路径（ListSessionsIn、QuerySessions）一致。
 func testTopLevelFork(t *testing.T, db store.Store) {
 	ctx := context.Background()
-	create(t, db, store.SessionMeta{ID: "p", Workspace: "w"}, newCore())
+	create(t, db, store.SessionMeta{ID: "p", Workdir: "w"}, newCore())
 	create(t, db, store.SessionMeta{ID: "p/fork", ParentID: "p", Origin: store.OriginFork}, newCore())
 	create(t, db, store.SessionMeta{ID: "p/sub", ParentID: "p", Origin: "subagent"}, newCore())
 	create(t, db, store.SessionMeta{ID: "p/mem", ParentID: "p", Origin: "member"}, newCore())
 	create(t, db, store.SessionMeta{ID: "p/side", ParentID: "p", Origin: "side"}, newCore())
-	create(t, db, store.SessionMeta{ID: "u", Workspace: "w2"}, newCore())
+	create(t, db, store.SessionMeta{ID: "u", Workdir: "w2"}, newCore())
 	create(t, db, store.SessionMeta{ID: "u/fork", ParentID: "u", Origin: store.OriginFork}, newCore())
 	create(t, db, store.SessionMeta{ID: "u/sub", ParentID: "u", Origin: "subagent"}, newCore())
 	set := func(ls []store.SessionInfo, err error) []string {
@@ -177,8 +185,8 @@ func testTopLevelFork(t *testing.T, db store.Store) {
 	if !ok {
 		return
 	}
-	eq("QuerySessions 顶层", set(qs.QuerySessions(ctx, store.SessionQuery{Workspace: "w", TopOnly: true})), "p", "p/fork")
-	eq("QuerySessions w2 顶层", set(qs.QuerySessions(ctx, store.SessionQuery{Workspace: "w2", TopOnly: true})), "u", "u/fork")
+	eq("QuerySessions 顶层", set(qs.QuerySessions(ctx, store.SessionQuery{Workdir: "w", TopOnly: true})), "p", "p/fork")
+	eq("QuerySessions w2 顶层", set(qs.QuerySessions(ctx, store.SessionQuery{Workdir: "w2", TopOnly: true})), "u", "u/fork")
 	eq("QuerySessions 按 parent 仍含分叉", set(qs.QuerySessions(ctx, store.SessionQuery{Parent: "p"})), "p/fork", "p/sub", "p/mem", "p/side")
 	ms, ok := db.(store.SessionMetaStore)
 	if !ok {
@@ -187,8 +195,8 @@ func testTopLevelFork(t *testing.T, db store.Store) {
 	if err := ms.UpdateSessionMeta(ctx, "p/fork", nil, map[string]any{store.MetaArchived: true}); err != nil {
 		t.Fatal(err)
 	}
-	eq("QuerySessions 顶层排除已归档的分叉", set(qs.QuerySessions(ctx, store.SessionQuery{Workspace: "w", TopOnly: true})), "p")
-	eq("QuerySessions 只看已归档含分叉", set(qs.QuerySessions(ctx, store.SessionQuery{Workspace: "w", TopOnly: true, Archived: store.ArchivedOnly})), "p/fork")
+	eq("QuerySessions 顶层排除已归档的分叉", set(qs.QuerySessions(ctx, store.SessionQuery{Workdir: "w", TopOnly: true})), "p")
+	eq("QuerySessions 只看已归档含分叉", set(qs.QuerySessions(ctx, store.SessionQuery{Workdir: "w", TopOnly: true, Archived: store.ArchivedOnly})), "p/fork")
 }
 
 // —— 辅助 ——//
@@ -227,7 +235,7 @@ func create(t *testing.T, db store.Store, m store.SessionMeta, c *session.Core) 
 func testRoundTrip(t *testing.T, db store.Store) {
 	ctx := context.Background()
 	c := newCore()
-	create(t, db, store.SessionMeta{Workspace: "w", ID: "s1"}, c)
+	create(t, db, store.SessionMeta{Workdir: "w", ID: "s1"}, c)
 	if ok, err := db.Exists(ctx, "s1"); err != nil || !ok {
 		t.Fatalf("Exists: %v %v", ok, err)
 	}
@@ -294,7 +302,7 @@ func testRoundTrip(t *testing.T, db store.Store) {
 	if err := db.Commit(ctx, store.Checkpoint{SessionID: "none"}); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("缺失会话 Commit: %v", err)
 	}
-	if err := db.CreateSession(ctx, store.SessionMeta{Workspace: "w", ID: "s1"}, c.Snapshot().Header, nil); err == nil {
+	if err := db.CreateSession(ctx, store.SessionMeta{Workdir: "w", ID: "s1"}, c.Snapshot().Header, nil); err == nil {
 		t.Fatal("重复 id 应报错")
 	}
 	ls, _ := db.ListSessions(ctx, 0, 10, false)
@@ -305,7 +313,7 @@ func testRoundTrip(t *testing.T, db store.Store) {
 	c2 := newCore()
 	c2.Record(txt("a"), nil)
 	s2 := c2.Snapshot()
-	if err := db.CreateSession(ctx, store.SessionMeta{Workspace: "w", ID: "s2"}, s2.Header, s2.Entries); err != nil {
+	if err := db.CreateSession(ctx, store.SessionMeta{Workdir: "w", ID: "s2"}, s2.Header, s2.Entries); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Commit(ctx, store.Checkpoint{SessionID: "s2", ExpectLogLen: len(s2.Entries), Header: s2.Header}); err != nil {
@@ -316,7 +324,7 @@ func testRoundTrip(t *testing.T, db store.Store) {
 func testConditionalWrite(t *testing.T, db store.Store) {
 	ctx := context.Background()
 	c := newCore()
-	create(t, db, store.SessionMeta{Workspace: "w", ID: "s"}, c)
+	create(t, db, store.SessionMeta{Workdir: "w", ID: "s"}, c)
 	c.Input(txt("a"), nil)
 	n := commitAll(t, db, "s", c, 0, nil)
 	var got []bus.Envelope
@@ -343,7 +351,7 @@ func testConditionalWrite(t *testing.T, db store.Store) {
 func testTruncate(t *testing.T, db store.Store) {
 	ctx := context.Background()
 	c := newCore()
-	create(t, db, store.SessionMeta{Workspace: "w", ID: "s"}, c)
+	create(t, db, store.SessionMeta{Workdir: "w", ID: "s"}, c)
 	c.Record(txt("a"), nil)
 	c.Record(txt("b"), nil)
 	n := commitAll(t, db, "s", c, 0, nil)
@@ -397,7 +405,7 @@ func testTruncate(t *testing.T, db store.Store) {
 func testLastEnd(t *testing.T, db store.Store) {
 	ctx := context.Background()
 	c := newCore()
-	create(t, db, store.SessionMeta{Workspace: "w", ID: "le"}, c)
+	create(t, db, store.SessionMeta{Workdir: "w", ID: "le"}, c)
 	if l, err := db.Load(ctx, "le", nil); err != nil || l.LastEnd != nil {
 		t.Fatalf("新会话 LastEnd 应为空：%+v %v", l, err)
 	}
@@ -479,7 +487,7 @@ func sameLastEnd(a, b *store.LastEnd) bool {
 func testReplayAndList(t *testing.T, db store.Store) {
 	ctx := context.Background()
 	c := newCore()
-	create(t, db, store.SessionMeta{Workspace: "w", ID: "s1", Title: "一"}, c)
+	create(t, db, store.SessionMeta{Workdir: "w", ID: "s1", Title: "一"}, c)
 	n1, _ := c.Input(txt("你好"), nil)
 	n := commitAll(t, db, "s1", c, 0, nil)
 	_, _ = c.ModelDone(n1.Model.RequestID, n1.ID, session.AssistantItem{Content: txt("嗨")}, session.StopReason{})
@@ -597,7 +605,7 @@ func testDefinitions(t *testing.T, st store.Store) {
 func testInbox(t *testing.T, db store.Store) {
 	ctx := context.Background()
 	c := newCore()
-	create(t, db, store.SessionMeta{Workspace: "w", ID: "s1"}, c)
+	create(t, db, store.SessionMeta{Workdir: "w", ID: "s1"}, c)
 	ok, err := db.Admit(ctx, "s1", store.InboxItem{ItemID: "i1", Kind: store.InboxInput, Input: `[]`})
 	if err != nil || !ok {
 		t.Fatalf("首次准入: %v %v", ok, err)
@@ -649,7 +657,7 @@ func testUnqueue(t *testing.T, db store.Store) {
 	}
 	ctx := context.Background()
 	c := newCore()
-	create(t, db, store.SessionMeta{Workspace: "w", ID: "s1"}, c)
+	create(t, db, store.SessionMeta{Workdir: "w", ID: "s1"}, c)
 	_, _ = db.Admit(ctx, "s1", store.InboxItem{ItemID: "in", Kind: store.InboxInput, Input: `[]`})
 	_, _ = db.Admit(ctx, "s1", store.InboxItem{ItemID: "q1", Kind: store.InboxQueued, Input: `[]`})
 	_, _ = db.Admit(ctx, "s1", store.InboxItem{ItemID: "q2", Kind: store.InboxQueued, Input: `[]`})
@@ -832,7 +840,7 @@ func testPendConfirmRefresh(t *testing.T, db store.Store) {
 func testDelete(t *testing.T, db store.Store) {
 	ctx := context.Background()
 	c := newCore()
-	create(t, db, store.SessionMeta{Workspace: "w", ID: "s1"}, c)
+	create(t, db, store.SessionMeta{Workdir: "w", ID: "s1"}, c)
 	_, _ = c.Input(txt("hi"), nil)
 	commitAll(t, db, "s1", c, 0, nil)
 	_, _ = db.Admit(ctx, "s1", store.InboxItem{ItemID: "i1", Kind: store.InboxInput, Input: `[]`})
@@ -884,7 +892,7 @@ func testDelete(t *testing.T, db store.Store) {
 		t.Fatalf("trace 事件应清理: %+v", evs)
 	}
 	// 删干净后 id 可复用，旧数据不残留
-	create(t, db, store.SessionMeta{Workspace: "w", ID: "s1"}, newCore())
+	create(t, db, store.SessionMeta{Workdir: "w", ID: "s1"}, newCore())
 	if es, _ := db.Entries(ctx, "s1", 0, -1); len(es) != 0 {
 		t.Fatalf("旧条目残留: %d", len(es))
 	}
@@ -897,7 +905,7 @@ func testDelete(t *testing.T, db store.Store) {
 
 func testMetaRoundTrip(t *testing.T, db store.Store) {
 	ctx := context.Background()
-	m := store.SessionMeta{Workspace: "w", ID: "s1", AgentID: "a", AgentHash: "abc", Creator: "local", SessionKey: "k1", Title: "t",
+	m := store.SessionMeta{Workdir: "w", ID: "s1", AgentID: "a", AgentHash: "abc", Creator: "local", SessionKey: "k1", Title: "t",
 		ParentID: "p", Origin: "fork", ForkUpto: 3,
 		Meta: json.RawMessage(`{"order":"42"}`), UseConfig: json.RawMessage(`{"permission":{"mode":"ask"}}`)}
 	if err := db.CreateSession(ctx, m, newCore().Snapshot().Header, nil); err != nil {
@@ -913,7 +921,7 @@ func testMetaRoundTrip(t *testing.T, db store.Store) {
 		string(got.Meta) != `{"order":"42"}` || string(got.UseConfig) != `{"permission":{"mode":"ask"}}` {
 		t.Fatalf("Meta 往返: %+v", got)
 	}
-	if err := db.CreateSession(ctx, store.SessionMeta{Workspace: "w", ID: "s2"}, newCore().Snapshot().Header, nil); err != nil {
+	if err := db.CreateSession(ctx, store.SessionMeta{Workdir: "w", ID: "s2"}, newCore().Snapshot().Header, nil); err != nil {
 		t.Fatal(err)
 	}
 	l2, _ := db.Load(ctx, "s2", nil)
@@ -926,7 +934,7 @@ func testSessionKeyUnique(t *testing.T, db store.Store) {
 	ctx := context.Background()
 	h := newCore().Snapshot().Header
 	mk := func(id, agent, creator, key string) error {
-		return db.CreateSession(ctx, store.SessionMeta{Workspace: "w", ID: id, AgentID: agent, Creator: creator, SessionKey: key}, h, nil)
+		return db.CreateSession(ctx, store.SessionMeta{Workdir: "w", ID: id, AgentID: agent, Creator: creator, SessionKey: key}, h, nil)
 	}
 	if err := mk("s1", "a", "u", "k"); err != nil {
 		t.Fatal(err)
@@ -946,7 +954,7 @@ func testSessionKeyUnique(t *testing.T, db store.Store) {
 func testStats(t *testing.T, db store.Store) {
 	ctx := context.Background()
 	c := newCore()
-	create(t, db, store.SessionMeta{Workspace: "w", ID: "s"}, c)
+	create(t, db, store.SessionMeta{Workdir: "w", ID: "s"}, c)
 	now := time.Now()
 	spans := []store.Span{
 		{ID: "a1", Kind: "attempt", Status: "ok", Attrs: json.RawMessage(`{"input":1000,"output":10,"cache_read":800,"usage_source":"Reported"}`)},
@@ -1016,7 +1024,7 @@ func exportKinds(t *testing.T, buf *bytes.Buffer) map[string]int {
 func testExport(t *testing.T, db store.Store) {
 	ctx := context.Background()
 	c := newCore()
-	create(t, db, store.SessionMeta{Workspace: "w", ID: "s1"}, c)
+	create(t, db, store.SessionMeta{Workdir: "w", ID: "s1"}, c)
 	n1, _ := c.Input(txt("你好"), nil)
 	n := commitAll(t, db, "s1", c, 0, func(cp *store.Checkpoint) {
 		cp.Request = &store.RequestRecord{RequestID: n1.Model.RequestID, ShellHash: "x", PrefixEnd: 1, FinalHash: "f"}
@@ -1042,7 +1050,7 @@ func testExport(t *testing.T, db store.Store) {
 func testLeaseFencing(t *testing.T, db store.Store) {
 	ctx := context.Background()
 	id := "s1"
-	create(t, db, store.SessionMeta{Workspace: "w", ID: id}, newCore())
+	create(t, db, store.SessionMeta{Workdir: "w", ID: id}, newCore())
 
 	if _, err := db.AcquireLease(ctx, "none", "node-a"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("缺失会话抢租约: %v", err)
@@ -1095,7 +1103,7 @@ func testLeaseFencing(t *testing.T, db store.Store) {
 func testSleepStatus(t *testing.T, db store.Store) {
 	ctx := context.Background()
 	id := "s1"
-	create(t, db, store.SessionMeta{Workspace: "w", ID: id}, newCore())
+	create(t, db, store.SessionMeta{Workdir: "w", ID: id}, newCore())
 
 	if st, err := db.SessionStatus(ctx, id); err != nil || st != store.StatusActive {
 		t.Fatalf("新建会话状态: %q %v", st, err)
@@ -1144,7 +1152,7 @@ func testSleepStatus(t *testing.T, db store.Store) {
 func testPendingCorr(t *testing.T, db store.Store) {
 	ctx := context.Background()
 	c := newCore()
-	create(t, db, store.SessionMeta{Workspace: "w", ID: "s1"}, c)
+	create(t, db, store.SessionMeta{Workdir: "w", ID: "s1"}, c)
 	p := store.Pending{Corr: "corr-1", SessionID: "s1", ReplyTo: "agent:worker", IssuedIdx: 5, Trace: "t1"}
 	if err := db.IssueCorr(ctx, p); err != nil {
 		t.Fatal(err)
@@ -1210,7 +1218,7 @@ func testFindSessionByKey(t *testing.T, db store.Store) {
 	h := newCore().Snapshot().Header
 	mk := func(id, agent, creator, key string) {
 		t.Helper()
-		if err := db.CreateSession(ctx, store.SessionMeta{Workspace: "w", ID: id, AgentID: agent, Creator: creator, SessionKey: key}, h, nil); err != nil {
+		if err := db.CreateSession(ctx, store.SessionMeta{Workdir: "w", ID: id, AgentID: agent, Creator: creator, SessionKey: key}, h, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1236,7 +1244,7 @@ func testOutbox(t *testing.T, db store.Store) {
 	t.Helper()
 	ctx := context.Background()
 	h := newCore().Snapshot().Header
-	if err := db.CreateSession(ctx, store.SessionMeta{Workspace: "w", ID: "o1"}, h, nil); err != nil {
+	if err := db.CreateSession(ctx, store.SessionMeta{Workdir: "w", ID: "o1"}, h, nil); err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
 	now := int64(1000)
@@ -1283,18 +1291,18 @@ func testOutbox(t *testing.T, db store.Store) {
 func testErrorKinds(t *testing.T, db store.Store) {
 	ctx := context.Background()
 	h := newCore().Snapshot().Header
-	if err := db.CreateSession(ctx, store.SessionMeta{Workspace: "w", ID: "ek", AgentID: "a", Creator: "u", SessionKey: "k"}, h, nil); err != nil {
+	if err := db.CreateSession(ctx, store.SessionMeta{Workdir: "w", ID: "ek", AgentID: "a", Creator: "u", SessionKey: "k"}, h, nil); err != nil {
 		t.Fatal(err)
 	}
 	// 重复 id / 重复会话键 → ErrConflict（host 并发按 key 建会话时据此重查）。
-	if err := db.CreateSession(ctx, store.SessionMeta{Workspace: "w", ID: "ek"}, h, nil); !errors.Is(err, store.ErrConflict) {
+	if err := db.CreateSession(ctx, store.SessionMeta{Workdir: "w", ID: "ek"}, h, nil); !errors.Is(err, store.ErrConflict) {
 		t.Fatalf("重复 id 应 ErrConflict，得 %v", err)
 	}
-	if err := db.CreateSession(ctx, store.SessionMeta{Workspace: "w", ID: "ek2", AgentID: "a", Creator: "u", SessionKey: "k"}, h, nil); !errors.Is(err, store.ErrConflict) {
+	if err := db.CreateSession(ctx, store.SessionMeta{Workdir: "w", ID: "ek2", AgentID: "a", Creator: "u", SessionKey: "k"}, h, nil); !errors.Is(err, store.ErrConflict) {
 		t.Fatalf("重复会话键应 ErrConflict，得 %v", err)
 	}
 	// 空会话键查不到（键为空的会话不参与查找）。
-	if err := db.CreateSession(ctx, store.SessionMeta{Workspace: "w", ID: "nokey", AgentID: "a", Creator: "u"}, h, nil); err != nil {
+	if err := db.CreateSession(ctx, store.SessionMeta{Workdir: "w", ID: "nokey", AgentID: "a", Creator: "u"}, h, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.FindSessionByKey(ctx, "a", "u", ""); !errors.Is(err, store.ErrNotFound) {
@@ -1352,7 +1360,7 @@ func testPrune(t *testing.T, db store.Store) {
 		t.Skip("存储未实现可选的 PruneStore")
 	}
 	h := newCore().Snapshot().Header
-	if err := db.CreateSession(ctx, store.SessionMeta{Workspace: "w", ID: "pr"}, h, nil); err != nil {
+	if err := db.CreateSession(ctx, store.SessionMeta{Workdir: "w", ID: "pr"}, h, nil); err != nil {
 		t.Fatal(err)
 	}
 	_ = db.IssueCorr(ctx, store.Pending{Corr: "p-used", SessionID: "pr"})
@@ -1397,7 +1405,7 @@ func testPrune(t *testing.T, db store.Store) {
 func testOutboxClaim(t *testing.T, db store.Store) {
 	ctx := context.Background()
 	h := newCore().Snapshot().Header
-	if err := db.CreateSession(ctx, store.SessionMeta{Workspace: "w", ID: "oc"}, h, nil); err != nil {
+	if err := db.CreateSession(ctx, store.SessionMeta{Workdir: "w", ID: "oc"}, h, nil); err != nil {
 		t.Fatal(err)
 	}
 	cp := store.Checkpoint{SessionID: "oc", Header: h, RunState: "idle", Outbox: []store.OutboxItem{
@@ -1472,7 +1480,7 @@ func testOutboxClaim(t *testing.T, db store.Store) {
 func testSubStoresAndTx(t *testing.T, db store.Store) {
 	ctx := context.Background()
 	c := newCore()
-	create(t, db, store.SessionMeta{Workspace: "w", ID: "tx-1"}, c)
+	create(t, db, store.SessionMeta{Workdir: "w", ID: "tx-1"}, c)
 	ok := false
 	err := db.Tx(ctx, func(tx store.Store) error {
 		if admitted, err := tx.Admit(ctx, "tx-1", store.InboxItem{ItemID: "t1", Kind: store.InboxInput, Input: `[]`}); err != nil || !admitted {
@@ -1538,7 +1546,7 @@ func testSleepingWithMail(t *testing.T, db store.Store) {
 	ctx := context.Background()
 	sleep := func(id string) {
 		t.Helper()
-		create(t, db, store.SessionMeta{Workspace: "w", ID: id}, newCore())
+		create(t, db, store.SessionMeta{Workdir: "w", ID: id}, newCore())
 		ep, err := db.AcquireLease(ctx, id, "n")
 		if err != nil {
 			t.Fatal(err)
@@ -1569,13 +1577,13 @@ func testSleepingWithMail(t *testing.T, db store.Store) {
 func testTxRollback(t *testing.T, db store.Store) {
 	ctx := context.Background()
 	c := newCore()
-	create(t, db, store.SessionMeta{Workspace: "w", ID: "rb"}, c)
+	create(t, db, store.SessionMeta{Workdir: "w", ID: "rb"}, c)
 	boom := errors.New("回滚")
 	err := db.Tx(ctx, func(tx store.Store) error {
 		if _, err := tx.Admit(ctx, "rb", store.InboxItem{ItemID: "r1", Kind: store.InboxInput, Input: `[]`}); err != nil {
 			return err
 		}
-		if err := tx.CreateSession(ctx, store.SessionMeta{Workspace: "w", ID: "rb-2"}, c.Snapshot().Header, nil); err != nil {
+		if err := tx.CreateSession(ctx, store.SessionMeta{Workdir: "w", ID: "rb-2"}, c.Snapshot().Header, nil); err != nil {
 			return err
 		}
 		return boom
@@ -1633,7 +1641,7 @@ func testConcurrency(t *testing.T, db store.Store) {
 	ctx := context.Background()
 	const n = 8
 	h := newCore().Snapshot().Header
-	if err := db.CreateSession(ctx, store.SessionMeta{Workspace: "w", ID: "cc"}, h, nil); err != nil {
+	if err := db.CreateSession(ctx, store.SessionMeta{Workdir: "w", ID: "cc"}, h, nil); err != nil {
 		t.Fatal(err)
 	}
 	// 发件箱：并发认领，每条只被一个认领者拿到，合起来不漏。
@@ -1696,7 +1704,7 @@ func testConcurrency(t *testing.T, db store.Store) {
 	}
 	// 检查点：同一 ExpectLogLen 并发提交，恰好一个成功，其余 ErrConflict。
 	c := newCore()
-	create(t, db, store.SessionMeta{Workspace: "w", ID: "cc-commit"}, c)
+	create(t, db, store.SessionMeta{Workdir: "w", ID: "cc-commit"}, c)
 	c.Input(txt("a"), nil)
 	s := c.Snapshot()
 	var ok, conflict int32
@@ -1735,7 +1743,7 @@ func lookup(ctx context.Context, db interface {
 func testCheckpointEvents(t *testing.T, db store.Store) {
 	ctx := context.Background()
 	c := newCore()
-	create(t, db, store.SessionMeta{Workspace: "w", ID: "ev"}, c)
+	create(t, db, store.SessionMeta{Workdir: "w", ID: "ev"}, c)
 	_ = c.Record(txt("a"), nil)
 	var got []bus.Envelope
 	db.OnCommit(func(e bus.Envelope) { got = append(got, e) })
@@ -1779,7 +1787,7 @@ func testEventsCursorExpired(t *testing.T, db store.Store) {
 		t.Skip("存储未实现可选的 PruneStore")
 	}
 	c := newCore()
-	create(t, db, store.SessionMeta{Workspace: "w", ID: "ex"}, c)
+	create(t, db, store.SessionMeta{Workdir: "w", ID: "ex"}, c)
 	_ = c.Record(txt("a"), nil)
 	_ = c.Record(txt("b"), nil)
 	commitAll(t, db, "ex", c, 0, nil)
@@ -1799,7 +1807,7 @@ func testEventsCursorExpired(t *testing.T, db store.Store) {
 // 只有第一次结束生效，之后返回已有结果；结束后 corr 回信核对不过；未结束的交互能按根会话列出。
 func testInteractions(t *testing.T, db store.Store) {
 	ctx := context.Background()
-	create(t, db, store.SessionMeta{Workspace: "w", ID: "r"}, newCore())
+	create(t, db, store.SessionMeta{Workdir: "w", ID: "r"}, newCore())
 	create(t, db, store.SessionMeta{ID: "r/c", ParentID: "r", Origin: "subagent"}, newCore())
 	kinds := func(sid string) []string {
 		t.Helper()
@@ -1863,9 +1871,9 @@ func testSessionMetaUpdate(t *testing.T, st store.Store) {
 		t.Skip("存储未实现可选的 SessionMetaStore")
 	}
 	c := newCore()
-	create(t, st, store.SessionMeta{Workspace: "w", ID: "s1", Title: "旧", Meta: json.RawMessage(`{"client_id":"c"}`)}, c)
+	create(t, st, store.SessionMeta{Workdir: "w", ID: "s1", Title: "旧", Meta: json.RawMessage(`{"client_id":"c"}`)}, c)
 	time.Sleep(2 * time.Millisecond)
-	create(t, st, store.SessionMeta{Workspace: "w", ID: "s2"}, newCore())
+	create(t, st, store.SessionMeta{Workdir: "w", ID: "s2"}, newCore())
 	before, _ := st.ListSessions(ctx, 0, 10, false)
 	var got []bus.Envelope
 	st.OnCommit(func(e bus.Envelope) { got = append(got, e) })

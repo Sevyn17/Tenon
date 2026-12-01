@@ -73,7 +73,7 @@ func TestT3AcceptanceOnBothStores(t *testing.T) {
 			}
 
 			// ① 低权限调高权限：high 不能执行 low 没有的工具（caps 由内核按发送会话写）。
-			low := open1("low", store.SessionMeta{Workspace: "w"})
+			low := open1("low", store.SessionMeta{Workdir: "w"})
 			high := open1("high", store.SessionMeta{ParentID: "low"})
 			if err := db.IssueCorr(ctx, store.Pending{Corr: "c-high", SessionID: "high", ReplyTo: "session:low"}); err != nil {
 				t.Fatal(err)
@@ -96,7 +96,7 @@ func TestT3AcceptanceOnBothStores(t *testing.T) {
 			}
 
 			// ② 伪造 / 重放的 corr 被拒。
-			s1 := open1("s1", store.SessionMeta{Workspace: "w", Creator: "u1"})
+			s1 := open1("s1", store.SessionMeta{Workdir: "w", Creator: "u1"})
 			if err := db.IssueCorr(ctx, store.Pending{Corr: "c1", SessionID: "s1", ReplyTo: "agent:worker"}); err != nil {
 				t.Fatal(err)
 			}

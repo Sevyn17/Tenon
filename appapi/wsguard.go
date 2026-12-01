@@ -15,6 +15,7 @@ import (
 
 	"github.com/Sevyn17/tenon/appapi/wire"
 	"github.com/Sevyn17/tenon/runtime/host"
+	"github.com/Sevyn17/tenon/runtime/store"
 )
 
 // inWorkspace 会话属于当前工作区（或无法判定为别处）时返回 nil；属于别的工作区返回 invalid（other_workspace）。
@@ -28,8 +29,8 @@ func (v *App) inWorkspace(ctx context.Context, id string) error {
 	if err != nil {
 		return nil
 	}
-	w := l.Meta.Workspace
-	if w == cur {
+	w := l.Meta.Workdir
+	if store.SameWorkdir(w, cur) {
 		return nil
 	}
 	e := Errorf(wire.CodeInvalid, "session %s belongs to workspace %s; switch to it before this operation", id, w)

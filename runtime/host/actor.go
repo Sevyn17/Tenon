@@ -422,6 +422,8 @@ func (a *actor) idle(ctx context.Context, c Command) (bool, error) {
 			return false, err
 		}
 		return false, markCommitted(c, a.ag.Commit(ctx))
+	case SetWorkdir:
+		return false, a.setWorkdir(ctx, c.Text)
 	case Compact:
 		if err := a.checkCursor(ctx, c.IfCursor); err != nil {
 			return false, err
@@ -1003,6 +1005,8 @@ func (a *actor) between(need *session.Need) (*session.Need, error) {
 			reply(c, err)
 		case SetExt: // 只改头部 Ext，随下次 checkpoint 落库；不必等回合结束
 			reply(c, a.ag.Core.SetExt(c.Key, c.Value))
+		case SetWorkdir: // 回合中不能换目录（Mortise docs/89 §3.3）：直接拒绝，不排到回合后
+			reply(c, session.ErrNotIdle)
 		default:
 			// Idle 类命令：本回合结束后由 drainInbox 的 flushQueued 按到达顺序同步执行（P1-15）
 			a.mu.Lock()
@@ -1273,6 +1277,26 @@ func markCommitted(c Command, err error) error {
 		*c.Committed = true
 	}
 	return err
+}
+
+// setWorkdir 空闲时改会话工作目录（Mortise docs/89 §3.3）：先改会话行，再记一条系统条目「工作目录已改为 X」。
+// 存储不支持 SessionMetaStore 时返回错误，什么也不改。
+func (a *actor) setWorkdir(ctx context.Context, dir string) error {
+	ms, ok := a.h.DB.(store.SessionMetaStore)
+	if !ok {
+		return fmt.Errorf("host: 存储不支持修改工作目录")
+	}
+	if err := ms.SetWorkdir(ctx, a.id, dir); err != nil {
+		return err
+	}
+	msg := "工作目录已改为 " + dir
+	if dir == "" {
+		msg = "工作目录已清除"
+	}
+	if err := a.ag.Core.Record(text(msg), map[string]any{session.MetaSource: "system"}); err != nil {
+		return err
+	}
+	return a.ag.Commit(ctx)
 }
 
 // lastTurn 最后一条条目所属的回合号（回合结束时就是刚结束的回合）。
