@@ -399,6 +399,11 @@ func finishApp(c *config, in *assemblyInput, asm *component.Assembly) (*App, err
 	// 内核不做模板冲突检查、不算组件配置链，产品的 Resolver 给什么就用什么。
 	builtin := sessioncfg.Static{}
 	chain := []sessioncfg.Resolver{in.inline}
+	for _, r := range c.agents {
+		if b, ok := r.(sessioncfg.StoreBinder); ok {
+			b.BindStore(st.DB)
+		}
+	}
 	chain = append(chain, c.agents...)
 	chain = append(chain, asm.TemplateResolver(), builtin)
 	if len(c.packages) > 0 {

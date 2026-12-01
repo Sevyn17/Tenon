@@ -42,8 +42,11 @@ type WorkspaceOptions struct {
 	Extensions []appapi.Extension
 	// DefaultAgent 同 AppOptions；切换工作区后新 App 沿用。
 	DefaultAgent string
-	// Agents 同 AppOptions.Agents。
+	// Agents 同 AppOptions.Agents（每次建运行时共用同一组）。
 	Agents []sessioncfg.Resolver
+	// NewAgents 每次建运行时取一组新的 Resolver（Resolver 会经 sessioncfg.StoreBinder 绑到该运行时的存储，
+	// 不宜跨运行时共享）；非 nil 时取代 Agents。
+	NewAgents func() []sessioncfg.Resolver
 	// ResourceIdle 统一资源管理器里没有引用的实例（如 MCP 进程）多久回收；0 = resmgr.DefaultIdle（5 分钟），<0 = 立即回收。
 	ResourceIdle time.Duration
 	// ResourceMax 资源管理器的实例数上限；0 = 不限。
@@ -131,10 +134,14 @@ func (m *WorkspaceManager) startWith(dir string, pre *loaded) (*Workspace, error
 	if m.res != nil {
 		bound = m.res.Bind(resmgr.Owner{Workspace: WorkspaceKey(abs)})
 	}
+	agents := m.o.Agents
+	if m.o.NewAgents != nil {
+		agents = m.o.NewAgents()
+	}
 	// 网页端、桌面端都没有终端可问：无信任记录的项目按不受信（同启动时）；界面走协议（UI 为 nil）。
 	rt, err := start(StartOptions{Flags: f, SleepAfter: m.o.SleepAfter,
 		App: AppOptions{MaxSteps: f.MaxSteps, Upload: m.o.Upload, Workspaces: m, Extensions: m.o.Extensions,
-			DefaultAgent: m.o.DefaultAgent, Agents: m.o.Agents},
+			DefaultAgent: m.o.DefaultAgent, Agents: agents},
 		resources: bound}, pre)
 	if err != nil {
 		if bound != nil {

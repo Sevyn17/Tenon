@@ -14,6 +14,8 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+
+	"github.com/Sevyn17/tenon/runtime/store"
 )
 
 // ErrNotFound 名字没有对应的配置。
@@ -45,6 +47,12 @@ type Config struct {
 // 名字不存在时返回包裹 ErrNotFound 的错误。ref 是产品自己的版本标记（如内容哈希），内核原样存。
 type Resolver interface {
 	Resolve(ctx context.Context, name string) (cfg Config, ref string, err error)
+}
+
+// StoreBinder 可选：Resolver 要读存储（如产品存在 definitions 表里的副本）时实现它。存储往往由组件提供、
+// 装配之后才打开，所以内核在装配完成时交给它一个取存储的函数（打开之前返回 nil），而不是存储本身。
+type StoreBinder interface {
+	BindStore(db func() store.Store)
 }
 
 // Func 把函数当 Resolver 用。
