@@ -18,7 +18,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Sevyn17/tenon/modules/internal/wsfs"
+	"github.com/Sevyn17/tenon/pkg/wsfs"
 	"github.com/Sevyn17/tenon/runtime/appid"
 	"github.com/Sevyn17/tenon/runtime/toolhub"
 )
@@ -207,7 +207,7 @@ func isBinary(b []byte) bool {
 	return bytes.IndexByte(b[:n], 0) >= 0
 }
 
-// ---------- 遍历与 .gitignore（实现在 modules/internal/wsfs） ----------
+// ---------- 遍历与 .gitignore（实现在 pkg/wsfs） ----------
 
 // globMatch 支持 * ? [..] 与跨目录的 **。
 func globMatch(pattern, name string) bool { return wsfs.GlobMatch(pattern, name) }

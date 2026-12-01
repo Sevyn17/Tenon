@@ -29,14 +29,11 @@ export type VolatileEvent = (typeof VolatileEvents)[number];
 export const ErrorCodes = ["bad_request", "invalid", "not_found", "closed", "not_idle", "busy", "conflict", "denied", "need_confirm", "cursor_expired", "unauthorized", "forbidden", "unsupported", "internal"] as const;
 export type ErrorCode = (typeof ErrorCodes)[number];
 
-export const ConflictReasons = ["exists", "answered", "stale", "leased", "files"] as const;
+export const ConflictReasons = ["exists", "answered", "stale", "leased"] as const;
 export type ConflictReason = (typeof ConflictReasons)[number];
 
 export const InvalidReasons = ["other_workspace"] as const;
 export type InvalidReason = (typeof InvalidReasons)[number];
-
-export const ChangeScopes = ["session", "turn", "from_turn", "git"] as const;
-export type ChangeScope = (typeof ChangeScopes)[number];
 
 export const SkillScopes = ["global", "workspace"] as const;
 export type SkillScope = (typeof SkillScopes)[number];
@@ -599,8 +596,6 @@ export interface RewindArgs {
   session: string;
   to_turn: number;
   if_cursor?: number;
-  restore_files?: boolean;
-  force?: boolean;
 }
 
 export interface QueuedInput {
@@ -624,7 +619,6 @@ export interface UnqueueResult {
 
 export interface RewindResult {
   to: number;
-  files?: string[];
 }
 
 export interface CompactArgs {
@@ -913,73 +907,6 @@ export interface FileInfo {
 export interface FilesResult {
   files: FileInfo[];
   truncated: boolean;
-}
-
-export interface ChangesArgs {
-  session: string;
-  scope?: string;
-  turn?: number;
-  all_workspaces?: boolean;
-}
-
-export interface ChangeFile {
-  path: string;
-  status: string;
-  added: number;
-  removed: number;
-  binary?: boolean;
-  sources?: string[];
-  turns?: number[];
-  untracked?: boolean;
-  rewound?: boolean;
-  revertible: boolean;
-  why?: string;
-  conflict?: string;
-}
-
-export interface ChangesResult {
-  files: ChangeFile[];
-  scan_skipped?: string;
-}
-
-export interface ChangesDiffArgs {
-  session: string;
-  path: string;
-  scope?: string;
-  turn?: number;
-  all_workspaces?: boolean;
-}
-
-export interface ChangesDiffResult {
-  path: string;
-  diff: string;
-  binary?: boolean;
-  old_size: number;
-  new_size: number;
-  truncated?: boolean;
-  unavailable?: string;
-}
-
-export interface ChangesRevertArgs {
-  session: string;
-  paths?: string[];
-  scope?: string;
-  turn?: number;
-  dry_run?: boolean;
-  force?: boolean;
-}
-
-export interface ChangeConflict {
-  path: string;
-  reason: string;
-  message: string;
-  by?: string;
-  forceable: boolean;
-}
-
-export interface ChangesRevertResult {
-  reverted: string[];
-  conflicts?: ChangeConflict[];
 }
 
 export interface SkillInfo {

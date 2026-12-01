@@ -35,8 +35,6 @@ func TestReadScope(t *testing.T) {
 		{"session.stats", `{"session":"%s"}`},
 		{"session.followups", `{"session":"%s"}`},
 		{"session.subscribe", `{"session":"%s"}`},
-		{"changes.list", `{"session":"%s"}`},
-		{"changes.diff", `{"session":"%s","path":"a"}`},
 		{"artifact.get", `{"session":"%s","ref":"x"}`},
 	}
 	arg := func(tmpl, id string, all bool) json.RawMessage {

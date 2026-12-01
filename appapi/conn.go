@@ -45,7 +45,6 @@ var viewerCommands = map[string]bool{
 	"hello": true, "sessions.list": true, "session.get": true, "session.entries": true, "session.stats": true,
 	"session.subscribe": true, "session.unsubscribe": true, "mode.list": true, "mode.get": true, "mode.show": true,
 	"artifact.get": true, "trace.explain": true, "interactions.list": true, "plugins.list": true, "packages.list": true, "workspace.files": true, "models.list": true, "feedback.list": true, "session.followups": true,
-	"changes.list": true, "changes.diff": true, // changes.revert 写文件，只给 operator
 	"skills.list": true, // skills.setEnabled 写启停记录，只给 operator
 	"skills.get":  true, // 只读正文，与 skills.list 同权限
 	"mcp.list":    true, // mcp.test 起进程，save / remove / setEnabled 写用户级文件并重建，只给 operator

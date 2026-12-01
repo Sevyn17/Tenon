@@ -3,11 +3,11 @@
 // 文件类工具限制在工作目录之内（resolve）。
 package fs
 
-import "github.com/Sevyn17/tenon/modules/internal/wsfs"
+import "github.com/Sevyn17/tenon/pkg/wsfs"
 
 // resolve 把相对路径解析到 root 下，拒绝越界。字面检查之后再按真实路径检查一次：
 // 工作目录里的符号链接 / junction 可能指向外面（克隆来的仓库就能带一个），只看字面会被绕过。
-// 实现在 modules/internal/wsfs（文件检查点共用）。
+// 实现在 pkg/wsfs（Mortise 的变更记录共用）。
 func resolve(root, p string) (string, error) { return wsfs.Resolve(root, p) }
 
 // within p 是否在 root 之内（含 root 本身）。

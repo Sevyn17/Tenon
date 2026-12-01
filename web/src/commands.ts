@@ -44,9 +44,6 @@ export const COMMANDS = [
   "packages.remove",
   "packages.setEnabled",
   "workspace.files",
-  "changes.list",
-  "changes.diff",
-  "changes.revert",
   "skills.list",
   "skills.setEnabled",
   "skills.get",
@@ -114,9 +111,6 @@ export interface CoreCommandMap {
   "packages.remove": [W.PackagesRemoveArgs, W.PackagesEditResult];
   "packages.setEnabled": [W.PackagesSetEnabledArgs, W.PackagesEditResult];
   "workspace.files": [W.FilesArgs, W.FilesResult];
-  "changes.list": [W.ChangesArgs, W.ChangesResult];
-  "changes.diff": [W.ChangesDiffArgs, W.ChangesDiffResult];
-  "changes.revert": [W.ChangesRevertArgs, W.ChangesRevertResult];
   "skills.list": [W.Empty, W.SkillsListResult];
   "skills.setEnabled": [W.SkillsSetEnabledArgs, W.SkillsSetEnabledResult];
   "skills.get": [W.SkillsGetArgs, W.SkillsGetResult];

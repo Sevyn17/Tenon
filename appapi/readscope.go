@@ -22,7 +22,7 @@ import (
 // session.locate 不在此列：它只回答「会话在哪个工作区」，本就给 operator 跨工作区用。
 var sessionReads = map[string]bool{
 	"session.get": true, "session.entries": true, "session.stats": true, "session.followups": true,
-	"session.subscribe": true, "changes.list": true, "changes.diff": true, "artifact.get": true,
+	"session.subscribe": true, "artifact.get": true,
 }
 
 type principalKey struct{}

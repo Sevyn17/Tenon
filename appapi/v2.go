@@ -86,7 +86,7 @@ func registerCommands(m map[string]handler) {
 }
 
 // 握手、会话、档位、工件、插件、工作区等基础命令（实现在本文件）。其余模块的命令在各自文件的 init 里登记：
-// interact.go、queue.go、mode_edit.go、packages.go、changes.go、skills.go、mcp.go。
+// interact.go、queue.go、mode_edit.go、packages.go、skills.go、mcp.go。
 func init() {
 	registerCommands(map[string]handler{
 		"hello":               bind((*App).Hello),
@@ -296,14 +296,6 @@ func (v *App) capabilities() []string {
 	// 存储实现了 QueueStore 才报；没有时 queue 被忽略（按原来的插入处理），session.unqueue 返回 unsupported。
 	if v.queueOK() {
 		out = append(out, CapSendQueue)
-	}
-	// changes（客户端改进 M9）：changes.list / diff / revert 与 session.rewind {restore_files, force}。装了 checkpoint 才报。
-	if o.Changes != nil {
-		out = append(out, "changes")
-	}
-	// changes.git（M9 T10）：changes.list / diff 接受 scope=git（未提交改动，只读）。本机有 git 且工作区在仓库里才报。
-	if v.gitScope() {
-		out = append(out, "changes.git")
 	}
 	// skills（M11 配置T18）：skills.list / skills.setEnabled。开了 skills 插件才报。
 	if o.Skills != nil {
@@ -1261,15 +1253,9 @@ func (v *App) Rewind(ctx context.Context, in wire.RewindArgs) (wire.RewindResult
 	if in.ToTurn == 0 {
 		return wire.RewindResult{}, invalid("to_turn must be >= 1")
 	}
-	if in.RestoreFiles && v.o.Changes == nil {
-		return wire.RewindResult{}, Errorf(wire.CodeUnsupported, "checkpoint plugin not installed; cannot revert files")
-	}
 	hd, err := v.idleHandle(ctx, in.Session)
 	if err != nil {
 		return wire.RewindResult{}, err
-	}
-	if in.RestoreFiles {
-		return v.rewindRestore(ctx, hd, in)
 	}
 	var to int
 	if err := hd.Do(host.Command{Kind: host.Rewind, ToTurn: in.ToTurn, IfCursor: in.IfCursor, RewoundTo: &to}); err != nil {

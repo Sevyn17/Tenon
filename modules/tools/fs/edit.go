@@ -19,7 +19,7 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
-	"github.com/Sevyn17/tenon/modules/internal/wsfs"
+	"github.com/Sevyn17/tenon/pkg/wsfs"
 	"github.com/Sevyn17/tenon/runtime/session"
 	"github.com/Sevyn17/tenon/runtime/toolhub"
 )
@@ -291,5 +291,5 @@ func countLines(s string) int {
 	return strings.Count(strings.TrimSuffix(s, "\n"), "\n") + 1
 }
 
-// writeAtomic 同目录临时文件 + rename，保留原文件权限（实现在 modules/internal/wsfs）。
+// writeAtomic 同目录临时文件 + rename，保留原文件权限（实现在 pkg/wsfs）。
 func writeAtomic(p string, data []byte) error { return wsfs.WriteAtomic(p, data) }

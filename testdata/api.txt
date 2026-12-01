@@ -221,11 +221,6 @@ github.com/Sevyn17/tenon/adapters: type Parts struct{Asm *github.com/Sevyn17/ten
 github.com/Sevyn17/tenon/adapters: func Register(f Adapter)
 github.com/Sevyn17/tenon/adapters: func TitlerFrom(m *github.com/Sevyn17/tenon/runtime/assemble.Models) func(ctx context.Context, model string, input string) (string, error)
 github.com/Sevyn17/tenon/std: func Adapters(o *github.com/Sevyn17/tenon/appapi.Options, p github.com/Sevyn17/tenon/adapters.Parts) error
-github.com/Sevyn17/tenon/std: type Changes struct{E *github.com/Sevyn17/tenon/modules/tools/checkpoint.Engine}
-github.com/Sevyn17/tenon/std: method (Changes) Diff(ctx context.Context, in github.com/Sevyn17/tenon/appapi/wire.ChangesDiffArgs, live func(string) bool) (github.com/Sevyn17/tenon/appapi/wire.ChangesDiffResult, error)
-github.com/Sevyn17/tenon/std: method (Changes) GitAvailable() bool
-github.com/Sevyn17/tenon/std: method (Changes) List(ctx context.Context, in github.com/Sevyn17/tenon/appapi/wire.ChangesArgs, live func(string) bool) (github.com/Sevyn17/tenon/appapi/wire.ChangesResult, error)
-github.com/Sevyn17/tenon/std: method (Changes) Revert(ctx context.Context, r github.com/Sevyn17/tenon/appapi.ChangeRevert) (github.com/Sevyn17/tenon/appapi.ChangeReverted, error)
 github.com/Sevyn17/tenon/std: func Default() github.com/Sevyn17/tenon.Option
 github.com/Sevyn17/tenon/std: func DefaultNames() []string
 github.com/Sevyn17/tenon/std: func DraftServer(d github.com/Sevyn17/tenon/appapi/wire.MCPServerDraft) (github.com/Sevyn17/tenon/modules/tools/mcp.Server, error)
@@ -234,8 +229,6 @@ github.com/Sevyn17/tenon/std: type MCP struct{S *github.com/Sevyn17/tenon/module
 github.com/Sevyn17/tenon/std: method (MCP) List(context.Context) (github.com/Sevyn17/tenon/appapi/wire.MCPListResult, error)
 github.com/Sevyn17/tenon/std: method (MCP) SetEnabled(_ context.Context, name string, enabled bool, scope string) error
 github.com/Sevyn17/tenon/std: method (MCP) Test(ctx context.Context, d github.com/Sevyn17/tenon/appapi/wire.MCPServerDraft) ([]github.com/Sevyn17/tenon/appapi/wire.MCPTool, error)
-github.com/Sevyn17/tenon/std: const MaxDiffBytes untyped int
-github.com/Sevyn17/tenon/std: const MaxDiffLines untyped int
 github.com/Sevyn17/tenon/std: const MaxScanFiles untyped int
 github.com/Sevyn17/tenon/std: func Minimal() github.com/Sevyn17/tenon.Option
 github.com/Sevyn17/tenon/std: func MinimalNames() []string
@@ -321,21 +314,6 @@ github.com/Sevyn17/tenon/appapi/wire: type ArtifactGetArgs struct{Session string
 github.com/Sevyn17/tenon/appapi/wire: type ArtifactGetResult struct{MIME string; Size int; Text string; Base64 string}
 github.com/Sevyn17/tenon/appapi/wire: type ArtifactPutArgs struct{Session string; MIME string; Base64 string}
 github.com/Sevyn17/tenon/appapi/wire: type ArtifactPutResult struct{Ref string}
-github.com/Sevyn17/tenon/appapi/wire: type ChangeConflict struct{Path string; Reason string; Message string; By string; Forceable bool}
-github.com/Sevyn17/tenon/appapi/wire: type ChangeFile struct{Path string; Status string; Added int; Removed int; Binary bool; Sources []string; Turns []uint32; Untracked bool; Rewound bool; Revertible bool; Why string; Conflict string}
-github.com/Sevyn17/tenon/appapi/wire: const ChangeScopeFromTurn untyped string
-github.com/Sevyn17/tenon/appapi/wire: const ChangeScopeGit untyped string
-github.com/Sevyn17/tenon/appapi/wire: const ChangeScopeSession untyped string
-github.com/Sevyn17/tenon/appapi/wire: const ChangeScopeTurn untyped string
-github.com/Sevyn17/tenon/appapi/wire: const ChangeSourceDrift untyped string
-github.com/Sevyn17/tenon/appapi/wire: const ChangeSourceFS untyped string
-github.com/Sevyn17/tenon/appapi/wire: const ChangeSourceShell untyped string
-github.com/Sevyn17/tenon/appapi/wire: type ChangesArgs struct{Session string; Scope string; Turn *uint32; AllWorkspaces bool}
-github.com/Sevyn17/tenon/appapi/wire: type ChangesDiffArgs struct{Session string; Path string; Scope string; Turn *uint32; AllWorkspaces bool}
-github.com/Sevyn17/tenon/appapi/wire: type ChangesDiffResult struct{Path string; Diff string; Binary bool; OldSize int64; NewSize int64; Truncated bool; Unavailable string}
-github.com/Sevyn17/tenon/appapi/wire: type ChangesResult struct{Files []ChangeFile; ScanSkipped string}
-github.com/Sevyn17/tenon/appapi/wire: type ChangesRevertArgs struct{Session string; Paths []string; Scope string; Turn *uint32; DryRun bool; Force bool}
-github.com/Sevyn17/tenon/appapi/wire: type ChangesRevertResult struct{Reverted []string; Conflicts []ChangeConflict}
 github.com/Sevyn17/tenon/appapi/wire: type Choice struct{Text string; Options []ChoiceOption; Multiple bool; Min int; Max int}
 github.com/Sevyn17/tenon/appapi/wire: type ChoiceOption struct{ID string; Label string; Description string}
 github.com/Sevyn17/tenon/appapi/wire: const CodeBadRequest untyped string
@@ -358,7 +336,6 @@ github.com/Sevyn17/tenon/appapi/wire: type ConfigField struct{Key string; Type s
 github.com/Sevyn17/tenon/appapi/wire: type Confirm struct{Text string; Danger bool; Confirm string; Cancel string}
 github.com/Sevyn17/tenon/appapi/wire: const ConflictAnswered untyped string
 github.com/Sevyn17/tenon/appapi/wire: const ConflictExists untyped string
-github.com/Sevyn17/tenon/appapi/wire: const ConflictFiles untyped string
 github.com/Sevyn17/tenon/appapi/wire: const ConflictLeased untyped string
 github.com/Sevyn17/tenon/appapi/wire: const ConflictStale untyped string
 github.com/Sevyn17/tenon/appapi/wire: type CreateArgs struct{Session string; Definition string; ClientID string; Source string; Ref string; Title string}
@@ -530,8 +507,8 @@ github.com/Sevyn17/tenon/appapi/wire: const ReasoningMedium untyped string
 github.com/Sevyn17/tenon/appapi/wire: type RespondArgs struct{Interaction string; Response Response; ClientID string}
 github.com/Sevyn17/tenon/appapi/wire: type RespondResult struct{Outcome string}
 github.com/Sevyn17/tenon/appapi/wire: type Response struct{Approve *bool; Scope string; Text *string; Value encoding/json.RawMessage}
-github.com/Sevyn17/tenon/appapi/wire: type RewindArgs struct{Session string; ToTurn uint32; IfCursor *int64; RestoreFiles bool; Force bool}
-github.com/Sevyn17/tenon/appapi/wire: type RewindResult struct{To int; Files []string}
+github.com/Sevyn17/tenon/appapi/wire: type RewindArgs struct{Session string; ToTurn uint32; IfCursor *int64}
+github.com/Sevyn17/tenon/appapi/wire: type RewindResult struct{To int}
 github.com/Sevyn17/tenon/appapi/wire: const RiskCommands untyped string
 github.com/Sevyn17/tenon/appapi/wire: const RiskConfig untyped string
 github.com/Sevyn17/tenon/appapi/wire: const RiskExec untyped string

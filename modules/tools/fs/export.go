@@ -1,14 +1,14 @@
 package fs
 
 // 给文件检查点（docs/50 M9）用的导出面：路径解析、原子写、工作区遍历。
-// 实现在 modules/internal/wsfs（标准模块之间不能互相 import，检查点直接用 wsfs）；
+// 实现在 pkg/wsfs（标准模块之间不能互相 import；Mortise 的变更记录也用它）；
 // 这里是给框架外调用方的薄包装，规则与工具内部一致（越界、符号链接 / junction、.gitignore）。
 
 import (
 	"context"
 	"path/filepath"
 
-	"github.com/Sevyn17/tenon/modules/internal/wsfs"
+	"github.com/Sevyn17/tenon/pkg/wsfs"
 )
 
 // Resolve 把 p（相对 root 或绝对路径）解析到 root 之内，拒绝越界：字面检查一次，

@@ -3,7 +3,7 @@ package appapi
 // 产品扩展点（Mortise docs/61 第 3 节，T0）：产品注册带命名空间的命令、能力与事件，不改 tenon 协议版本。
 //
 // 规则（docs/61 3.2）：
-//   - 扩展命令名一律 <ns>.<域>.<动作>；只有冻结的「历史产品根」（platform.、models.providers.）允许不带命名空间。
+//   - 扩展命令名一律 <ns>.<域>.<动作>；只有冻结的「历史产品根」（platform.、models.providers.、changes.）允许不带命名空间。
 //   - 扩展命令不能落在 tenon 保留根下（session.、mode.、workspace. 等，见 reservedRoots），也不能与核心命令或别的扩展同名：
 //     New 返回错误，启动失败。
 //   - 缺省只给 operator；ExtCommand.Viewer 打开 viewer。
@@ -75,13 +75,13 @@ func Bind[In, Out any](f func(context.Context, ExtCall, In) (Out, error)) ExtHan
 // 含 B 卡将要加的 terminal. 等。不带点的项按「等于或以它加点开头」判断（interaction 另外覆盖 interactions.）。
 var reservedRoots = []string{
 	"session.", "sessions.", "mode.", "workspace.", "models.", "mcp.", "skills.", "packages.", "plugins.",
-	"changes.", "artifact.", "interaction", "trace.", "feedback.", "hello",
+	"artifact.", "interaction", "trace.", "feedback.", "hello",
 	"terminal.", "browser.", "memory.", "agents.", "goal.", "tasks.", "git.",
 }
 
-// legacyRoots 冻结的「历史产品根」：platform.*、models.providers.* 迁出后名字不变，由产品扩展注册（docs/61 3.2）。
+// legacyRoots 冻结的「历史产品根」：platform.*、models.providers.*、changes.*（Mortise docs/89 K7）迁出后名字不变，由产品扩展注册（docs/61 3.2）。
 // 只有这两个根允许不带命名空间。冻结：不要再加。
-var legacyRoots = []string{"platform.", "models.providers."}
+var legacyRoots = []string{"platform.", "models.providers.", "changes."}
 
 // ReservedRoots tenon 保留的命令根（只读副本，产品自己的一致性测试用）。
 func ReservedRoots() []string { return slices.Clone(reservedRoots) }

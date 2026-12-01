@@ -1,7 +1,6 @@
-// Package wsfs 标准模块共用的工作区文件操作：路径解析（越界、符号链接 / junction 检查）与原子写。
+// Package wsfs 工作区文件操作：路径解析（越界、符号链接 / junction 检查）、原子写、按 .gitignore 遍历与增量快照（Tree）。
 //
-// fs 工具与文件检查点（docs/50 M9）共用这一份实现：标准模块之间不能互相 import，
-// 所以放在 modules/internal 下（05 3.2）。fs 包的导出函数是这里的薄包装。
+// fs 工具与 Mortise 的变更记录（client/modules/changes，Mortise docs/89 K7）共用这一份实现，所以是公开包。
 package wsfs
 
 import (

@@ -24,7 +24,6 @@ func TestWorkspaceGuard(t *testing.T) {
 		{"session.fork", `{"session":"%s"}`},
 		{"session.settings", `{"session":"%s","max_steps":3}`},
 		{"mode.set", `{"session":"%s","mode":"ask"}`},
-		{"changes.revert", `{"session":"%s"}`},
 	}
 	for _, c := range blocked {
 		_, e := call2(t, app, c.cmd, fmt.Sprintf(c.args, "other"))

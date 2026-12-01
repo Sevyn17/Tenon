@@ -58,8 +58,6 @@ type Options struct {
 	Titler Titler
 	// Files 列工作区文件（workspace.files，界面 @ 文件用）；nil = 不提供。
 	Files Files
-	// Changes 文件改动审阅与还原（changes.*、session.rewind {restore_files}，checkpoint 插件）；nil = 不提供。
-	Changes Changes
 	// Skills 本地技能列表与启停（skills.list / skills.setEnabled，skills 插件）；nil = 不提供。
 	Skills Skills
 	// MCP MCP 服务列表、测试与启用记录（mcp.*，mcp 插件）；nil = 不提供。写定义另要 Workspaces 实现 MCPEditor。

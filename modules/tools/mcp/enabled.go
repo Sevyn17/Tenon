@@ -29,7 +29,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
-	"github.com/Sevyn17/tenon/modules/internal/wsfs"
+	"github.com/Sevyn17/tenon/pkg/wsfs"
 	"github.com/Sevyn17/tenon/runtime/appid"
 )
 
