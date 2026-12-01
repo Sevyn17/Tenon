@@ -78,10 +78,6 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 		{"CollectionPartition", testCollectionPartition},
 		{"CollectionTx", testCollectionTx},
 		{"CollectionSpecStable", testCollectionSpecStable},
-		{"EventLogRoundTrip", testEventLogRoundTrip},
-		{"EventLogCursor", testEventLogCursor},
-		{"EventLogTx", testEventLogTx},
-		{"EventLogLimit", testEventLogLimit},
 		{"BudgetLedger", testBudgetLedger},
 	}
 	for _, c := range cases {

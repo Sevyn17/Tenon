@@ -9,7 +9,6 @@
 ./runtime/agentdef/
 ./runtime/component/
 ./runtime/callctx/
-./runtime/extproc/
 ./runtime/reqlog/
 ./modules/security/...
 ./modules/collab/...

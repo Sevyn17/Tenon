@@ -1,6 +1,6 @@
 package assemble
 
-// extproc 从「会话层」迁到「ToolCall 点位」后，中间件确实被装进链（04 4.3.1 第 1 步）。
+// 组件中间件登记在「ToolCall 点位」后，确实被装进链（04 4.3.1 第 1 步）。
 
 import (
 	"context"

@@ -40,6 +40,19 @@
   `Tool`、`ToolWithTasks` 签名不变（不开放按次参数）。不做 `goal` 参数。
 - 能否委派仍看主会话档位下 `subagent.spawn` 的判定；不传 `mode` 时子会话继承主会话档位。
 
+### 删除（Mortise docs/89 K3、K10 提前项）
+
+- K3：删除计划模式：`plan-mode` 插件（`exit_plan` 工具）、`runtime/workmode`、`session.settings {work_mode}` 与能力 `work_mode`、
+  `kind = plan` 交互。只计划不改动用内置 read-only 档位表达。
+- K10 提前项：删除 `modules/extend/events`（定时与外部事件入口、`event_dispatch` 工具、权限项 `event.dispatch`）与
+  `modules/extend/modelmatch`（模型判断匹配器 `llm`），二者移出 `std.Default()`；无其他使用者的 `component.ModelMatcher`、
+  `component.Judge` 一并删除。
+- K10 提前项：删除 extproc（`modules/extend/extproc`、`runtime/extproc`），移出 `std.Default()`。`tenon/std` 的标准模块从 28 个减为 24 个（K3 删 plan-mode，K10 提前项删 events、modelmatch、extproc）。
+- K10 提前项：删除组件事件日志：`store.ComponentEvent`、`store.EventLog`（及 `CheckEventName`、`EventReadLimit` 等常量与函数）、
+  `Registrar.On` / `component.EventHandler` 与订阅投递、memstore 实现与 storetest 的 EventLog 用例。`guard.denied` 照旧发到总线，
+  不再写日志。跨机器事件续读一并删除：`host.RemoteEvent`、`host.RemoteEventFetcher`、`Host.RemoteEvents`、`Host.FetchRemoteEvents`、
+  `web.RemoteClient.FetchEvents`、`web.RemoteEventsHandler`、`web.RemoteEventsPath`（`remote:` 投递本体保留）。
+
 ---
 
 ## [未发版] - 2026-11-22（产品段迁出：Mortise docs/61 T1、T2）

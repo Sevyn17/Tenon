@@ -2,7 +2,6 @@ package host
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -72,11 +71,14 @@ func TestGuardRuleMerge(t *testing.T) {
 	}
 }
 
-// TestGuardDeniedPersists：守卫拒绝同时写进组件事件日志（04 4.6，T4b）。
-// 订阅者从序号 0 续读仍能读到，不依赖易失的总线。文件级关库重开由存储实现方验证。
-func TestGuardDeniedPersists(t *testing.T) {
+// TestGuardDeniedPublished：守卫拒绝经总线发 guard.denied，载荷带 reason 与 to
+// （组件事件日志已删，Mortise docs/89 K10 提前项）。
+func TestGuardDeniedPublished(t *testing.T) {
 	ctx := context.Background()
 	r := creatorRig(t)
+	r.h.Bus = bus.New(0)
+	sub := r.h.Bus.Subscribe(ctx, bus.Filter{Kinds: []string{"guard.denied"}})
+	defer sub.Close()
 	r.h.GuardDeliver = func(context.Context, component.GuardRequest) (component.Verdict, string) {
 		return component.Deny, "测试屏蔽"
 	}
@@ -87,19 +89,17 @@ func TestGuardDeniedPersists(t *testing.T) {
 		t.Fatalf("应被拒绝：%v", err)
 	}
 
-	got, err := r.db.(store.EventLog).Read(ctx, 0, 0)
-	if err != nil || len(got) != 1 {
-		t.Fatalf("应读到一条：%v %+v", err, got)
-	}
-	if got[0].Seq != 1 || got[0].Source != "guard" || got[0].Name != "guard.denied" {
-		t.Fatalf("事件不对：%+v", got[0])
-	}
-	var data map[string]string
-	if err := json.Unmarshal(got[0].Data, &data); err != nil {
-		t.Fatal(err)
-	}
-	if data["reason"] != "测试屏蔽" || data["to"] != "session:s1" {
-		t.Fatalf("载荷不对：%v", data)
+	select {
+	case e := <-sub.C():
+		data, ok := e.Data.(map[string]any)
+		if !ok {
+			t.Fatalf("载荷类型不对：%T", e.Data)
+		}
+		if data["reason"] != "测试屏蔽" || data["to"] != "session:s1" {
+			t.Fatalf("载荷不对：%v", data)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("应发布 guard.denied 事件")
 	}
 }
 

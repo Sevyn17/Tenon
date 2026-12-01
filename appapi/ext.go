@@ -255,7 +255,7 @@ func (a *App) Emit(session, kind string, data any) error {
 // EmitOn 不经 App 发产品事件（docs/62 K1）：给不持有 App 的组件插件用，总线取自 component.Use(cx, assemble.ServiceHost) 的 host.Bus。
 // 语义同 App.Emit：易失、不进事件表；session 非空只推订阅了这个会话（或它的顶层会话）的连接，空推所有连接。
 // 这里不知道装了哪些扩展，命名空间校验在连接推送前（与进程内 App.Subscribe 转换时）做：kind 不带已注册扩展的
-// 命名空间前缀的事件被丢弃，不会到任何连接。data 须可 JSON 序列化（线上 data 原样编码；以后映射到 extproc 消息）。
+// 命名空间前缀的事件被丢弃，不会到任何连接。data 须可 JSON 序列化（线上 data 原样编码）。
 // b 为 nil 时什么也不做。
 func EmitOn(b *bus.Bus, session, kind string, data any) {
 	if b == nil {

@@ -92,7 +92,6 @@ github.com/Sevyn17/tenon: method (Registrar) ConfigSource(key string) string
 github.com/Sevyn17/tenon: method (Registrar) FillSlot(name string, impl any) error
 github.com/Sevyn17/tenon: method (Registrar) Mailer() *github.com/Sevyn17/tenon/runtime/component.Mailer
 github.com/Sevyn17/tenon: method (Registrar) Matcher(name string, m github.com/Sevyn17/tenon/runtime/component.Matcher) error
-github.com/Sevyn17/tenon: method (Registrar) On(name string, fn github.com/Sevyn17/tenon/runtime/component.EventHandler) error
 github.com/Sevyn17/tenon: method (Registrar) Plugin() string
 github.com/Sevyn17/tenon: method (Registrar) PointItems(point string) func() []github.com/Sevyn17/tenon/runtime/component.Item
 github.com/Sevyn17/tenon: method (Registrar) Provide(name string, svc any) error
@@ -197,10 +196,7 @@ github.com/Sevyn17/tenon/transport/web: const MaxInflight untyped int
 github.com/Sevyn17/tenon/transport/web: func New(c Config) *Server
 github.com/Sevyn17/tenon/transport/web: func NewToken() (string, error)
 github.com/Sevyn17/tenon/transport/web: type RemoteClient struct{Token string; HTTP *net/http.Client}
-github.com/Sevyn17/tenon/transport/web: method (RemoteClient) FetchEvents(ctx context.Context, host string, after int64, limit int) ([]github.com/Sevyn17/tenon/runtime/host.RemoteEvent, error)
 github.com/Sevyn17/tenon/transport/web: method (RemoteClient) Send(ctx context.Context, host string, env github.com/Sevyn17/tenon/runtime/mail.Envelope) error
-github.com/Sevyn17/tenon/transport/web: func RemoteEventsHandler(read func(ctx context.Context, after int64, limit int) ([]github.com/Sevyn17/tenon/runtime/host.RemoteEvent, error)) net/http.Handler
-github.com/Sevyn17/tenon/transport/web: const RemoteEventsPath untyped string
 github.com/Sevyn17/tenon/transport/web: func RemoteHandler(deliver func(ctx context.Context, env github.com/Sevyn17/tenon/runtime/mail.Envelope) error) net/http.Handler
 github.com/Sevyn17/tenon/transport/web: const RemotePath untyped string
 github.com/Sevyn17/tenon/transport/web: type Server struct{}

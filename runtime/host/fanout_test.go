@@ -8,11 +8,11 @@ package host
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/Sevyn17/tenon/runtime/agent"
+	"github.com/Sevyn17/tenon/runtime/bus"
 	"github.com/Sevyn17/tenon/runtime/component"
 	"github.com/Sevyn17/tenon/runtime/ext"
 	"github.com/Sevyn17/tenon/runtime/mail"
@@ -94,6 +94,9 @@ func TestFanoutAcceptance(t *testing.T) {
 	}
 	// 先不接放行规则：u2 不是创建者，匹配的订阅者也收不到。
 	r.h.GuardDeliver = nil
+	r.h.Bus = bus.New(0)
+	sub := r.h.Bus.Subscribe(ctx, bus.Filter{Kinds: []string{"guard.denied"}})
+	defer sub.Close()
 
 	rec := component.ResourceRecord{
 		Resource: "group:g1", Seq: 1,
@@ -118,39 +121,15 @@ func TestFanoutAcceptance(t *testing.T) {
 	if got := inboxOf(t, r.db, "s1"); len(got) != 0 {
 		t.Fatalf("被拒的不应入信箱：%+v", got)
 	}
-	// 只数 guard.denied（其它组件事件与本次断言无关，避免被无关事件干扰）。
-	//
-	// 2026-11-12：guardDenied 里 appendGuardDenied 是**异步**写事件日志
-	// （用 context.Background()，不阻塞投递路径），所以这里要轮询等它落库，
-	// 不能读完一次就断言——并发负载下会偶发「读到 0 条」（-count=2 全量跑时暴露）。
-	var deniedEvents []store.ComponentEvent
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		deniedEvents = deniedEvents[:0]
-		if all, err := r.db.(store.EventLog).Read(ctx, 0, 0); err != nil {
-			t.Fatalf("读组件事件：%v", err)
-		} else {
-			for _, e := range all {
-				if e.Name == "guard.denied" {
-					deniedEvents = append(deniedEvents, e)
-				}
-			}
+	// 拒绝经总线发一条 guard.denied（K10 起不再写组件事件日志）。
+	select {
+	case e := <-sub.C():
+		data, ok := e.Data.(map[string]any)
+		if !ok || data["from"] != "human:u2" || data["to"] != "session:s1" {
+			t.Fatalf("拒绝载荷不对：%#v", e.Data)
 		}
-		if len(deniedEvents) > 0 || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if len(deniedEvents) != 1 {
-		t.Fatalf("应记一条 guard.denied，实际 %d 条（全部事件 %+v）", len(deniedEvents), deniedEvents)
-	}
-	events := deniedEvents
-	var data map[string]string
-	if err := json.Unmarshal(events[0].Data, &data); err != nil {
-		t.Fatal(err)
-	}
-	if data["from"] != "human:u2" || data["to"] != "session:s1" {
-		t.Fatalf("拒绝载荷不对：%v", data)
+	case <-time.After(5 * time.Second):
+		t.Fatal("应发布一条 guard.denied")
 	}
 
 	// 接上组件经 Registrar.Guard 登记的规则，再投一次。
@@ -191,7 +170,9 @@ func TestFanoutAcceptance(t *testing.T) {
 	if missed := inboxOf(t, r.db, "s2"); len(missed) != 0 {
 		t.Fatalf("不匹配的订阅者不应收到：%+v", missed)
 	}
-	if again, err := r.db.(store.EventLog).Read(ctx, 0, 0); err != nil || len(again) != 1 {
-		t.Fatalf("放行后不应再记拒绝：%v %+v", err, again)
+	select {
+	case e := <-sub.C():
+		t.Fatalf("放行后不应再发拒绝：%#v", e.Data)
+	default:
 	}
 }
