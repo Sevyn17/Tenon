@@ -24,7 +24,7 @@ func TestSessionOrigin(t *testing.T) {
 		{mail.Address{Kind: mail.AddrHuman, ID: "u1"}, "k3", "review", "agent"},
 	}
 	for _, c := range cases {
-		if err := r.h.Deliver(ctx, mail.Envelope{From: c.from, To: mail.Address{Kind: mail.AddrAgent, ID: "worker"},
+		if err := r.h.Deliver(ctx, mail.Envelope{From: c.from, To: mail.Address{Kind: "agent", ID: "worker"},
 			Key: c.key, SessionOrigin: c.req, Body: "hi"}); err != nil {
 			t.Fatalf("%s：%v", c.key, err)
 		}

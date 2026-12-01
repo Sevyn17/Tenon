@@ -25,7 +25,6 @@ type manifest struct {
 	Prompt      string                    `toml:"prompt"`
 	Reasoning   string                    `toml:"reasoning"`
 	Tools       []string                  `toml:"tools"`
-	Resident    bool                      `toml:"resident"`
 	Use         map[string]map[string]any `toml:"use"`
 	X           map[string]map[string]any `toml:"x"`
 }
@@ -39,8 +38,8 @@ func Parse(name, body string) (sessioncfg.Config, error) {
 	if m.ID == "" {
 		m.ID = name
 	}
-	return sessioncfg.Config{Name: m.ID, Description: m.Description, Model: m.Model, Prompt: m.Prompt,
-		Reasoning: m.Reasoning, Tools: m.Tools, Resident: m.Resident, Use: m.Use}, nil
+	return sessioncfg.Config{Name: m.ID, Model: m.Model, Prompt: m.Prompt,
+		Reasoning: m.Reasoning, Tools: m.Tools, Use: m.Use}, nil
 }
 
 // Dir 测试用：按 root/platform/<名字>/agent.toml 读配置的 Resolver（prompt = "@文件" 取同目录文件）。

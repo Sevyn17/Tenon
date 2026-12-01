@@ -48,8 +48,6 @@ type Store struct {
 	collSpecs map[string]store.CollectionSpec
 	collDocs  map[string]map[string]*collDoc // 集合键 → part\x00key → 文档
 	collVers  map[string]int                 // 集合键 → 迁移跑到的版本
-	// 预算账本（08 8.4）：budget_ref → 累计用量。
-	budgets map[string]*budgetRow
 
 	cbMu     sync.Mutex
 	onCommit func(bus.Envelope)
@@ -83,12 +81,6 @@ type sess struct {
 	// eventFloor 是按保留期清掉的最大游标，早于它的回放返回 ErrCursorExpired。
 	events     []evRow
 	eventFloor int64
-}
-
-// budgetRow 一个预算账。
-type budgetRow struct {
-	usage     store.BudgetUsage
-	updatedAt int64
 }
 
 // evRow 一条会话事件。entry 带条目正文（条目写入后不变，与 sqlite 按 id 取回等价），rewind 带截断点，其余带原始 data。

@@ -55,7 +55,7 @@ type sessionMeta struct {
 	Members []string `json:"members"`
 }
 
-// metaRaw 造业务 meta 的 JSON（交给 Host.DeliverAgent 的 bizMeta）。
+// metaRaw 造业务 meta 的 JSON（新建机器人会话时写入）。
 func metaRaw(groupID, bot string, members []string) json.RawMessage {
 	b, _ := json.Marshal(sessionMeta{Group: groupID, Bot: bot, Members: members})
 	return b
@@ -273,18 +273,41 @@ func isNameChar(c byte) bool {
 // wakeBot 对被 @ 的机器人投 wake。from=component:group（守卫/联系名单按 component 缺省放行），
 // 人的发言写进正文，origin=external（外部不可信）。bizMeta 只在新建会话时写入。
 func (g *Group) wakeBot(ctx context.Context, groupID string, members []string, speaker mail.Address, name, body string) error {
-	env := mail.Envelope{
+	id, err := g.botSession(ctx, groupID, members, name)
+	if err != nil {
+		return err
+	}
+	return g.Host.Deliver(ctx, mail.Envelope{
 		From:   mail.Address{Kind: mail.AddrComponent, ID: ServiceName},
 		Via:    ServiceName,
-		To:     mail.Address{Kind: mail.AddrAgent, ID: name},
+		To:     mail.Address{Kind: mail.AddrSession, ID: id},
 		Kind:   mail.KindRequest,
 		Mode:   mail.ModeWake,
-		Key:    groupID,
 		Origin: mail.OriginExternal,
 		Body:   fmt.Sprintf("%s 说：%s", speaker.String(), body),
+	})
+}
+
+// botSession 群里某个机器人的会话：按（定义, 创建者空, 群 id）查，查不到就建（K5 起内核不再解析定义地址，K6 删本模块）。
+func (g *Group) botSession(ctx context.Context, groupID string, members []string, name string) (string, error) {
+	for attempt := 0; ; attempt++ {
+		id, err := g.DB.FindSessionByKey(ctx, name, "", groupID)
+		if err == nil {
+			return id, nil
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return "", err
+		}
+		id = "ag-" + host.NewItemID()
+		_, err = g.Host.CreateWith(ctx, host.CreateOptions{ID: id, Def: name, Key: groupID, BizMeta: metaRaw(groupID, name, members)})
+		if errors.Is(err, store.ErrConflict) && attempt == 0 {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		return id, nil
 	}
-	_, err := g.Host.DeliverAgent(ctx, env, metaRaw(groupID, name, members))
-	return err
 }
 
 // wakeMentioned 从一条发言正文里找 @ 的群成员并逐个唤醒。
@@ -295,7 +318,7 @@ func (g *Group) wakeMentioned(ctx context.Context, groupID string, members []str
 	}
 	var errs []error
 	for _, name := range parseMentions(body) {
-		if !mem[name] || name == speaker.ID && speaker.Kind == mail.AddrAgent {
+		if !mem[name] || name == speaker.ID && speaker.Kind == AddrBot {
 			continue
 		}
 		if err := g.wakeBot(ctx, groupID, members, speaker, name, body); err != nil {
@@ -357,7 +380,7 @@ func (g *Group) AfterTurn(id string) {
 	if err != nil || strings.TrimSpace(text) == "" {
 		return
 	}
-	from := mail.Address{Kind: mail.AddrAgent, ID: sm.Bot}
+	from := mail.Address{Kind: AddrBot, ID: sm.Bot}
 	if _, err := g.Append(ctx, sm.Group, from, text); err != nil {
 		return
 	}
@@ -411,6 +434,9 @@ func toInt64(v any) int64 {
 	}
 	return 0
 }
+
+// AddrBot 群记录里机器人发言者的地址类型（只作记录，不投递）。
+const AddrBot = "bot"
 
 func mustAddr(s string) mail.Address {
 	a, err := mail.ParseAddress(s)

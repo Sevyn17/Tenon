@@ -60,7 +60,7 @@ func TestMailerSendsAsComponent(t *testing.T) {
 	}
 }
 
-// SendEnvelope：Key、BudgetRef、Mode 照调用方给的；From/Via 强制本组件；human 来源降为 agent。
+// SendEnvelope：Key、Mode 照调用方给的；From/Via 强制本组件；human 来源降为 agent。
 func TestMailerSendEnvelope(t *testing.T) {
 	sender := &fakeSender{}
 	var got mail.Envelope
@@ -68,14 +68,13 @@ func TestMailerSendEnvelope(t *testing.T) {
 	name := reg(t, "mailenv", &fake{meta: Meta{Effects: []string{EffectTools}},
 		setup: func(cx *Registrar) error {
 			got, err = cx.Mailer().SendEnvelope(context.Background(), mail.Envelope{
-				From:      mail.Address{Kind: mail.AddrHuman, ID: "alice"}, // 伪造：应被改写
-				Via:       "other",
-				To:        mail.Address{Kind: mail.AddrAgent, ID: "reviewer"},
-				Key:       "sess-1",
-				BudgetRef: "review:local:2026-11-22",
-				Mode:      mail.ModeContext,
-				Origin:    mail.OriginHuman, // 伪造：应降为 agent
-				Body:      "复盘",
+				From:   mail.Address{Kind: mail.AddrHuman, ID: "alice"}, // 伪造：应被改写
+				Via:    "other",
+				To:     mail.Address{Kind: "agent", ID: "reviewer"},
+				Key:    "sess-1",
+				Mode:   mail.ModeContext,
+				Origin: mail.OriginHuman, // 伪造：应降为 agent
+				Body:   "复盘",
 			})
 			return nil
 		}})
@@ -95,8 +94,8 @@ func TestMailerSendEnvelope(t *testing.T) {
 	if env.Origin != mail.OriginAgent {
 		t.Fatalf("origin = %s，期望 agent", env.Origin)
 	}
-	if env.Key != "sess-1" || env.BudgetRef != "review:local:2026-11-22" || env.Mode != mail.ModeContext || env.Kind != mail.KindRequest {
-		t.Fatalf("key/budget/mode/kind = %q/%q/%s/%s", env.Key, env.BudgetRef, env.Mode, env.Kind)
+	if env.Key != "sess-1" || env.Mode != mail.ModeContext || env.Kind != mail.KindRequest {
+		t.Fatalf("key/mode/kind = %q/%s/%s", env.Key, env.Mode, env.Kind)
 	}
 	if got.ID == "" || got.ID != env.ID {
 		t.Fatalf("返回的 id = %q，投递的 id = %q", got.ID, env.ID)

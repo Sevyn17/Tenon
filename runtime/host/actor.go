@@ -33,6 +33,8 @@ func (a *actor) enqueue(c Command) error {
 			a.cancel()
 		}
 		a.mu.Unlock()
+		// 内核只取消本会话并发「会话已取消」事件；连带取消（子会话等）由产品订阅事件处理（docs/89 §会话关系）。
+		a.h.publish(a.id, EventCancelled, nil)
 		reply(c, nil)
 		return nil
 	case Confirm:
@@ -341,10 +343,8 @@ func (a *actor) suspend(ctx context.Context, reason string) error {
 }
 
 // cancelChildren 取消本会话直接派生、仍在运行的子会话（Rewind 的所属树处理，02 2.2）。
-// 只处理内存里打开的子会话：没打开的子会话没有进行中的一轮，无需取消。
+// 过渡：父子关系仍在会话行 ParentID 上，collab 迁出（K6）时改由产品订阅 session.rewound / session.cancelled 处理并删掉这里。
 func (h *Host) cancelChildren(ctx context.Context, parent string) {
-	// 直接遍历已打开的 actor（审查 P1-38：原先扫 ListSessions(…, 500)，最多 500 条，
-	// 会话多时较老的子会话会漏掉）。父会话 id 从会话行读。
 	h.mu.Lock()
 	var open []*actor
 	for _, a := range h.actors {
@@ -354,14 +354,13 @@ func (h *Host) cancelChildren(ctx context.Context, parent string) {
 	}
 	h.mu.Unlock()
 	var kids []*actor
-	for _, a := range open { // 只读打开着的会话的会话行（不读条目），数量随打开的会话数而不是全库
+	for _, a := range open {
 		if l, err := LoadHead(ctx, h.DB, a.id); err == nil && l.Meta.ParentID == parent {
 			kids = append(kids, a)
 		}
 	}
 	for _, a := range kids {
-		_ = Handle{a}.Do(Command{Kind: Cancel}) // 进行中的回合先取消
-		// 入队即返回：不在父会话的 actor 里等子回合收尾；session.closed 由关闭的检查点写成持久事件。
+		_ = Handle{a}.Do(Command{Kind: Cancel})
 		_ = Handle{a}.Post(Command{Kind: Close, Text: "parent_rewind"})
 	}
 }
@@ -458,7 +457,7 @@ func (a *actor) idle(ctx context.Context, c Command) (bool, error) {
 		// Rewind 作废回退点之后签发的 corr（11 11.2、09 9.6）。
 		voided, _ := a.h.DB.VoidCorrAfter(ctx, a.id, c.To)
 		a.h.publish(a.id, "session.rewound", map[string]any{"to": c.To, "corr_voided": voided})
-		// 所属树（02 2.2）：回退点之后派生出的子会话取消。
+		// 所属树（02 2.2）：回退点之后派生出的子会话取消（K6 迁出）。
 		a.h.cancelChildren(ctx, a.id)
 		return false, nil
 	case Suspend:
@@ -551,7 +550,7 @@ func (a *actor) drainInbox(ctx context.Context) (stop bool, err error) {
 		}
 		a.ag.SetTrace(trace)
 		// 触发链信息：本回合发出的信封沿用本批里最大的跳数、来源可信度只降不升（08 8.7）。
-		a.ag.SetTurnOrigin(agent.TurnOrigin{Hop: batchHop(batch), Untrusted: untrusted, From: env.From.String(), BudgetRef: batchBudgetRef(batch)})
+		a.ag.SetTurnOrigin(agent.TurnOrigin{Hop: batchHop(batch), Untrusted: untrusted, From: env.From.String()})
 		a.ag.Ctx.SetUntrusted(untrusted) // 权限组件据此把 allow 降为询问
 		// 本轮触发者（T4f，08 8.3）：守卫按它的用户层上限重解权限。非人触发（组件/智能体）置空。
 		if env.From.Kind == mail.AddrHuman {
@@ -599,9 +598,7 @@ func (a *actor) drainInbox(ctx context.Context) (stop bool, err error) {
 			}
 			content = nc
 		}
-		a.turnInputs = consume                  // 守卫放行后才记：被拒的输入不开回合
-		a.turnCaps = batchCaps(batch)           // 信封 caps 交集：本轮只许调这些工具（空=不限）
-		a.turnBudgetRef = batchBudgetRef(batch) // 本轮预算账（08 8.4）
+		a.turnInputs = consume // 守卫放行后才记：被拒的输入不开回合
 		// 回投判定（docs/76 C2）：只记会话发来、带 corr 的请求；用户或组件触发的回合不回投。
 		a.turnCorr, a.turnFrom = "", ""
 		if env.From.Kind == mail.AddrSession && env.Corr != "" && env.Kind == mail.KindRequest {
@@ -626,8 +623,6 @@ func (a *actor) drainInbox(ctx context.Context) (stop bool, err error) {
 		}
 		a.processing = nil
 		a.turnQueued = nil
-		a.turnCaps = nil
-		a.turnBudgetRef = ""
 		a.mu.Lock()
 		a.claimed = nil // 已随回合检查点消费（或回合失败留在信箱，可以再取消）
 		a.mu.Unlock()
@@ -753,8 +748,6 @@ func (a *actor) turn(ctx context.Context, resumed bool, f func(context.Context) 
 	a.h.publish(a.id, "turn_start", map[string]any{"turn": a.ag.Core.TurnNumber(), "inputs": a.turnInputs})
 	a.turnOpen = true
 	a.turnInputs = nil
-	a.ag.SetCaps(a.turnCaps) // 本轮授权范围（信封 caps 交集，T3）
-	defer a.ag.SetCaps(nil)
 	end, err := a.turnWithMiddleware(tctx, resumed, f)
 	if err != nil {
 		sp.Set("error", err.Error()).End("error")
@@ -773,13 +766,14 @@ func (a *actor) turn(ctx context.Context, resumed bool, f func(context.Context) 
 	if err := a.ag.Commit(ctx); err != nil { // span 与 after_turn 的修改落库（中间件改写的 last_end 也在这里落库）
 		return end, err
 	}
-	// 预算记账（08 8.4）：本回合用量记到本轮 budget_ref 账上；超限则挂起。提交之后记，读得到本回合条目。
-	// 同一回合重跑（TreePolicy=restart）不重复记账。
+	// 回合用量事件（docs/89 §11.2）：内核不记账，提交之后发 usage（读得到本回合条目），产品订阅后记账、超限调 cancel。
+	// 同一回合重跑（TreePolicy=restart）只发一次。
 	turn := a.ag.Core.TurnNumber()
-	if turn != a.budgetedTurn {
-		a.budgetedTurn = turn
-		a.h.accountBudget(context.Background(), a.id, a.turnBudgetRef, turn,
-			a.turnUsage(0), a.budgetLimitOf())
+	if turn != a.usageTurn {
+		a.usageTurn = turn
+		if u := a.turnUsage(0); u.Total() > 0 {
+			a.h.publish(a.id, EventUsage, u)
+		}
 	}
 	// 外发与检查点同事务（08 9.6）：提交成功后再派发；派发在后台进行、失败不影响回合结果，
 	// 未标记的外发行会在下次派发时重试。
@@ -1186,9 +1180,7 @@ func (a *actor) insertFrom(ctx context.Context, items []store.InboxItem) error {
 	m := envelopeMeta(env, untrusted)
 	applyBatchSource(m, env, batch)
 	m[session.MetaClientIDs] = ids
-	// 回合中插入的信封同样收窄本轮授权范围（触发链 caps 取交集），不可信输入只升不降。
-	a.turnCaps = intersectCaps(a.turnCaps, batchCaps(batch))
-	a.ag.SetCaps(a.turnCaps)
+	// 不可信输入只升不降。
 	if untrusted {
 		a.ag.Ctx.SetUntrusted(true)
 		o := a.ag.CurrentTurnOrigin()

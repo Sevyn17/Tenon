@@ -28,8 +28,8 @@ const (
 // 工具集合仍由 Visible 按配置名挑（09 9.3「行为不变」）。
 func Templates() []sessioncfg.Config {
 	return []sessioncfg.Config{
-		{Name: LeaderDefinition, Description: "工作组组长：派成员（team_spawn）、给成员发消息、看看板。"},
-		{Name: MemberDefinition, Description: "工作组成员：给组长或其他成员发消息、看看板。"},
+		{Name: LeaderDefinition},
+		{Name: MemberDefinition},
 	}
 }
 

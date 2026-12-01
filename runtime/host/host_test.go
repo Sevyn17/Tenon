@@ -88,6 +88,7 @@ func newRig(t *testing.T, db store.Store, m *fakeModel) *rig {
 		cfg := &session.Config{Model: "m", Tools: hub.Exposed(hub.SpecsFor(nil)), Policy: session.DefaultPolicy()}
 		return a, cfg, nil
 	}}
+	withAgentAddr(t, r.h)
 	return r
 }
 

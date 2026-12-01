@@ -1,7 +1,7 @@
 // Package mail：信封（框架设计 11 信封表 / 13 会话与消息机制）。
 //
 // 信封是会话之间、应用与组件之间投递消息的统一格式。内核字段（from、origin、
-// caps、corr、trace、hop、budget_ref 等）由内核在投递时写入，见 11 的表格；
+// corr、trace、hop 等）由内核在投递时写入，见 11 的表格；
 // 调用方只填得到 to / kind / mode / key / body 这类字段。
 //
 // 本包只做数据与渲染，不做投递与守卫（那在 runtime/host 与守卫层）。
@@ -16,56 +16,46 @@ import (
 	"time"
 )
 
-// 地址前缀（11 11.3）。
+// 地址前缀（11 11.3）。内核只认这三种（Mortise docs/89 §3.2）；其余类型（产品自定的类型）
+// 内核不解析，投递时交给宿主登记的地址解析钩子（host.AddressResolver）。
 const (
 	AddrSession   = "session"
-	AddrAgent     = "agent"
 	AddrHuman     = "human"
 	AddrComponent = "component"
-	// AddrRemote 远端地址：remote:<host>/agent:<名字>（T6a）。Host 记对端，ID 是远端 agent 名。
-	AddrRemote = "remote"
 )
 
-// Address 是一个已解析的地址：Kind + ID。远端地址另带 Host（对端基址或对端名）。
+// Address 是一个已解析的地址：Kind + ID。ID 的内部结构只有登记该类型的一方知道。
 type Address struct {
 	Kind string `json:"kind"`
 	ID   string `json:"id"`
-	Host string `json:"host,omitempty"` // 仅 AddrRemote：remote:<host>/agent:<ID>
 }
 
-// ParseAddress 解析 "session:<id>" / "agent:<名字>" / "human:<用户>" / "component:<组件>" /
-// "remote:<host>/agent:<名字>"。
+// ParseAddress 解析 "<类型>:<标识>"。类型只能是小写字母、数字、- 与 _，且以字母开头；
+// 标识原样保留（可以再带冒号，由登记该类型的一方解释）。
 func ParseAddress(raw string) (Address, error) {
 	kind, id, ok := strings.Cut(raw, ":")
-	if !ok || kind == "" || id == "" {
+	if !ok || kind == "" || id == "" || !validKind(kind) {
 		return Address{}, fmt.Errorf("mail: 地址 %q 不合法（应为 <类型>:<标识>）", raw)
 	}
-	switch kind {
-	case AddrSession, AddrAgent, AddrHuman, AddrComponent:
-		return Address{Kind: kind, ID: id}, nil
-	case AddrRemote:
-		// remote:<host>/agent:<名字>
-		host, rest, ok := strings.Cut(id, "/")
-		if !ok || host == "" {
-			return Address{}, fmt.Errorf("mail: 远端地址 %q 不合法（应为 remote:<host>/agent:<名字>）", raw)
-		}
-		sub, subID, ok := strings.Cut(rest, ":")
-		if !ok || sub != AddrAgent || subID == "" {
-			return Address{}, fmt.Errorf("mail: 远端地址 %q 不合法（只支持 remote:<host>/agent:<名字>）", raw)
-		}
-		return Address{Kind: AddrRemote, Host: host, ID: subID}, nil
-	default:
-		return Address{}, fmt.Errorf("mail: 未知地址类型 %q", kind)
-	}
+	return Address{Kind: kind, ID: id}, nil
 }
 
-// String 还原成 "kind:id"（远端还原成 "remote:<host>/agent:<ID>"）。
+func validKind(k string) bool {
+	for i, r := range k {
+		switch {
+		case r >= 'a' && r <= 'z':
+		case i > 0 && (r >= '0' && r <= '9' || r == '-' || r == '_'):
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// String 还原成 "kind:id"。
 func (a Address) String() string {
 	if a.Kind == "" {
 		return a.ID
-	}
-	if a.Kind == AddrRemote {
-		return AddrRemote + ":" + a.Host + "/" + AddrAgent + ":" + a.ID
 	}
 	return a.Kind + ":" + a.ID
 }
@@ -124,17 +114,13 @@ type Envelope struct {
 	To     Address `json:"to"`
 	Kind   Kind    `json:"kind"`
 	Mode   Mode    `json:"mode"`
-	Key    string  `json:"key,omitempty"` // 会话键，只对 agent: 有效
+	Key    string  `json:"key,omitempty"` // 会话键：地址解析钩子用它找会话，按信封新建的会话记下它
 	Corr   string  `json:"corr,omitempty"`
 	Trace  string  `json:"trace,omitempty"`
 	Hop    int     `json:"hop,omitempty"`
 	Origin Origin  `json:"origin"`
-	// Caps 授权工具范围：nil = 不限，空集 = 一个都不许（不能用 omitempty，否则空集落库后变成不限）。
-	Caps      []string `json:"caps"`
-	BudgetRef string   `json:"budget_ref,omitempty"`
-	// SessionOrigin 投 agent: 新建会话时请求写入会话行的 origin（如 review）。只认本机组件发信
-	// （component.Mailer），且须在宿主白名单 Host.SessionOrigins 里；人、会话、远端发来的一律忽略。
-	// 已有会话不改 origin。
+	// SessionOrigin 按信封新建会话时请求写入会话行的 origin（如 review）。内核只在本机组件发、非 external
+	// 来源时保留，其余入口一律清空；是否采用由地址解析方决定。过渡字段，随会话行 origin 在 K6 删。
 	SessionOrigin string    `json:"session_origin,omitempty"`
 	Body          string    `json:"body"`
 	At            time.Time `json:"at,omitempty"`
@@ -201,9 +187,9 @@ func NewID() string {
 	return hex.EncodeToString(b[:])
 }
 
-// Subject 权限主体（13 13.3 合并规则：同一触发用户 + 同一 budget_ref）。
+// Subject 合并主体（13 13.3 合并规则：同一发送方的信合并成一条消息）。
 func (e Envelope) Subject() string {
-	return e.From.ID + "\x00" + e.BudgetRef
+	return e.From.String()
 }
 
 // Render 把一批信封渲染成一条用户消息（13 13.3 合并格式）：

@@ -30,7 +30,7 @@ type Agent struct {
 }
 
 func (a Agent) config() sessioncfg.Config {
-	return sessioncfg.Config{Name: a.Name, Description: a.Description, Prompt: a.Prompt, Model: a.Model,
+	return sessioncfg.Config{Name: a.Name, Prompt: a.Prompt, Model: a.Model,
 		Tools: a.Tools, Use: a.Use}
 }
 

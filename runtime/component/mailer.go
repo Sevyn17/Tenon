@@ -42,9 +42,9 @@ func (m *Mailer) Send(ctx context.Context, to mail.Address, body string) error {
 	return err
 }
 
-// SendEnvelope 以组件身份发一封调用方填写的信封，可设 Key、BudgetRef、Kind、Mode、Corr 等。
+// SendEnvelope 以组件身份发一封调用方填写的信封，可设 Key、Kind、Mode、Corr 等。
 // 发送者不能伪造：From 与 Via 一律改写为本组件；Origin 只能是 agent 或 external（human 改为 agent，
-// 组件不能冒充鉴权后的用户）。Hop、Trace、Caps 由内核投递时按自己的规则处理。
+// 组件不能冒充鉴权后的用户）。Hop、Trace 由内核投递时按自己的规则处理。
 // 返回补齐后（含 id）的信封。
 func (m *Mailer) SendEnvelope(ctx context.Context, env mail.Envelope) (mail.Envelope, error) {
 	if m.host == nil {

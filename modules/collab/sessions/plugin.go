@@ -20,7 +20,7 @@ const Definition = "subagent"
 // Template 子智能体的内置会话配置（Setup 里交给 Registrar.Template）。行为不变：不带 tools / use / prompt，
 // 工具集合仍由 Host 的会话构造按 Child 决定（09 9.3「行为不变」）。
 func Template() sessioncfg.Config {
-	return sessioncfg.Config{Name: Definition, Description: "子智能体：由父会话的 subagent 工具委派一个自包含子任务（深度 1）。"}
+	return sessioncfg.Config{Name: Definition}
 }
 
 // PluginConfig 插件配置 [use.session-start] 的参数开关（Mortise docs/62 K5、docs/56 第 2 节）：

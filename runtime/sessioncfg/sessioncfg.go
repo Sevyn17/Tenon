@@ -35,11 +35,6 @@ type Config struct {
 	Reasoning string `json:"reasoning,omitempty"`
 	// Use 组件配置：组件名 → 该组件的最终配置。新会话原样存成会话行 use_config，组件经 callctx 读。
 	Use map[string]map[string]any `json:"use,omitempty"`
-
-	// Description 给 agent: 路由的名片用；K5 迁路由时再定去留，新代码不要依赖它。
-	Description string `json:"description,omitempty"`
-	// Resident 常驻（agent: 路由投递到固定会话）；K5 迁路由时再定去留，新代码不要依赖它。
-	Resident bool `json:"resident,omitempty"`
 }
 
 // Resolver 名字 → 会话配置 + 配置引用。内核取配置只走这一条路（docs/89 §1.7 第 6 条）。

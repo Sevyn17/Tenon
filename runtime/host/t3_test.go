@@ -176,7 +176,7 @@ func TestDeliverReplyCorrCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	reply := func(from, corr string) error {
-		return r.h.Deliver(ctx, mail.Envelope{From: mail.Address{Kind: mail.AddrAgent, ID: from},
+		return r.h.Deliver(ctx, mail.Envelope{From: mail.Address{Kind: "agent", ID: from},
 			To: mail.Address{Kind: mail.AddrSession, ID: "s1"}, Kind: mail.KindReply, Corr: corr, Body: "结果"})
 	}
 	r.h.Bus = bus.New(0)
@@ -354,10 +354,11 @@ func TestDeliverAgentCreatesAndReusesKey(t *testing.T) {
 		cfg := &session.Config{Model: "m", Policy: session.DefaultPolicy()}
 		return a, cfg, nil
 	}}
+	withAgentAddr(t, h)
 	ctx := context.Background()
 	mk := func(key string) mail.Envelope {
 		return mail.Envelope{From: mail.Address{Kind: mail.AddrHuman, ID: "u1"},
-			To: mail.Address{Kind: mail.AddrAgent, ID: "worker"}, Key: key, Body: "你好"}
+			To: mail.Address{Kind: "agent", ID: "worker"}, Key: key, Body: "你好"}
 	}
 	send := func(key string) {
 		t.Helper()
@@ -414,7 +415,7 @@ func TestGuardContactAndHop(t *testing.T) {
 	if err := send(mail.Address{Kind: mail.AddrHuman, ID: "u1"}, 0); err != nil {
 		t.Fatalf("创建者应允许：%v", err)
 	}
-	if err := send(mail.Address{Kind: mail.AddrAgent, ID: "worker"}, 0); !errors.Is(err, ErrNotAllowed) {
+	if err := send(mail.Address{Kind: "agent", ID: "worker"}, 0); !errors.Is(err, ErrNotAllowed) {
 		t.Fatalf("agent 直投应被拒，得到 %v", err)
 	}
 	if err := send(mail.Address{Kind: mail.AddrComponent, ID: "permission"}, 0); err != nil {
@@ -476,72 +477,6 @@ func toolResults(a *agent.Agent) string {
 	return b.String()
 }
 
-// TestCapsRestrictToolCall 信封 caps 交集限制本轮可调用的工具（08 8.x / 13 13.3）：
-// 模型请求范围外的工具时返回错误结果、不交给执行器；下一轮换新 caps 生效，回合结束清空。
-func TestCapsRestrictToolCall(t *testing.T) {
-	ctx := context.Background()
-	db := memstore.New()
-	t.Cleanup(func() { db.Close() })
-	executed := new(int)
-	m := &fakeModel{}
-	h := &Host{Workspace: "w", DB: db, New: func(id, def string) (*agent.Agent, *session.Config, error) {
-		hub := toolhub.New(toolhub.Options{Store: agent.ToolStore{DB: db}})
-		echo := &toolhub.Tool{
-			Spec: session.ToolSpec{Name: "echo", Schema: json.RawMessage(`{"type":"object"}`)},
-			Risk: toolhub.Read,
-			Call: func(context.Context, *toolhub.Cx, json.RawMessage) (toolhub.Output, error) {
-				*executed++
-				return toolhub.Text("echoed"), nil
-			},
-		}
-		if err := hub.Register(echo); err != nil {
-			return nil, nil, err
-		}
-		a := &agent.Agent{Store: db, SessionID: id, Model: m, Hub: hub}
-		cfg := &session.Config{Model: "m", Tools: hub.Exposed(hub.SpecsFor(nil)), Policy: session.DefaultPolicy()}
-		return a, cfg, nil
-	}}
-	hd, err := h.Open(ctx, "s1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := hd.Wait(); err != nil {
-		t.Fatal(err)
-	}
-	deliver := func(caps []string) {
-		t.Helper()
-		// caps 是内核按发送会话写的（Agent.Outbound）；这里模拟链上已带 caps 的信封。
-		if err := h.deliverQueued(ctx, mail.Envelope{
-			From: mail.Address{Kind: mail.AddrHuman, ID: "u1"},
-			To:   mail.Address{Kind: mail.AddrSession, ID: "s1"},
-			Kind: mail.KindRequest, Body: "tool", Caps: caps,
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if err := hd.Wait(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	deliver([]string{"read_file"}) // echo 不在范围
-	if got := toolResults(hd.Agent()); !strings.Contains(got, "不在本轮授权范围") {
-		t.Fatalf("超出 caps 的调用应被拒绝：%s", got)
-	}
-	if *executed != 0 {
-		t.Fatalf("被 caps 拒绝的工具不应执行，实际执行 %d 次", *executed)
-	}
-	if got := hd.Agent().Caps(); len(got) != 0 {
-		t.Fatalf("回合结束后 caps 应清空，得到 %v", got)
-	}
-	deliver([]string{"echo"}) // 放行
-	got := toolResults(hd.Agent())
-	if !strings.Contains(got, "echoed") || *executed != 1 {
-		t.Fatalf("caps 放行后应执行，执行 %d 次：%s", *executed, got)
-	}
-	if strings.Count(got, "不在本轮授权范围") != 1 {
-		t.Fatalf("新一轮不该再被 caps 拒：%s", got)
-	}
-}
-
 // 09 9.6 ⑤：两个并发 agent: 投递同一 key，只建一个会话（B19）。
 func TestConcurrentAgentKeyOneSession(t *testing.T) {
 	ctx := context.Background()
@@ -549,7 +484,7 @@ func TestConcurrentAgentKeyOneSession(t *testing.T) {
 	env := func(id string) mail.Envelope {
 		return mail.Envelope{
 			ID: id, From: mail.Address{Kind: mail.AddrHuman, ID: "u1"},
-			To: mail.Address{Kind: mail.AddrAgent, ID: "worker"}, Key: "k1", Body: "hi",
+			To: mail.Address{Kind: "agent", ID: "worker"}, Key: "k1", Body: "hi",
 		}
 	}
 	errs := make(chan error, 2)

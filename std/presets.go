@@ -16,7 +16,6 @@ import (
 	_ "github.com/Sevyn17/tenon/modules/context/prompt"
 	_ "github.com/Sevyn17/tenon/modules/context/redact"
 	_ "github.com/Sevyn17/tenon/modules/context/skills"
-	_ "github.com/Sevyn17/tenon/modules/extend/budget"
 	_ "github.com/Sevyn17/tenon/modules/extend/hooks"
 	_ "github.com/Sevyn17/tenon/modules/model/adapter-anthropic"
 	_ "github.com/Sevyn17/tenon/modules/model/adapter-openai-chat"
@@ -57,7 +56,6 @@ var defaultComponents = []string{
 	"session-start",
 	"workgroup",
 	"group",
-	"budget",
 }
 
 // minimalComponents 最小预设：内核 + 上下文（压缩要用模型组件）。

@@ -115,7 +115,7 @@ func TestGuardRuleSessionOpen(t *testing.T) {
 	}
 	err := r.h.Deliver(ctx, mail.Envelope{
 		From: mail.Address{Kind: mail.AddrHuman, ID: "u1"},
-		To:   mail.Address{Kind: mail.AddrAgent, ID: "worker"},
+		To:   mail.Address{Kind: "agent", ID: "worker"},
 		Key:  "k1", Body: "hi",
 	})
 	if !errors.Is(err, ErrNotAllowed) {

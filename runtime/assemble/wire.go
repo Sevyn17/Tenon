@@ -91,7 +91,6 @@ func Wire(o WireOptions) (*Wired, error) {
 	if o.Asm.HasMiddleware(component.PointTurnMw) {
 		h.TurnChain = o.Asm.TurnChain
 	}
-	h.Definitions = o.Definitions
 	h.Hooks.AfterTurn = func(id string, end session.EndReason) {
 		for _, f := range col.AfterTurn {
 			f(id, end)

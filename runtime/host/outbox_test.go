@@ -76,8 +76,8 @@ func TestDeliverAgentRejectedLeavesNoSession(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t, nil, &fakeModel{})
 	for i := 0; i < 3; i++ {
-		err := r.h.Deliver(ctx, mail.Envelope{From: mail.Address{Kind: mail.AddrAgent, ID: "stranger"},
-			To: mail.Address{Kind: mail.AddrAgent, ID: "worker"}, Body: "hi"})
+		err := r.h.Deliver(ctx, mail.Envelope{From: mail.Address{Kind: "agent", ID: "stranger"},
+			To: mail.Address{Kind: "agent", ID: "worker"}, Body: "hi"})
 		if !errors.Is(err, ErrNotAllowed) {
 			t.Fatalf("agent 直投 agent: 应被联系名单拒绝，得 %v", err)
 		}
@@ -100,7 +100,7 @@ func TestOutboxTwoHostsDeliverOnce(t *testing.T) {
 	r2 := newRig(t, r1.db, &fakeModel{})
 	hd := mustOpen(t, r1.h, "s1")
 	env := mail.Envelope{From: mail.Address{Kind: mail.AddrComponent, ID: "test"},
-		To: mail.Address{Kind: mail.AddrAgent, ID: "worker"}, Body: "任务"}
+		To: mail.Address{Kind: "agent", ID: "worker"}, Body: "任务"}
 	if err := env.Normalize(); err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestOutboxConcurrentFlushDeliversOnce(t *testing.T) {
 	r := newRig(t, nil, &fakeModel{})
 	hd := mustOpen(t, r.h, "s1")
 	env := mail.Envelope{From: mail.Address{Kind: mail.AddrComponent, ID: "test"},
-		To: mail.Address{Kind: mail.AddrAgent, ID: "worker"}, Body: "任务"}
+		To: mail.Address{Kind: "agent", ID: "worker"}, Body: "任务"}
 	if err := env.Normalize(); err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestAgentDeliverRetryCreatesOneSession(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t, nil, &fakeModel{})
 	env := mail.Envelope{From: mail.Address{Kind: mail.AddrComponent, ID: "test"},
-		To: mail.Address{Kind: mail.AddrAgent, ID: "worker"}, Body: "任务"}
+		To: mail.Address{Kind: "agent", ID: "worker"}, Body: "任务"}
 	if err := env.Normalize(); err != nil {
 		t.Fatal(err)
 	}

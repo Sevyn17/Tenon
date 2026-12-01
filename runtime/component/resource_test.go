@@ -144,8 +144,8 @@ func TestFanoutDeliversOnlyMatches(t *testing.T) {
 	if env.Kind != mail.KindNotify || env.Mode != mail.ModeNotice || env.Origin != mail.OriginExternal {
 		t.Fatalf("kind/mode/origin = %s/%s/%s", env.Kind, env.Mode, env.Origin)
 	}
-	if env.Body != "hello" || env.Hop != 0 || env.Trace != "" || env.Caps != nil {
-		t.Fatalf("body/hop/trace/caps = %q/%d/%q/%v", env.Body, env.Hop, env.Trace, env.Caps)
+	if env.Body != "hello" || env.Hop != 0 || env.Trace != "" {
+		t.Fatalf("body/hop/trace = %q/%d/%q", env.Body, env.Hop, env.Trace)
 	}
 }
 

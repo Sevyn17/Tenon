@@ -5,8 +5,8 @@ package host
 //   - 异步子会话（relation=child、reply=notify|none）：子会话，ParentID = CreatorSession = 派出方，不等它做完。
 //
 // 两者都写创建链（深度 = 派出方 + 1，写死两层）与回投方式 ReplyMode，然后以 From = session:<派出方> 投第一封信
-// （Kind=request、Mode=wake、带新 corr）。信的 caps、hop、trace、origin、budget_ref 由调用方按派出方本回合写好
-// （agent.Stamp），所以新会话这一轮的工具不宽于派出方，整条链记在同一预算账上。
+// （Kind=request、Mode=wake、带新 corr）。信的 hop、trace、origin 由调用方按派出方本回合写好（agent.Stamp）。
+// 本文件随 collab 在 K6 迁出（docs/89 §11.1）。
 // 回投在被派会话那边：只有由这封带 corr 的信触发的回合结束时才回投（actor.replyToCreator）。
 
 import (
@@ -27,7 +27,7 @@ import (
 const (
 	ReplyWait       = "wait"        // 同步等结果（子会话；不回投，结果由工具直接返回）
 	ReplyNotify     = "notify"      // 回投 notice：不开回合，进创建者的状态更新，按不可信显示
-	ReplyNotifyWake = "notify_wake" // 回投并唤醒创建者开一轮（信封 caps 交集照常生效）
+	ReplyNotifyWake = "notify_wake" // 回投并唤醒创建者开一轮
 	ReplyNone       = "none"        // 不回投
 )
 
@@ -46,7 +46,7 @@ type StartOptions struct {
 	Task       string
 	ReplyMode  string // notify / notify_wake / none
 	Spawn      SpawnOptions
-	// Stamp 按派出方本回合写信封的内核字段（from、hop、trace、caps、origin、budget_ref）；
+	// Stamp 按派出方本回合写信封的内核字段（from、hop、trace、origin）；
 	// nil = 只写 from = session:<派出方>（测试与无回合上下文的调用）。
 	Stamp func(*mail.Envelope)
 }

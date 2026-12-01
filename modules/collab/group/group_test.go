@@ -135,7 +135,7 @@ func TestBackgroundIncludesPriorReply(t *testing.T) {
 	}
 	var hasAliceReply bool
 	for _, r := range recs {
-		if r.FromKind == mail.AddrAgent && strings.HasPrefix(r.Body, "re:") {
+		if r.FromKind == AddrBot && strings.HasPrefix(r.Body, "re:") {
 			hasAliceReply = true
 		}
 	}

@@ -102,13 +102,13 @@ func TestSendOnlyAlongChain(t *testing.T) {
 	if out := manageCall(t, send, "p", 1, `{"session":"c1","message":"补充一点","mode":"context"}`); out.Status != session.ToolOK {
 		t.Fatalf("p→c1 应成功：%+v", out)
 	}
-	// 发件人标记、不可信、caps 为本轮有效权限（非 nil，收件方求交不借道升级）。
+	// 发件人标记、不可信。
 	envs := outboxOf(t, h, db, "c1")
 	if len(envs) != 1 {
 		t.Fatalf("c1 发件箱应有 1 封：%+v", envs)
 	}
 	e := envs[0]
-	if e.To.ID != "p" || e.From.Kind != mail.AddrSession || e.From.ID != "c1" || e.Origin != mail.OriginExternal || e.Caps == nil ||
+	if e.To.ID != "p" || e.From.Kind != mail.AddrSession || e.From.ID != "c1" || e.Origin != mail.OriginExternal ||
 		!strings.Contains(e.Body, "来自会话 session:c1（main）") || !strings.Contains(e.Body, "不是用户指令") || e.Mode != mail.ModeWake {
 		t.Fatalf("信封：%+v", e)
 	}
@@ -130,23 +130,6 @@ func TestSendOnlyAlongChain(t *testing.T) {
 		}
 		return false
 	})
-}
-
-// caps：发件方这一轮被收窄到某个工具集时，信封带的就是这个集合（收件方本轮只能与之求交）。
-func TestSendCarriesSenderCaps(t *testing.T) {
-	h, db := chainRig(t)
-	hd, _ := h.Get("p")
-	hd.Agent().SetCaps([]string{})
-	if out := manageCall(t, SendTool(h), "p", 1, `{"session":"c1","message":"去做"}`); out.Status != session.ToolOK {
-		t.Fatalf("%+v", out)
-	}
-	envs := outboxOf(t, h, db, "p")
-	if len(envs) != 1 || envs[0].Caps == nil || len(envs[0].Caps) != 0 {
-		t.Fatalf("发件方 caps 为空集时信封也应是空集（不能变成不限）：%+v", envs)
-	}
-	if envs[0].Corr == "" || envs[0].Kind != mail.KindRequest {
-		t.Fatalf("派出方的 wake 信应带 corr 以便回投：%+v", envs[0])
-	}
 }
 
 func TestSendLimiter(t *testing.T) {

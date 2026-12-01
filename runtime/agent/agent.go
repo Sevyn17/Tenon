@@ -110,7 +110,6 @@ type Agent struct {
 	unconsumed []session.PendingInput
 
 	// 内部状态按归属分组（审查 P1-59，见 state.go）：各自带锁的给 host / 工具 goroutine 共用，其余 actor 独占。
-	caps    capsState
 	trace   traceState
 	snap    snapState
 	tools   toolSpans

@@ -4,7 +4,6 @@ package web
 
 import (
 	"context"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/Sevyn17/tenon/runtime/agent"
@@ -14,27 +13,6 @@ import (
 	"github.com/Sevyn17/tenon/runtime/store/memstore"
 	"github.com/Sevyn17/tenon/runtime/toolhub"
 )
-
-// caps 经 handler 不被丢弃（Host.DeliverRemote 也不清，故整条链保留）。
-func TestRemoteCapsPreserved(t *testing.T) {
-	var got mail.Envelope
-	srv := httptest.NewServer(RemoteHandler(func(ctx context.Context, env mail.Envelope) error {
-		got = env
-		return nil
-	}))
-	defer srv.Close()
-	if err := (&RemoteClient{}).Send(context.Background(), srv.URL, mail.Envelope{
-		From: mail.Address{Kind: mail.AddrComponent, ID: "peer"},
-		To:   mail.Address{Kind: mail.AddrSession, ID: "s1"},
-		Kind: mail.KindRequest, Body: "x",
-		Caps: []string{"only_this_tool"},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if len(got.Caps) != 1 || got.Caps[0] != "only_this_tool" {
-		t.Fatalf("caps 不该被丢，实际 %v", got.Caps)
-	}
-}
 
 // DeliverRemote 拒绝 from=human（远端不能冒充本地已鉴权用户）。
 func TestDeliverRemoteRejectsHuman(t *testing.T) {

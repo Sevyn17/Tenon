@@ -78,7 +78,6 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 		{"CollectionPartition", testCollectionPartition},
 		{"CollectionTx", testCollectionTx},
 		{"CollectionSpecStable", testCollectionSpecStable},
-		{"BudgetLedger", testBudgetLedger},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) { c.f(t, open(t)) })

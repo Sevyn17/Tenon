@@ -23,54 +23,6 @@ func waitUntil(t *testing.T, what string, f func() bool) {
 	t.Fatalf("等不到：%s", what)
 }
 
-// 被派会话回投（notice，caps 很窄）之后，用户在创建者会话里发消息：这一轮的 caps 不受回投影响（D2）。
-func TestReplyNoticeDoesNotNarrowUserTurn(t *testing.T) {
-	ctx := context.Background()
-	r := newRig(t, nil, &fakeModel{})
-	hd, err := r.h.Open(ctx, "p")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := hd.Wait(); err != nil {
-		t.Fatal(err)
-	}
-	admitEnvelope(t, r.db, "p", mail.Envelope{ID: "rp-x", From: mail.Address{Kind: mail.AddrSession, ID: "ag-1"},
-		To: mail.Address{Kind: mail.AddrSession, ID: "p"}, Kind: mail.KindNotify, Mode: mail.ModeNotice,
-		Caps: []string{}, Body: "子会话做完了"})
-	if err := hd.Do(Command{Kind: Deliver}); err != nil {
-		t.Fatal(err)
-	}
-	if err := hd.Wait(); err != nil {
-		t.Fatal(err)
-	}
-	// 用户发 "tool"：fakeModel 调 echo；caps 若被空集收窄会被 caps 守卫拒绝，echo 不会执行。
-	// echo 是 Dangerous，要确认：askGate 会挂起，这里改用 Confirm 放行。
-	hd.Agent().InstallCapsGuard()
-	if err := hd.Do(Command{Kind: Send, Text: "tool"}); err != nil {
-		t.Fatal(err)
-	}
-	waitUntil(t, "等确认", func() bool {
-		hd.a.mu.Lock()
-		defer hd.a.mu.Unlock()
-		return len(hd.a.waiters) > 0
-	})
-	hd.a.mu.Lock()
-	var cid string
-	for k := range hd.a.waiters {
-		cid = k
-	}
-	hd.a.mu.Unlock()
-	if err := hd.Do(Command{Kind: Confirm, CallID: cid, Approve: true}); err != nil {
-		t.Fatal(err)
-	}
-	if err := hd.Wait(); err != nil {
-		t.Fatal(err)
-	}
-	if *r.runs != 1 {
-		t.Fatalf("用户这一轮的 echo 应执行（caps 不受回投收窄）：runs=%d", *r.runs)
-	}
-}
-
 // 启动扫描：状态停在 active（上次进程退出时没来得及休眠）、信箱有 input 的会话也被打开处理（D13）。
 func TestScanMailOpensActiveSessions(t *testing.T) {
 	ctx := context.Background()

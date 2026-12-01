@@ -554,7 +554,7 @@ func (b *Builder) parentLimits(id string, child bool) (*ParentLimits, error) {
 	if parent == "" {
 		parent = b.pendingCreator(id)
 	}
-	if parent == "" && child { // id 约定只对子会话成立；顶层会话 id 里的 "/"（如 resident:）不算父子
+	if parent == "" && child { // id 约定只对子会话成立；顶层会话 id 里的 "/" 不算父子
 		i := strings.LastIndex(id, "/")
 		if i <= 0 {
 			return nil, nil

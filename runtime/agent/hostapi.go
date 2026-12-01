@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
 	"time"
 
 	"github.com/Sevyn17/tenon/runtime/mail"
@@ -91,7 +90,6 @@ func (s *Span) ID() string { return s.s.ID }
 //   - from = session:<本会话>；
 //   - hop = 触发本回合的信封里最大的跳数（派发时再加一）；reply / control 同样沿用，派发不另减；
 //   - trace = 本回合的 trace；
-//   - caps = 本会话这一轮的有效权限：可用工具集 ∩ 本轮 caps（被调用方拿不到发送方没有的工具）；
 //   - origin：本回合由不可信来源触发时记 external，否则 agent（只降不升）。
 //
 // 信封随本轮检查点落库，提交后由宿主派发（08 9.6）。
@@ -114,7 +112,6 @@ func (a *Agent) stamp(env *mail.Envelope) {
 	env.From = mail.Address{Kind: mail.AddrSession, ID: a.SessionID}
 	env.Hop = o.Hop
 	env.Trace = a.TraceID()
-	env.Caps = a.effectiveCaps()
 	env.Origin = mail.OriginAgent
 	if o.Untrusted {
 		env.Origin = mail.OriginExternal
@@ -122,31 +119,9 @@ func (a *Agent) stamp(env *mail.Envelope) {
 	env.Via = ""
 }
 
-// Stamp 同 Outbound 写内核字段（from、hop、trace、caps、origin），另把本回合的预算账带上（调用方没给时），
-// 但不入发件箱：宿主当场投递的信用它（Mortise docs/76 C2：session_start 派出的第一封信、被派会话的回投）。
+// Stamp 同 Outbound 写内核字段（from、hop、trace、origin），但不入发件箱：宿主当场投递的信用它（Mortise docs/76 C2：session_start 派出的第一封信、被派会话的回投）。
 func (a *Agent) Stamp(env *mail.Envelope) {
 	a.stamp(env)
-	if env.BudgetRef == "" {
-		env.BudgetRef = a.CurrentTurnOrigin().BudgetRef
-	}
-}
-
-// effectiveCaps 本会话这一轮能用的工具：可用工具集 ∩ 本轮 caps。总是返回非 nil
-// （会话之间的信封必须带上发送方的权限，「不限」不能沿链传下去）。
-func (a *Agent) effectiveCaps() []string {
-	var avail []string
-	if a.Toolset != nil {
-		avail = a.Toolset.Available()
-	}
-	caps := a.Caps()
-	out := []string{}
-	for _, n := range avail {
-		if caps != nil && !slices.Contains(caps, n) {
-			continue
-		}
-		out = append(out, n)
-	}
-	return out
 }
 
 // EnqueueOutbox 把一封待外发的信封记入本轮检查点：它与历史、工具结果在同一次提交里
@@ -168,8 +143,6 @@ type TurnOrigin struct {
 	// From 触发本回合的输入来源地址（信封 from 字符串，如 "human:u1"）；空 = 非信封输入。
 	// 多人会话里 control 放行到本轮触发者（02 2.4，T4f）。
 	From string
-	// BudgetRef 本回合的预算账（信封 budget_ref）；Stamp 据此把整条创建链记在同一账上（Mortise docs/76 C2）。
-	BudgetRef string
 }
 
 // SetTurnOrigin 设置本回合的触发链信息。

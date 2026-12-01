@@ -13,57 +13,6 @@ import (
 	"github.com/Sevyn17/tenon/runtime/store"
 )
 
-// capsState 本轮的授权工具范围（信封 caps 交集，T3）。host 线程写，工具 goroutine 读。
-type capsState struct {
-	mu      sync.RWMutex
-	list    []string // nil = 不限，空集 = 一个都不许
-	guarded bool     // caps 守卫层已装
-}
-
-// markGuarded 标记守卫已装；已装过返回 false。
-func (c *capsState) markGuarded() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.guarded {
-		return false
-	}
-	c.guarded = true
-	return true
-}
-
-func (c *capsState) set(caps []string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if caps == nil {
-		c.list = nil
-	} else {
-		c.list = append([]string{}, caps...)
-	}
-}
-
-func (c *capsState) get() []string {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	if c.list == nil {
-		return nil
-	}
-	return append([]string{}, c.list...)
-}
-
-func (c *capsState) allows(tool string) bool {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	if c.list == nil {
-		return true
-	}
-	for _, x := range c.list {
-		if x == tool {
-			return true
-		}
-	}
-	return false
-}
-
 // traceState 本回合的 trace id、触发链与待落库的 trace 事件。工具 goroutine 也会记事件。
 type traceState struct {
 	mu     sync.Mutex

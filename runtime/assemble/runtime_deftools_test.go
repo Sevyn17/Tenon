@@ -15,7 +15,7 @@ import (
 
 func defWithTools(t *testing.T, name string, tools ...string) sessioncfg.Resolver {
 	t.Helper()
-	return sessioncfg.Static{name: {Name: name, Description: "测试", Tools: tools}}
+	return sessioncfg.Static{name: {Name: name, Tools: tools}}
 }
 
 func toolsBuilder(t *testing.T, defs sessioncfg.Resolver, ran *int) *Builder {

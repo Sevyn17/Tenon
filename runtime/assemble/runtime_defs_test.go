@@ -17,7 +17,7 @@ func defsSource(t *testing.T, names ...string) sessioncfg.Static {
 	t.Helper()
 	m := sessioncfg.Static{}
 	for _, name := range names {
-		m[name] = sessioncfg.Config{Name: name, Description: "测试定义"}
+		m[name] = sessioncfg.Config{Name: name}
 	}
 	return m
 }

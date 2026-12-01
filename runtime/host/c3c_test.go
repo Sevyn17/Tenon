@@ -24,11 +24,9 @@ func TestNoticeRepliesMeta(t *testing.T) {
 		t.Fatal(err)
 	}
 	admitEnvelope(t, r.db, "p", mail.Envelope{ID: "rp-c1", From: mail.Address{Kind: mail.AddrSession, ID: "ag-1"},
-		To: mail.Address{Kind: mail.AddrSession, ID: "p"}, Kind: mail.KindNotify, Mode: mail.ModeNotice,
-		Caps: []string{}, Body: "[会话 session:ag-1（main）这一轮结束：done；条目 e-42]\n做完了"})
+		To: mail.Address{Kind: mail.AddrSession, ID: "p"}, Kind: mail.KindNotify, Mode: mail.ModeNotice, Body: "[会话 session:ag-1（main）这一轮结束：done；条目 e-42]\n做完了"})
 	admitEnvelope(t, r.db, "p", mail.Envelope{ID: "sd-1", From: mail.Address{Kind: mail.AddrSession, ID: "ag-2"},
-		To: mail.Address{Kind: mail.AddrSession, ID: "p"}, Kind: mail.KindNotify, Mode: mail.ModeNotice,
-		Caps: []string{}, Body: "顺便说一句"})
+		To: mail.Address{Kind: mail.AddrSession, ID: "p"}, Kind: mail.KindNotify, Mode: mail.ModeNotice, Body: "顺便说一句"})
 	if err := hd.Do(Command{Kind: Deliver}); err != nil {
 		t.Fatal(err)
 	}

@@ -10,7 +10,7 @@ import (
 // 组件登记内置会话配置：装配后能经 TemplateResolver 按名取到，ref 是内容哈希。
 func TestRegistrarTemplate(t *testing.T) {
 	p := reg(t, "tpl", &fake{setup: func(cx *Registrar) error {
-		cx.Template(sessioncfg.Config{Name: "x", Description: "测试"})
+		cx.Template(sessioncfg.Config{Name: "x"})
 		return nil
 	}})
 	asm, err := Assemble(Spec{Plugins: entries(p)})

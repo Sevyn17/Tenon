@@ -5,8 +5,7 @@ package sessions
 //
 // 三个工具从会话开始就在清单里（不按层级增减，避免改工具清单伤前缀缓存）；层级与范围在执行时校验并返回原因。
 // 投递只沿创建链：目标是本会话派出的会话（creator_session == 本会话），或本会话的创建者。第二层只能回复创建者。
-// 信走本会话发件箱（随检查点落库、提交后派发）：caps 为本会话这一轮的有效权限，收件方本轮与之求交，不能借道升级；
-// budget_ref 用本回合的账（链根的账沿链传下来）；origin 标 external，收件方按不可信内容渲染、不当用户指令。
+// 信走本会话发件箱（随检查点落库、提交后派发）；origin 标 external，收件方按不可信内容渲染、不当用户指令。
 
 import (
 	"context"
@@ -194,7 +193,7 @@ func sendTool(h *host.Host, lim *limiter) *toolhub.Tool {
 			} else {
 				env.Kind, env.Mode = mail.KindNotify, mail.ModeNotice
 			}
-			ag.Stamp(&env)                   // from、hop、trace、caps（本轮有效权限）、budget_ref
+			ag.Stamp(&env)                   // from、hop、trace、origin
 			env.Origin = mail.OriginExternal // 收件方按不可信内容渲染（Stamp 写的是 agent）
 			if err := env.Normalize(); err != nil {
 				return toolhub.Failf("信封不合法：%v", err), nil

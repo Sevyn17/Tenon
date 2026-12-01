@@ -2,12 +2,9 @@ package host
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"strings"
 	"time"
 
@@ -17,16 +14,6 @@ import (
 	"github.com/Sevyn17/tenon/runtime/session"
 	"github.com/Sevyn17/tenon/runtime/store"
 )
-
-// agentSessionID 不带会话键的 agent: 投递所建会话的 id：由（定义, 创建者, 信封 id）确定，重投得到同一个 id（P1-17）。
-// AgentSessionID 投给 agent:<def> 的第一封信（不带会话键）落进的会话 id：由（定义, 创建者, 信封 id）确定。
-// SDK 用它在投递之前就订阅这个会话的事件（流式输出一个字都不漏）。
-func AgentSessionID(def, creator, envID string) string { return agentSessionID(def, creator, envID) }
-
-func agentSessionID(def, creator, envID string) string {
-	sum := sha256.Sum256([]byte(def + "\x00" + creator + "\x00" + envID))
-	return "ag-" + hex.EncodeToString(sum[:16])
-}
 
 // ErrSessionNotFound 会话地址只投不建（13 13.3：查不到就拒绝，不自动新建）。
 var ErrSessionNotFound = errors.New("host: 会话不存在")
@@ -49,15 +36,15 @@ func (h *Host) maxHop() int {
 }
 
 // Deliver 投递一封来自入口（人 / 应用 / 组件）的信封（13 13.3）：session: 只查不建；
-// agent: 带 key 时查或建（B19）；human: 发布给界面。
+// human: 发布给界面；其余地址类型交给登记的地址解析方（AddressResolver）。
 //
 // 内核字段一律由内核写（09 9.6 D2，调用方传入的值忽略）：hop 从 0 起算，trace 新分配，
-// caps 清空（入口不收窄、也不能放宽），origin 只能降不能升（组件发来的最高是 agent）。
+// origin 只能降不能升（组件发来的最高是 agent）。
 // 会话之间的转发（发件箱）保留链上已有的内核字段，见 deliverQueued。
 //
 // 返回前信封已落 inbox（幂等：同 id 只算一次）；回合中到达的 wake 会在下一次调模型前合并插入。
 func (h *Host) Deliver(ctx context.Context, env mail.Envelope) error {
-	env.Hop, env.Trace, env.Caps = 0, "", nil
+	env.Hop, env.Trace = 0, ""
 	if env.From.Kind == mail.AddrComponent && env.Origin != mail.OriginExternal {
 		env.Origin = mail.OriginAgent // 组件不能自称 human
 	}
@@ -89,13 +76,12 @@ func newSessionOrigin(env mail.Envelope) string {
 
 // DeliverRemote 入站远端信封的投递入口（T6a，08 8.3 / 8.5）。
 //
-// 与 Deliver（本机入口）的区别：跨机器来的信封是触发链上的一环，caps 与 hop 必须**沿链保留**
-// （Deliver 会把它们清成入口语义：caps=nil、hop=0，那等于远端提权）。这里只做安全归一：
+// 与 Deliver（本机入口）的区别：跨机器来的信封是触发链上的一环，hop 必须**沿链保留**
+// （Deliver 会把它清成 0，远端就能借此绕过跳数上限）。这里只做安全归一：
 //   - from 不能是 human（远端不能冒充本地已鉴权用户）；
 //   - origin 强制 external（跨机器内容一律不可信，不能被对端声明成可信）；
 //   - from=component 降级：远端不能声称自己是本地组件（否则 guardContact 对 component 无条件放行），
 //     把对端声称的身份记进 Via，From 归一成 component:remote；
-//   - caps 保留（发送方内核写入的授权范围），由本端在会话打开时与接收方有效权限求交；
 //   - hop 保留并加一（由 deliver 统一加）。
 func (h *Host) DeliverRemote(ctx context.Context, env mail.Envelope) error {
 	if env.From.Kind == mail.AddrHuman {
@@ -120,8 +106,8 @@ func (h *Host) DeliverRemote(ctx context.Context, env mail.Envelope) error {
 // 沿链保留，只在这里继续加跳数。
 //
 // 内核字段的写入点是 agent.Agent.Outbound（runtime/agent/hostapi.go）：它按本回合的
-// TurnOrigin 盖 hop，按当前 TraceID 盖 trace，按有效权限盖 caps，然后入发件箱。
-// 这里只补负跳数归零，不重算——重算会把发送方的授权范围与 trace 抹掉。
+// TurnOrigin 盖 hop，按当前 TraceID 盖 trace，然后入发件箱。
+// 这里只补负跳数归零，不重算——重算会把发送方的跳数与 trace 抹掉。
 func (h *Host) deliverQueued(ctx context.Context, env mail.Envelope) error {
 	if env.Hop < 0 {
 		env.Hop = 0
@@ -180,249 +166,158 @@ func (h *Host) deliverCore(ctx context.Context, env mail.Envelope) error {
 	switch env.To.Kind {
 	case mail.AddrSession:
 		return h.deliverSession(ctx, env)
-	case mail.AddrAgent:
-		return h.deliverAgent(ctx, env)
 	case mail.AddrHuman:
 		return h.deliverHuman(ctx, env)
-	case mail.AddrRemote:
-		return h.deliverRemote(ctx, env)
+	case mail.AddrComponent:
+		return fmt.Errorf("%w：%s", ErrUnsupportedAddr, env.To.String())
 	default:
+		return h.deliverResolved(ctx, env)
+	}
+}
+
+// AddressResolver 地址解析钩子（Mortise docs/89 §1.5、§3.2）：内核只认 session:、human:、component:，
+// 其余地址类型交给产品登记的解析方。返回值有三种：
+//   - sessionID 非空、newDef 为空：投到这个已有会话（不存在报 ErrSessionNotFound）；
+//   - newDef 非空：会话 sessionID（空 = 内核生成 ag-<随机>）不存在时按定义 newDef 新建（配置经 sessioncfg.Resolver），
+//     再投进去。新会话的创建者是发信的 human（其余来源为空），会话键是 env.Key；
+//   - 都为空且没有错误：解析方已自行处理（如转发到别的机器），内核不再投递。
+//
+// 新建时遇到 store.ErrConflict（另一路同时建了同一个会话）内核会再调一次解析方，让它查回那个会话。
+// 跳数在调用解析方之前已经检查过；解析方要新建特别的会话（如固定创建者）时自己调 Host.CreateWith，再返回会话 id。
+type AddressResolver func(ctx context.Context, addr mail.Address, env mail.Envelope) (sessionID string, newDef string, err error)
+
+// RegisterAddress 登记一种地址类型的解析方（装配期调用）。session / human / component 是内核地址，不能登记。
+func (h *Host) RegisterAddress(kind string, r AddressResolver) error {
+	switch kind {
+	case "", mail.AddrSession, mail.AddrHuman, mail.AddrComponent:
+		return fmt.Errorf("host: %q 是内核地址，不能登记解析方", kind)
+	}
+	if r == nil {
+		return errors.New("host: 地址解析方为空")
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.addrs == nil {
+		h.addrs = map[string]AddressResolver{}
+	}
+	if _, dup := h.addrs[kind]; dup {
+		return fmt.Errorf("host: 地址类型 %q 已登记", kind)
+	}
+	h.addrs[kind] = r
+	return nil
+}
+
+func (h *Host) addressResolver(kind string) AddressResolver {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.addrs[kind]
+}
+
+// deliverResolved 投给产品登记的地址类型：问解析方要会话，要求新建时按定义建好再投。
+func (h *Host) deliverResolved(ctx context.Context, env mail.Envelope) error {
+	r := h.addressResolver(env.To.Kind)
+	if r == nil {
 		return fmt.Errorf("%w：%s", ErrUnsupportedAddr, env.To.String())
 	}
-}
-
-// RemoteSender 出站传输（T6a）：把信封发到对端 host。由应用/transport 实现并注入 Host.Remote。
-type RemoteSender interface {
-	Send(ctx context.Context, host string, env mail.Envelope) error
-}
-
-// Card 一份配置的公开名片（T6a，供远端发现）：只有名字、描述、工具白名单，不导提示词与组件配置。
-// 随 agent: 路由留在内核，K5 路由迁到产品层时一起迁走（docs/89 §3.1）。
-type Card struct {
-	ID          string   `json:"id"`
-	Description string   `json:"description,omitempty"`
-	Tools       []string `json:"tools,omitempty"` // 空 = 不限，不列
-}
-
-// AgentCard 取某配置的公开名片（T6a）。配置经 Resolver 取得。
-func (h *Host) AgentCard(name string) (Card, error) {
-	if h.Definitions == nil {
-		return Card{}, fmt.Errorf("host: 没有配置来源")
-	}
-	cfg, _, err := h.Definitions.Resolve(context.Background(), name)
-	if err != nil {
-		return Card{}, fmt.Errorf("host: 取配置 %s：%w", name, err)
-	}
-	c := Card{ID: name, Description: cfg.Description}
-	if len(cfg.Tools) > 0 {
-		c.Tools = append([]string(nil), cfg.Tools...)
-	}
-	return c, nil
-}
-
-// deliverRemote 投给远端（T6a）：交给宿主注明的出站传输（Host.Remote）。没配返回不支持。
-// caps 已由发送会话写入，接收方再与自身权限求交；联系名单/权限在接收方照常生效。
-func (h *Host) deliverRemote(ctx context.Context, env mail.Envelope) error {
-	if h.Remote == nil {
-		return fmt.Errorf("%w：%s（未配置出站传输）", ErrUnsupportedAddr, env.To.String())
-	}
-	return h.Remote.Send(ctx, env.To.Host, env)
-}
-
-// DeliverAgent 入口投递给 agent:<定义名>，返回信封落进的会话 id；bizMeta 非空时写进新建会话的业务 meta。
-// 与 Deliver 同一套入口规则与守卫（会话打开守卫、投递守卫、联系名单）。SDK 的 Ask 走这里
-// （2026-11-04 审查 P1-24：原先 Ask 自己建会话、直接 Send，绕开了守卫，每次还构造两次会话）。
-func (h *Host) DeliverAgent(ctx context.Context, env mail.Envelope, bizMeta json.RawMessage) (string, error) {
-	env.Hop, env.Trace, env.Caps = 0, "", nil
-	if env.From.Kind == mail.AddrComponent && env.Origin != mail.OriginExternal {
-		env.Origin = mail.OriginAgent
-	}
-	env.SessionOrigin = h.sessionOrigin(env)
-	if env.To.Kind != mail.AddrAgent {
-		return "", fmt.Errorf("%w：DeliverAgent 只投 agent: 地址，得 %s", mail.ErrInvalid, env.To)
-	}
-	if err := env.Normalize(); err != nil {
-		return "", err
-	}
-	env.Trace = mail.NewID()
-	env.Hop++
-	return h.deliverAgentID(ctx, env, bizMeta)
-}
-
-// deliverAgent 投给 agent:<定义名>：带 key 时按（定义, 创建者, key）查或建会话（B19）。
-func (h *Host) deliverAgent(ctx context.Context, env mail.Envelope) error {
-	_, err := h.deliverAgentID(ctx, env, nil)
-	return err
-}
-
-// deliverAgentID 同 deliverAgent，返回落进的会话 id；bizMeta 只在新建会话时写入。
-func (h *Host) deliverAgentID(ctx context.Context, env mail.Envelope, bizMeta json.RawMessage) (string, error) {
-	creator := ""
-	if env.From.Kind == mail.AddrHuman {
-		creator = env.From.ID
-	}
-	// 常驻定义（T5a）：固定会话 id resident:<租户>/<名字>，唯一性靠 id，不用会话键。
-	// 查到就投、查不到就建；不回收；创建者记 system:<租户>。
-	if h.isResident(env.To.ID) {
-		return h.deliverResident(ctx, env, bizMeta)
-	}
-	if env.Key != "" {
-		id, err := h.DB.FindSessionByKey(ctx, env.To.ID, creator, env.Key)
-		if err == nil {
+	for attempt := 0; ; attempt++ {
+		id, def, err := r(ctx, env.To, env)
+		if err != nil {
+			return err
+		}
+		if id == "" && def == "" {
+			return nil // 解析方已自行处理
+		}
+		if def == "" {
 			env.To = mail.Address{Kind: mail.AddrSession, ID: id}
-			return id, h.deliverSession(ctx, env)
+			return h.deliverSession(ctx, env)
 		}
-		if !errors.Is(err, store.ErrNotFound) {
-			return "", err
+		if id == "" {
+			id = "ag-" + NewItemID()
 		}
-	}
-	// 新建会话前守卫（08 8.1）：可联系名单、所属树深度等由组件规则表达。
-	if v, why := h.evalGuard(ctx, component.GuardRequest{Point: component.GuardSessionOpen, Envelope: &env, Agent: env.To.ID}); v == component.Deny {
-		h.guardDenied(env, "", why, "agent", env.To.ID)
-		return "", fmt.Errorf("%w: %s", ErrNotAllowed, why)
-	}
-	// 联系名单与投递守卫在建会话之前就过一遍（C7）：新会话的创建者就是本信的发送者，
-	// 按它算一遍 deliverSession 会做的检查——被拒的信不该留下一个已经打开的空会话。
-	id := "ag-" + NewItemID()
-	if env.Key == "" {
-		// 不带会话键：会话 id 由（定义, 创建者, 信封 id）确定。发件箱是至少一次投递，重试拿到同一个 id，
-		// 已建好的会话直接投（inbox 按信封 id 幂等），不再重复建会话（2026-11-04 审查 P1-17）。
-		id = agentSessionID(env.To.ID, creator, env.ID)
-		noEntries := math.MaxInt // 只读会话行，不读条目
-		if l, err := h.DB.Load(ctx, id, &noEntries); err == nil {
-			if l.Meta.AgentID != env.To.ID {
-				return "", fmt.Errorf("host: 会话 %s 已存在且不是 %s 的会话", id, env.To.ID)
+		// 确定 id 的会话已建好（发件箱至少一次投递的重投）：直接投，inbox 按信封 id 幂等。
+		if l, err := h.head(ctx, id); err == nil {
+			if l.Meta.AgentID != def {
+				return fmt.Errorf("host: 会话 %s 已存在且不是 %s 的会话", id, def)
 			}
 			env.To = mail.Address{Kind: mail.AddrSession, ID: id}
-			return id, h.deliverSession(ctx, env)
+			return h.deliverSession(ctx, env)
 		} else if !errors.Is(err, store.ErrNotFound) {
-			return "", err
+			return err
 		}
-	}
-	meta := store.SessionMeta{ID: id, AgentID: env.To.ID, Creator: creator, SessionKey: env.Key, Origin: newSessionOrigin(env), Meta: bizMeta, Workdir: h.Workspace}
-	probe := env
-	probe.To = mail.Address{Kind: mail.AddrSession, ID: id}
-	verdict, reason := h.evalGuard(ctx, component.GuardRequest{Point: component.GuardDeliver, Envelope: &probe})
-	if verdict == component.Deny {
-		h.guardDenied(env, "", reason)
-		return "", fmt.Errorf("%w: %s", ErrNotAllowed, reason)
-	}
-	if err := guardContact(probe, meta, verdict == component.Allow); err != nil {
-		h.guardDenied(env, "", err.Error())
-		return "", err
-	}
-	pre := func(ag *agent.Agent, cfg *session.Config) error {
-		if ag.Cfg != nil {
-			meta.AgentID, meta.ConfigRef = ag.Cfg.Name, ag.CfgRef
+		creator := ""
+		if env.From.Kind == mail.AddrHuman {
+			creator = env.From.ID
 		}
-		_, err := ag.OpenAs(ctx, cfg, meta)
-		return err
-	}
-	if _, err := h.open(ctx, id, env.To.ID, h.New, pre); err != nil {
-		// 并发建同键：唯一约束冲突后重查一次再投（13 13.3 B19）。
-		if env.Key != "" && errors.Is(err, store.ErrConflict) {
-			if sid, ferr := h.DB.FindSessionByKey(ctx, env.To.ID, creator, env.Key); ferr == nil {
-				env.To = mail.Address{Kind: mail.AddrSession, ID: sid}
-				return sid, h.deliverSession(ctx, env)
-			}
+		probe := env
+		_, err = h.CreateWith(ctx, CreateOptions{ID: id, Def: def, Creator: creator, Key: env.Key,
+			Origin: newSessionOrigin(env), Envelope: &probe})
+		if errors.Is(err, store.ErrConflict) && attempt == 0 {
+			continue // 并发同建：再解析一次，查回另一路建好的会话
 		}
-		// 同一封信并发重投：另一路已建好确定 id 的会话，转投过去。
-		if env.Key == "" && errors.Is(err, store.ErrConflict) {
-			env.To = mail.Address{Kind: mail.AddrSession, ID: id}
-			return id, h.deliverSession(ctx, env)
-		}
-		return "", err
-	}
-	env.To = mail.Address{Kind: mail.AddrSession, ID: id}
-	return id, h.deliverSession(ctx, env)
-}
-
-// isResident 某个定义名是否是常驻定义（T5a）。没配定义来源时返回 false。
-func (h *Host) isResident(name string) bool {
-	if h.Definitions == nil {
-		return false
-	}
-	// 缓存：定义来源在装配期确定、运行期不变，按名缓存避免每次投递都全量 List + Load（热路径）。
-	h.residentMu.Lock()
-	if v, ok := h.resident[name]; ok {
-		h.residentMu.Unlock()
-		return v
-	}
-	h.residentMu.Unlock()
-	res := h.lookupResident(name)
-	h.residentMu.Lock()
-	if h.resident == nil {
-		h.resident = map[string]bool{}
-	}
-	h.resident[name] = res
-	h.residentMu.Unlock()
-	return res
-}
-
-// lookupResident 真正查一次定义来源：该名字的定义是否 resident。
-func (h *Host) lookupResident(name string) bool {
-	cfg, _, err := h.Definitions.Resolve(context.Background(), name)
-	if err != nil {
-		return false
-	}
-	return cfg.Resident
-}
-
-// residentSessionID 常驻定义的固定会话 id：resident:<租户>/<名字>。唯一性靠这个 id，不走会话键。
-func residentSessionID(name string) string { return "resident:" + store.Tenant + "/" + name }
-
-// deliverResident 投给常驻定义（T5a / D6）：固定 id 查到就投、查不到就建。创建者记 system:<租户>；
-// 不回收（不参与休眠回收）；进程重启后由 Open 兜底扫描按待处理信封决定是否唤醒。
-func (h *Host) deliverResident(ctx context.Context, env mail.Envelope, bizMeta json.RawMessage) (string, error) {
-	id := residentSessionID(env.To.ID)
-	noEntries := math.MaxInt
-	if l, err := h.DB.Load(ctx, id, &noEntries); err == nil {
-		if l.Meta.AgentID != env.To.ID {
-			return "", fmt.Errorf("host: 常驻会话 %s 已存在且不是 %s 的会话", id, env.To.ID)
+		if err != nil {
+			return err
 		}
 		env.To = mail.Address{Kind: mail.AddrSession, ID: id}
-		return id, h.deliverSession(ctx, env)
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return "", err
+		return h.deliverSession(ctx, env)
 	}
-	// 建会话前守卫（与 deliverAgentID 同）。
-	if v, why := h.evalGuard(ctx, component.GuardRequest{Point: component.GuardSessionOpen, Envelope: &env, Agent: env.To.ID}); v == component.Deny {
-		h.guardDenied(env, "", why, "agent", env.To.ID)
-		return "", fmt.Errorf("%w: %s", ErrNotAllowed, why)
+}
+
+// CreateOptions 按定义新建一个会话（CreateWith）。
+type CreateOptions struct {
+	ID      string // 必填
+	Def     string // 定义名（配置经 sessioncfg.Resolver）；空 = 无定义会话
+	Creator string // 创建者（人）；空 = 不限本机 human 投递
+	Key     string // 会话键；空 = 不带
+	// Origin 会话行 origin：过渡字段，随会话行 origin 在 K6 删，新代码不要依赖它。空 = agent。
+	Origin  string
+	BizMeta json.RawMessage
+	// Envelope 非空时，建会话前按这封信（收件人改成新会话）过会话打开守卫、投递守卫与联系检查，被拒不留下空会话。
+	Envelope *mail.Envelope
+}
+
+// CreateWith 按 o 新建会话并打开（不投信）。会话已存在返回 store.ErrConflict。
+func (h *Host) CreateWith(ctx context.Context, o CreateOptions) (Handle, error) {
+	if o.ID == "" {
+		return Handle{}, errors.New("host: CreateWith 缺会话 id")
 	}
-	meta := store.SessionMeta{ID: id, AgentID: env.To.ID, Creator: "system:" + store.Tenant,
-		SessionKey: "", Origin: "agent", Meta: bizMeta, Workdir: h.Workspace}
-	probe := env
-	probe.To = mail.Address{Kind: mail.AddrSession, ID: id}
-	verdict, reason := h.evalGuard(ctx, component.GuardRequest{Point: component.GuardDeliver, Envelope: &probe})
-	if verdict == component.Deny {
-		h.guardDenied(env, "", reason)
-		return "", fmt.Errorf("%w: %s", ErrNotAllowed, reason)
+	if ok, err := h.DB.Exists(ctx, o.ID); err != nil {
+		return Handle{}, err
+	} else if ok {
+		return Handle{}, fmt.Errorf("%w: 会话 %s 已存在", store.ErrConflict, o.ID)
 	}
-	// 常驻会话谁能联系只看 agent: 的定义守卫（上面 GuardSessionOpen / 这里 GuardDeliver），
-	// 创建者是 system:<租户>，不能拿「是不是创建者」拦人（T5a / 08 8.3）。
-	if err := guardContact(probe, meta, true); err != nil {
-		h.guardDenied(env, "", err.Error())
-		return "", err
+	origin := o.Origin
+	if origin == "" {
+		origin = "agent"
 	}
-	pre := func(ag *agent.Agent, cfg *session.Config) error {
+	meta := store.SessionMeta{ID: o.ID, AgentID: o.Def, Creator: o.Creator, SessionKey: o.Key, Origin: origin,
+		Meta: o.BizMeta, Workdir: h.Workspace}
+	if o.Envelope != nil {
+		env := *o.Envelope
+		if v, why := h.evalGuard(ctx, component.GuardRequest{Point: component.GuardSessionOpen, Envelope: &env, Agent: o.Def}); v == component.Deny {
+			h.guardDenied(env, "", why, "agent", o.Def)
+			return Handle{}, fmt.Errorf("%w: %s", ErrNotAllowed, why)
+		}
+		env.To = mail.Address{Kind: mail.AddrSession, ID: o.ID}
+		verdict, reason := h.evalGuard(ctx, component.GuardRequest{Point: component.GuardDeliver, Envelope: &env})
+		if verdict == component.Deny {
+			h.guardDenied(env, "", reason)
+			return Handle{}, fmt.Errorf("%w: %s", ErrNotAllowed, reason)
+		}
+		if err := guardContact(env, meta, verdict == component.Allow); err != nil {
+			h.guardDenied(env, "", err.Error())
+			return Handle{}, err
+		}
+	}
+	return h.open(ctx, o.ID, o.Def, h.New, func(ag *agent.Agent, cfg *session.Config) error {
 		if ag.Cfg != nil {
 			meta.AgentID, meta.ConfigRef = ag.Cfg.Name, ag.CfgRef
 		}
 		_, err := ag.OpenAs(ctx, cfg, meta)
 		return err
-	}
-	if _, err := h.open(ctx, id, env.To.ID, h.New, pre); err != nil {
-		// 并发建同一常驻会话：另一路已建好，转投过去（inbox 按信封 id 幂等）。
-		if errors.Is(err, store.ErrConflict) {
-			env.To = mail.Address{Kind: mail.AddrSession, ID: id}
-			return id, h.deliverSession(ctx, env)
-		}
-		return "", err
-	}
-	env.To = mail.Address{Kind: mail.AddrSession, ID: id}
-	return id, h.deliverSession(ctx, env)
+	})
 }
+
+// DeliverText 以本机用户身份给会话投一条文本。
 func (h *Host) DeliverText(ctx context.Context, sessionID, from, text string) error {
 	return h.Deliver(ctx, mail.Envelope{
 		From:   mail.Address{Kind: mail.AddrHuman, ID: from},
@@ -451,9 +346,8 @@ func (h *Host) deliverSession(ctx context.Context, env mail.Envelope) error {
 		h.guardDenied(env, id, reason)
 		return fmt.Errorf("%w: %s", ErrNotAllowed, reason)
 	}
-	// 常驻会话（T5a）：谁能联系只看 agent: 定义守卫，创建者是 system:<租户>，不按「是否创建者」拦。
 	// 创建链（Mortise docs/76 C2）：派出方给自己派出的会话投信、被派会话回投创建者，沿创建链放行。
-	allowContact := verdict == component.Allow || strings.HasPrefix(id, "resident:") || h.chainContact(ctx, env, l.Meta, id)
+	allowContact := verdict == component.Allow || h.chainContact(ctx, env, l.Meta, id)
 	if err := guardContact(env, l.Meta, allowContact); err != nil {
 		h.guardDenied(env, id, err.Error())
 		return err
@@ -614,7 +508,7 @@ func parseEnvelope(it store.InboxItem) (mail.Envelope, bool) {
 	return e, true
 }
 
-// itemSubject 信封的权限主体（from + budget_ref）；非信封项返回空。
+// itemSubject 信封的合并主体（发送方）；非信封项返回空。
 func itemSubject(it store.InboxItem) string {
 	if e, ok := parseEnvelope(it); ok {
 		return e.Subject()
@@ -742,12 +636,13 @@ func envelopeMeta(e mail.Envelope, untrusted bool) map[string]any {
 	if e.From.Kind != "" {
 		m[session.MetaFrom] = e.From.ID
 		switch e.From.Kind {
-		case mail.AddrAgent:
-			m[session.MetaSource] = "agent"
+		case mail.AddrHuman:
 		case mail.AddrComponent:
 			m[session.MetaSource] = "component"
 		case mail.AddrSession: // session_send 投来的消息（docs/76 C3b）：前端按来源会话显示
 			m[session.MetaSource] = "session"
+		default: // 产品登记的地址类型发来的信
+			m[session.MetaSource] = "agent"
 		}
 	}
 	if untrusted {
@@ -844,67 +739,9 @@ func batchHop(items []store.InboxItem) int {
 	return hop
 }
 
-// batchBudgetRef 一批信封的预算账（08 8.4）：取第一封带 budget_ref 的（一轮只合并同一主体，
-// 主体 = from + budget_ref，故同批的 budget_ref 相同）。都没有返回空。
-// batchBudgetRef 本批信封的预算账。**跨机器触发的回合不在这里记账**（08 8.4「记账按触发」：
-// 远端信封引起的工作记在发送方账上，接收方若也记就是重复计费）。所以只取本机来源的信封：
-// from 是 human（本地用户）或 component（本地组件）。远端信封经 DeliverRemote 投递时 from 被归一成
-// component:remote，据此识别。
-func batchBudgetRef(items []store.InboxItem) string {
-	for _, it := range items {
-		e, ok := parseEnvelope(it)
-		if !ok || e.BudgetRef == "" {
-			continue
-		}
-		if isRemoteOrigin(e) {
-			continue // 远端触发：记账归发送方
-		}
-		return e.BudgetRef
-	}
-	return ""
-}
-
 // isRemoteOrigin 这封信封是否来自远端（跨机器）。DeliverRemote 把远端 from 归一成 component:remote。
 func isRemoteOrigin(e mail.Envelope) bool {
 	return e.From.Kind == mail.AddrComponent && e.From.ID == "remote"
-}
-
-// batchCaps 一批信封的 caps 交集（信封 caps 已是触发链上的交集；不同发送方再取交集）。// nil = 不限（该封没有收紧）；空集 = 一个都不许，参与求交。返回拷贝，避免调用方改到信封数据。
-func batchCaps(items []store.InboxItem) []string {
-	var out []string
-	for _, it := range items {
-		e, ok := parseEnvelope(it)
-		if !ok || e.Caps == nil {
-			continue
-		}
-		out = intersectCaps(out, e.Caps)
-	}
-	return out
-}
-
-// intersectCaps 两个授权范围的交集；nil 表示不限。交集为空时返回非 nil 的空集（一个都不许），
-// 不能退化成 nil——那会把「两边没有共同工具」变成「不限」。
-func intersectCaps(a, b []string) []string {
-	if a == nil {
-		if b == nil {
-			return nil
-		}
-		return append([]string{}, b...)
-	}
-	if b == nil {
-		return append([]string{}, a...)
-	}
-	keep := make(map[string]bool, len(b))
-	for _, s := range b {
-		keep[s] = true
-	}
-	out := []string{}
-	for _, s := range a {
-		if keep[s] {
-			out = append(out, s)
-		}
-	}
-	return out
 }
 
 // guardContact 实现 08 D4 的联系名单第一版：创建者本人、登记组件（经 Mailer，

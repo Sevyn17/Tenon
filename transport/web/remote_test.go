@@ -23,7 +23,7 @@ func TestRemoteRoundTrip(t *testing.T) {
 	c := &RemoteClient{Token: "t0ken"}
 	err := c.Send(context.Background(), srv.URL, mail.Envelope{
 		From:   mail.Address{Kind: mail.AddrComponent, ID: "peer"},
-		To:     mail.Address{Kind: mail.AddrRemote, Host: srv.URL, ID: "worker"},
+		To:     mail.Address{Kind: "remote", ID: "peer/agent:worker"},
 		Kind:   mail.KindRequest,
 		Mode:   mail.ModeWake,
 		Origin: mail.OriginExternal,
@@ -32,7 +32,7 @@ func TestRemoteRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("出站投递：%v", err)
 	}
-	if got.Body != "hello" || got.To.ID != "worker" {
+	if got.Body != "hello" || got.To != (mail.Address{Kind: "remote", ID: "peer/agent:worker"}) {
 		t.Fatalf("入站收到 %+v", got)
 	}
 }
@@ -44,7 +44,7 @@ func TestRemoteRejectsHumanFrom(t *testing.T) {
 	c := &RemoteClient{}
 	err := c.Send(context.Background(), srv.URL, mail.Envelope{
 		From: mail.Address{Kind: mail.AddrHuman, ID: "u1"},
-		To:   mail.Address{Kind: mail.AddrRemote, Host: srv.URL, ID: "worker"},
+		To:   mail.Address{Kind: "remote", ID: "peer/agent:worker"},
 		Kind: mail.KindRequest, Body: "spoof",
 	})
 	if err == nil {
@@ -60,7 +60,7 @@ func TestRemotePropagatesError(t *testing.T) {
 	c := &RemoteClient{}
 	err := c.Send(context.Background(), srv.URL, mail.Envelope{
 		From: mail.Address{Kind: mail.AddrComponent, ID: "peer"},
-		To:   mail.Address{Kind: mail.AddrRemote, Host: srv.URL, ID: "worker"},
+		To:   mail.Address{Kind: "remote", ID: "peer/agent:worker"},
 		Kind: mail.KindRequest, Body: "x",
 	})
 	if err == nil {

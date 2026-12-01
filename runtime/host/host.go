@@ -24,7 +24,6 @@ import (
 	"github.com/Sevyn17/tenon/runtime/bus"
 	"github.com/Sevyn17/tenon/runtime/component"
 	"github.com/Sevyn17/tenon/runtime/session"
-	"github.com/Sevyn17/tenon/runtime/sessioncfg"
 	"github.com/Sevyn17/tenon/runtime/store"
 )
 
@@ -158,22 +157,13 @@ type Host struct {
 	// 非空时拒绝打开属于别的工作区的会话——会话的工具在本宿主的工作目录里执行，开错了就是在别的项目里读写。
 	// 空 = 不区分工作区。
 	Workspace string
-	// Definitions 会话配置来源（docs/89 §1.5 Resolver）：agent: 路由查常驻与名片用（K5 随路由迁出）。
-	// nil = 不查（按非常驻处理）。
-	Definitions sessioncfg.Resolver
+
 	// SessionOrigins 组件发信可请求的会话 origin 白名单（mail.Envelope.SessionOrigin，如 review）。
 	// 空 = 一律不认，按 agent 建会话。内置 origin（new / fork / side / subagent / member / agent）不应放进来。
 	SessionOrigins []string
 	// defaultDef 新建顶层会话没给定义名时用的定义（Open 新建、Create 的 def 为空）；空 = 无定义会话。
 	// 只作用于新建：已有会话按会话行里记的定义名恢复，不受它影响。运行期可改（用户切换默认智能体），经 DefaultDef / SetDefaultDef 读写。
 	defaultDef atomic.Value // string
-	// resident / residentMu 常驻判定缓存（定义来源运行期不变，避免每次投递全量 List）。
-	residentMu sync.Mutex
-	resident   map[string]bool
-	// Remote 出站传输（T6a）：投 remote:<host>/agent:<名> 时用它。nil = 不支持远端。
-	Remote RemoteSender
-	// DefaultBudget 宿主级预算上限（token；0 = 不限）。会话没配 [use.budget] 时用它兜底。
-	DefaultBudget uint64
 
 	// Holder 本实例的租约持有者标识（空 = 首次打开时按实例生成）。
 	// 同一存储上两个 Host 打开同一会话会互相抢租约，旧持有者的写入被存储拒绝（02 2.2 fencing）。
@@ -218,6 +208,8 @@ type Host struct {
 
 	mu     sync.Mutex
 	actors map[string]*actor
+	// addrs 产品登记的地址解析方（RegisterAddress，docs/89 §3.2）：地址类型 → 解析方。同受 mu 保护。
+	addrs map[string]AddressResolver
 	// spawnOpts 正在新建的子会话的按次覆盖（SpawnWith → SpawnOptionsFor，K5）。同受 mu 保护。
 	spawnOpts map[string]SpawnOptions
 	// pendingCreator 正在由 StartSession 新建的会话 → 派出方（docs/76 C2）。同受 mu 保护。
@@ -527,7 +519,6 @@ func (h *Host) open(ctx context.Context, id, def string, f Factory, pre func(*ag
 	}
 	ag.Epoch = epoch
 	a.epoch, a.holder = epoch, holder
-	ag.InstallCapsGuard() // 信封 caps 交集限制本轮可调用的工具（T3）
 	// 上次进程留下的未结束交互：等它的人已经不在了，标为 voided（恢复的工具调用会重新询问，06 10.6）。
 	h.voidStale(ctx, id)
 	go a.run()
@@ -625,15 +616,10 @@ type actor struct {
 	turnQueued map[string]bool
 	// claimed 已被 drainInbox 认领、正要开回合的排队项（M12 协议T20，queue.go）：之后的 Unqueue 失败。受 mu 保护。
 	claimed map[string]bool
-	// turnCaps 是本轮的工具授权范围（信封 caps 交集）：turn 开始时设给 agent，结束时清空。
-	turnCaps []string
-	// turnBudgetRef 是本轮的预算账（信封 budget_ref，取本批主触发者）：turn 开始时设，结束时按本回合
-	// 用量记账（08 8.4）。
-	turnBudgetRef string
-	// turnCorr / turnFrom 本轮由会话信封触发时，那封信的 corr 与发件会话 id（docs/76 C2 回投判定）。只在 actor 协程里读写。
+	// turnCorr / turnFrom 本轮由会话信封触发时，那封信的 corr 与发件会话 id（docs/76 C2 回投判定，K6 随 collab 迁出）。只在 actor 协程里读写。
 	turnCorr, turnFrom string
-	// budgetedTurn 已记账的回合号：同一回合重跑（TreePolicy=restart）不重复记账（进程内去重）。
-	budgetedTurn uint32
+	// usageTurn 已发过 usage 事件的回合号：同一回合重跑（TreePolicy=restart）不重复发（进程内去重）。
+	usageTurn uint32
 	// steered 本回合已受理的插话 client_id（protocol 2 steer 幂等：插话只在回合中有效，同回合重发只确认不重复插入）。只在 actor 协程里读写。
 	steered map[string]bool
 	// midInserted 本回合已经中途插入（MidInput）的 inbox 项。插入后的消费只记在下一次检查点的缓冲里，

@@ -58,7 +58,7 @@ func TestT3AcceptanceOnBothStores(t *testing.T) {
 			ctx := context.Background()
 			db := open()
 			executed := 0
-			h := acceptHost(db, &executed)
+			h := withAgentAddr(t, acceptHost(db, &executed))
 			open1 := func(id string, meta store.SessionMeta) Handle {
 				t.Helper()
 				hd, err := h.open(ctx, id, "", h.New, func(ag *agent.Agent, cfg *session.Config) error {
@@ -72,36 +72,13 @@ func TestT3AcceptanceOnBothStores(t *testing.T) {
 				return hd
 			}
 
-			// ① 低权限调高权限：high 不能执行 low 没有的工具（caps 由内核按发送会话写）。
-			low := open1("low", store.SessionMeta{Workdir: "w"})
-			high := open1("high", store.SessionMeta{ParentID: "low"})
-			if err := db.IssueCorr(ctx, store.Pending{Corr: "c-high", SessionID: "high", ReplyTo: "session:low"}); err != nil {
-				t.Fatal(err)
-			}
-			if err := low.Agent().Outbound(mail.Envelope{To: mail.Address{Kind: mail.AddrSession, ID: "high"},
-				Kind: mail.KindReply, Corr: "c-high", Caps: []string{"echo"}, Body: "tool"}); err != nil {
-				t.Fatal(err)
-			}
-			if err := low.Agent().Commit(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := h.FlushOutbox(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if err := high.Wait(); err != nil {
-				t.Fatal(err)
-			}
-			if executed != 0 || !strings.Contains(toolResults(high.Agent()), "不在本轮授权范围") {
-				t.Fatalf("① 高权限会话不应执行发送方没有的工具：executed=%d %s", executed, toolResults(high.Agent()))
-			}
-
 			// ② 伪造 / 重放的 corr 被拒。
 			s1 := open1("s1", store.SessionMeta{Workdir: "w", Creator: "u1"})
 			if err := db.IssueCorr(ctx, store.Pending{Corr: "c1", SessionID: "s1", ReplyTo: "agent:worker"}); err != nil {
 				t.Fatal(err)
 			}
 			reply := func(from string) error {
-				return h.Deliver(ctx, mail.Envelope{From: mail.Address{Kind: mail.AddrAgent, ID: from},
+				return h.Deliver(ctx, mail.Envelope{From: mail.Address{Kind: "agent", ID: from},
 					To: mail.Address{Kind: mail.AddrSession, ID: "s1"}, Kind: mail.KindReply, Corr: "c1", Body: "结果"})
 			}
 			if err := reply("other"); !errors.Is(err, store.ErrCorrRejected) {
@@ -119,8 +96,8 @@ func TestT3AcceptanceOnBothStores(t *testing.T) {
 			to := mail.Address{Kind: mail.AddrSession, ID: "s1"}
 			for _, env := range []mail.Envelope{
 				{From: mail.Address{Kind: mail.AddrHuman, ID: "u2"}, To: to, Body: "x"},
-				{From: mail.Address{Kind: mail.AddrAgent, ID: "x"}, To: to, Body: "x"},
-				{From: mail.Address{Kind: mail.AddrAgent, ID: "x"}, To: to, Corr: "made-up", Body: "x"},
+				{From: mail.Address{Kind: "agent", ID: "x"}, To: to, Body: "x"},
+				{From: mail.Address{Kind: "agent", ID: "x"}, To: to, Corr: "made-up", Body: "x"},
 			} {
 				if err := h.Deliver(ctx, env); !errors.Is(err, ErrNotAllowed) {
 					t.Fatalf("③ 应被联系名单拒绝：%+v → %v", env.From, err)
@@ -137,7 +114,7 @@ func TestT3AcceptanceOnBothStores(t *testing.T) {
 			for i := 0; i < 2; i++ {
 				go func(i int) {
 					errs <- h.Deliver(ctx, mail.Envelope{ID: fmt.Sprintf("e%d", i), From: mail.Address{Kind: mail.AddrHuman, ID: "u1"},
-						To: mail.Address{Kind: mail.AddrAgent, ID: "worker"}, Key: "k1", Body: "hi"})
+						To: mail.Address{Kind: "agent", ID: "worker"}, Key: "k1", Body: "hi"})
 				}(i)
 			}
 			for i := 0; i < 2; i++ {
@@ -149,8 +126,8 @@ func TestT3AcceptanceOnBothStores(t *testing.T) {
 				t.Fatalf("⑤ 应建出会话：%v", err)
 			}
 			list, _ := db.ListSessions(ctx, 0, 100, false)
-			if n := len(list); n != 4 { // low、high、s1 + 一个 worker 会话
-				t.Fatalf("⑤ 同一 key 应只建一个会话，会话总数 %d（期望 4）", n)
+			if n := len(list); n != 2 { // s1 + 一个 worker 会话
+				t.Fatalf("⑤ 同一 key 应只建一个会话，会话总数 %d（期望 2）", n)
 			}
 		})
 	}

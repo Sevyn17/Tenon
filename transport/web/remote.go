@@ -1,9 +1,8 @@
 package web
 
-// 远端出站传输（框架设计 08 8.x、T6a）：把信封 POST 给对端 web 服务，实现 host.RemoteSender。
+// 远端出站传输（框架设计 08 8.x、T6a）：把信封 POST 给对端 web 服务。产品登记的远端地址解析方用它出站。
 //
-// 对端复用现有入站鉴权（Authorization: Bearer 令牌 + Origin/Host 检查）；caps 由发送方内核写入，
-// 接收方再与自己权限求交。本客户端只负责传输，不做策略判断。
+// 对端复用现有入站鉴权（Authorization: Bearer 令牌 + Origin/Host 检查）。本客户端只负责传输，不做策略判断。
 
 import (
 	"bytes"
@@ -29,7 +28,7 @@ type RemoteClient struct {
 	HTTP *http.Client
 }
 
-// Send 实现 host.RemoteSender：把信封 POST 到 <host>/remote/agent:<名字>。
+// Send 把信封 POST 到 <host>/remote/<收件地址>。
 func (c *RemoteClient) Send(ctx context.Context, host string, env mail.Envelope) error {
 	if host == "" {
 		return fmt.Errorf("web: 远端地址缺 host")
@@ -70,8 +69,8 @@ func (c *RemoteClient) Send(ctx context.Context, host string, env mail.Envelope)
 // RemoteHandler 入站 handler：收远端信封，交给 deliver。
 //
 // deliver 必须是**远端入口**（`host.DeliverRemote`），不是 `host.Deliver`——后者是"本机入口"语义，
-// 会把 caps 清成 nil（= 不限）并重置 hop，远端就能借此提权。安全归一（拒绝 human、强制
-// origin=external、component 身份降级、caps/hop 沿链保留）在 `Host.DeliverRemote` 里做。
+// 会重置 hop，远端就能借此绕过跳数上限。安全归一（拒绝 human、强制
+// origin=external、component 身份降级、hop 沿链保留）在 `Host.DeliverRemote` 里做。
 // 鉴权由外层（现有 web.Server 的令牌检查）负责。
 func RemoteHandler(deliver func(ctx context.Context, env mail.Envelope) error) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -9,6 +9,8 @@ package tenon
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +23,7 @@ import (
 	"github.com/Sevyn17/tenon/runtime/host"
 	"github.com/Sevyn17/tenon/runtime/mail"
 	"github.com/Sevyn17/tenon/runtime/sessioncfg"
+	"github.com/Sevyn17/tenon/runtime/store"
 )
 
 // Session 一个会话。并发安全；同一会话同时只跑一轮（后来的 Send 排到前一轮之后）。
@@ -58,7 +61,7 @@ func (a *App) NewSession(ctx context.Context, agentName string, meta Meta) (*Ses
 	}
 	first := mail.NewID()
 	return &Session{app: a, agent: name, meta: raw, user: user, first: first,
-		id: host.AgentSessionID(name, user, first)}, nil
+		id: sessionIDFor(name, user, first)}, nil
 }
 
 // Session 按 id 找回一个已有会话（如 Reply.SessionID、上次存下的 id）。
@@ -203,16 +206,20 @@ func (s *Session) turn(ctx context.Context, text string, sink func(Event) bool) 
 
 	from := mail.Address{Kind: mail.AddrHuman, ID: s.user}
 	if !s.created {
-		id, err := a.host.DeliverAgent(ctx, mail.Envelope{ID: s.first, From: from,
-			To: mail.Address{Kind: mail.AddrAgent, ID: s.agent}, Kind: mail.KindRequest, Origin: mail.OriginHuman, Body: text}, s.meta)
-		if err != nil {
+		// 第一封信：按定义建会话（建前过会话打开守卫、投递守卫与联系检查），再投进去。会话 id 由
+		// （定义, 用户, 信封 id）确定，重试拿到同一个会话（已建好时直接投，inbox 按信封 id 幂等）。
+		env := mail.Envelope{ID: s.first, From: from, To: mail.Address{Kind: mail.AddrSession, ID: s.id},
+			Kind: mail.KindRequest, Origin: mail.OriginHuman, Body: text}
+		probe := env
+		if _, err := a.host.CreateWith(ctx, host.CreateOptions{ID: s.id, Def: s.agent, Creator: s.user,
+			BizMeta: s.meta, Envelope: &probe}); err != nil && !errors.Is(err, store.ErrConflict) {
 			if errors.Is(err, sessioncfg.ErrNotFound) {
 				return nil, fmt.Errorf("%w: 定义 %s", ErrNotFound, s.agent)
 			}
 			return nil, wrapErr(err)
 		}
-		if id != s.id { // 不该发生（id 由同一组输入算出）；以实际为准，只是流式事件可能漏掉开头
-			s.id = id
+		if err := a.host.Deliver(ctx, env); err != nil {
+			return nil, wrapErr(err)
 		}
 		s.created = true
 	} else if err := a.host.Deliver(ctx, mail.Envelope{From: from, To: mail.Address{Kind: mail.AddrSession, ID: s.id},
@@ -374,4 +381,10 @@ func newEventQueue(sub *bus.Sub) *eventQueue {
 		}
 	}()
 	return q
+}
+
+// sessionIDFor SDK 新会话的 id：由（定义, 用户, 第一封信的信封 id）确定，投递之前就能订阅它的事件。
+func sessionIDFor(def, user, envID string) string {
+	sum := sha256.Sum256([]byte(def + "\x00" + user + "\x00" + envID))
+	return "ag-" + hex.EncodeToString(sum[:16])
 }
