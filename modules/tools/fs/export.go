@@ -1,7 +1,7 @@
 package fs
 
 // 给文件检查点（docs/50 M9）用的导出面：路径解析、原子写、工作区遍历。
-// 实现在 pkg/wsfs（标准模块之间不能互相 import；Mortise 的变更记录也用它）；
+// 实现在 pkg/wsfs（公开包：标准模块之间不能互相 import，产品层也用它）；
 // 这里是给框架外调用方的薄包装，规则与工具内部一致（越界、符号链接 / junction、.gitignore）。
 
 import (

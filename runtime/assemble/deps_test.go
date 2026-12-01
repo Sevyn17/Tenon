@@ -24,8 +24,8 @@ func isRuntime(p string) bool { return strings.HasPrefix(p, "runtime/") }
 func isAppAPI(p string) bool { return p == "appapi" || strings.HasPrefix(p, "appapi/") }
 
 // public 公开的叶子工具包（Mortise docs/62 K4）：任何层都可以 import，它们自己不得 import 本仓库的任何包。
-// 只放行这两个，新增公开包要显式加在这里。
-var public = map[string]bool{"pkg/proc": true, "pkg/cmdline": true}
+// 新增公开包要显式加在这里（pkg/wsfs：产品层的文件变更记录也用它，docs/89 K7）。
+var public = map[string]bool{"pkg/proc": true, "pkg/cmdline": true, "pkg/wsfs": true}
 
 // assembler SDK、应用宿主（apphost）、协议适配（adapters）、传输（transport/）、示例（examples/）、测试套件与
 // 前端嵌入包：装配层，可以 import

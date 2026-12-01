@@ -1,6 +1,6 @@
 // Package wsfs 工作区文件操作：路径解析（越界、符号链接 / junction 检查）、原子写、按 .gitignore 遍历与增量快照（Tree）。
 //
-// fs 工具与 Mortise 的变更记录（client/modules/changes，Mortise docs/89 K7）共用这一份实现，所以是公开包。
+// fs 工具与产品层的文件变更记录共用这一份实现，所以是公开包。
 package wsfs
 
 import (
