@@ -10,10 +10,10 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/Sevyn17/tenon/runtime/agentdef"
 	"github.com/Sevyn17/tenon/runtime/assemble"
 	"github.com/Sevyn17/tenon/runtime/component"
 	"github.com/Sevyn17/tenon/runtime/host"
+	"github.com/Sevyn17/tenon/runtime/sessioncfg"
 	"github.com/Sevyn17/tenon/runtime/store"
 	"github.com/Sevyn17/tenon/runtime/toolhub"
 )
@@ -24,29 +24,13 @@ const (
 	MemberDefinition = "workgroup-member"
 )
 
-// templateManifest 组长的内置定义模板。行为不变：不带 tools / use / prompt，
-// 工具集合仍由 Visible 按定义挑（09 9.3「行为不变」）。
-const leaderManifest = `format = "tenon/v1"
-id = "workgroup-leader"
-description = "工作组组长：派成员（team_spawn）、给成员发消息、看看板。"
-`
-
-// templateManifest 成员的内置定义模板。
-const memberManifest = `format = "tenon/v1"
-id = "workgroup-member"
-description = "工作组成员：给组长或其他成员发消息、看看板。"
-`
-
-// TemplateSource 工作组两个内置定义模板的来源（平台层）；Setup 里交给 Registrar.Template。
-func TemplateSource() (agentdef.Source, error) {
-	m := agentdef.Mem()
-	for name, manifest := range map[string]string{LeaderDefinition: leaderManifest, MemberDefinition: memberManifest} {
-		if err := m.Put(agentdef.Ref{Namespace: agentdef.Platform, Name: name},
-			agentdef.Files{agentdef.ManifestName: []byte(manifest)}); err != nil {
-			return nil, err
-		}
+// Templates 工作组两个内置会话配置（组长、成员；Setup 里交给 Registrar.Template）。行为不变：不带 tools / use / prompt，
+// 工具集合仍由 Visible 按配置名挑（09 9.3「行为不变」）。
+func Templates() []sessioncfg.Config {
+	return []sessioncfg.Config{
+		{Name: LeaderDefinition, Description: "工作组组长：派成员（team_spawn）、给成员发消息、看看板。"},
+		{Name: MemberDefinition, Description: "工作组成员：给组长或其他成员发消息、看看板。"},
 	}
-	return m, nil
 }
 
 type plug struct {
@@ -102,13 +86,11 @@ func (p *plug) Setup(cx *component.Registrar) error {
 	for _, it := range Items() {
 		component.RegisterAt(cx, assemble.PermItems, it.ID, it)
 	}
-	src, err := TemplateSource()
-	if err != nil {
-		return err
+	for _, t := range Templates() {
+		cx.Template(t)
 	}
-	cx.Template(src)
-	// 组长与成员是两批工具，靠 Visible 按会话定义挑（工作组 = 两个内置定义模板）。
-	isMember := func(sc *assemble.SessionCx) bool { return sc.Def != nil && sc.Def.ID == MemberDefinition }
+	// 组长与成员是两批工具，靠 Visible 按会话配置名挑（工作组 = 两个内置会话配置）。
+	isMember := func(sc *assemble.SessionCx) bool { return sc.Def != nil && sc.Def.Name == MemberDefinition }
 	component.RegisterAt(cx, assemble.SessionTools, "workgroup", assemble.ToolsEntry{Order: 70,
 		Tools: func() []*toolhub.Tool {
 			if p.g == nil {

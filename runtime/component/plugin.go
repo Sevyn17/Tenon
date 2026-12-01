@@ -13,11 +13,10 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/Sevyn17/tenon/runtime/agentdef"
 	"github.com/Sevyn17/tenon/runtime/ext"
 	"github.com/Sevyn17/tenon/runtime/inject"
+	"github.com/Sevyn17/tenon/runtime/sessioncfg"
 	"github.com/Sevyn17/tenon/runtime/store"
-	"github.com/Sevyn17/tenon/runtime/useconf"
 )
 
 // Meta 插件元数据。Requires / Provides 用 "slot:<名>" / "service:<名>"。
@@ -142,28 +141,31 @@ func (cx *Registrar) Config() any { return cx.config }
 // "default" = 用的 default 标签，"" = 零值。插件据此区分「用户显式写了缺省值」和「没写」。
 func (cx *Registrar) ConfigSource(key string) string { return cx.asm.sources[cx.plugin][key] }
 
-// AgentConfig 登记本组件的使用配置原型（06 6.2）：零值结构体指针，字段用 toml 标签。
-// 装配结束后由框架按定义里的 [use.<组件>] 与租户/用户层算出每个会话的值（06 6.3）。
+// AgentConfig 登记本组件的使用配置原型（会话配置 use.<组件> 的形状）：零值结构体指针，字段用 toml 标签。
+// 内核只记下原型，不算配置链（docs/89 §3.1）：最终值由产品的 Resolver 给出，组件经 callctx.Config 读。
+// 产品可用 Assembly.AgentConfigs 取原型做校验。
 func (cx *Registrar) AgentConfig(proto any) error {
-	sc, err := useconf.SchemaOf(cx.plugin, proto)
-	if err != nil {
-		return err
+	if proto == nil {
+		return fmt.Errorf("插件 %s 的使用配置原型为空", cx.plugin)
 	}
-	if _, dup := cx.asm.agentSchemas[cx.plugin]; dup {
+	if _, dup := cx.asm.agentConfigs[cx.plugin]; dup {
 		return fmt.Errorf("插件 %s 重复登记使用配置", cx.plugin)
 	}
-	cx.asm.agentSchemas[cx.plugin] = sc
+	cx.asm.agentConfigs[cx.plugin] = proto
 	cx.asm.points = append(cx.asm.points, Registration{Plugin: cx.plugin, Point: "agent_config", Name: cx.plugin})
 	return nil
 }
 
-// Template 登记本组件的内置定义模板（04 4.2、03 3.5）：模板归入平台命名空间，
-// 与应用随程序发布的平台定义合并成会话定义的来源。
-//
-// 这里只登记、不校验；冲突（模板之间同名、与应用平台定义同名）在 Assembly.Definitions
-// 里报告，装配失败即启动报错（03 3.5）。
-func (cx *Registrar) Template(src agentdef.Source) {
-	cx.asm.templates = append(cx.asm.templates, agentdef.Template{Owner: cx.plugin, Source: src})
+// Template 一份组件带来的内置会话配置（如子智能体）；Owner 是组件名。
+type Template struct {
+	Owner  string
+	Config sessioncfg.Config
+}
+
+// Template 登记本组件的内置会话配置（随程序发布）。名字由 cfg.Name 给；同名冲突由产品的 Resolver 决定
+// （内核不再有模板冲突规则，docs/89 §3.1）。
+func (cx *Registrar) Template(cfg sessioncfg.Config) {
+	cx.asm.templates = append(cx.asm.templates, Template{Owner: cx.plugin, Config: cfg})
 	cx.asm.points = append(cx.asm.points, Registration{Plugin: cx.plugin, Point: "template", Name: cx.plugin})
 }
 
@@ -312,10 +314,10 @@ type Assembly struct {
 	mandatory map[string]bool
 	plugins   map[string]Component
 	scopes    map[string]*Scope
-	// agentSchemas 各组件登记的使用配置原型（06 6.2）；键是组件名。
-	agentSchemas map[string]useconf.Schema
+	// agentConfigs 各组件登记的使用配置原型；键是组件名。
+	agentConfigs map[string]any
 	// templates 组件登记的内置定义模板（03 3.5、计划/01 T1b-2c）；装配结束后只读。
-	templates []agentdef.Template
+	templates []Template
 	// middleware 洋葱式中间件（04 4.3）：点位名 → 按登记顺序的中间件。
 	middleware map[string][]mwReg
 	// guardsByPoint 判定区规则（04 4.3.1）：点位名 → 按登记顺序的判定。
@@ -349,7 +351,7 @@ func Assemble(spec Spec) (*Assembly, error) {
 	a := &Assembly{metas: map[string]Meta{}, configs: map[string]any{}, sources: map[string]map[string]string{},
 		values: map[string]any{}, fromDef: map[string]bool{}, injected: map[string]bool{}, items: map[string][]Item{},
 		mandatory: map[string]bool{}, plugins: map[string]Component{}, scopes: map[string]*Scope{},
-		agentSchemas: map[string]useconf.Schema{}, resources: map[string]ResourceType{}, matchers: map[string]matcherReg{},
+		agentConfigs: map[string]any{}, resources: map[string]ResourceType{}, matchers: map[string]matcherReg{},
 		middleware: map[string][]mwReg{}, guardsByPoint: map[string][]guardReg{}}
 	a.installBuiltinMatchers()
 	enabled := map[string]Entry{}
@@ -518,34 +520,33 @@ func (a *Assembly) Value(key string) (any, bool) {
 // Order 装配顺序。
 func (a *Assembly) Order() []string { return append([]string(nil), a.order...) }
 
-// AgentSchemas 各组件登记的使用配置原型，按组件名排序（建会话时算 use_config 用）。
-func (a *Assembly) AgentSchemas() []useconf.Schema {
-	out := make([]useconf.Schema, 0, len(a.agentSchemas))
+// AgentConfigs 各组件登记的使用配置原型（组件名 → 零值结构体指针），按装配顺序给出组件名。
+// 产品的 Resolver 用它校验 use.<组件>；内核自己不用。
+func (a *Assembly) AgentConfigs() (names []string, protos map[string]any) {
+	protos = make(map[string]any, len(a.agentConfigs))
 	for _, name := range a.Order() {
-		if sc, ok := a.agentSchemas[name]; ok {
-			out = append(out, sc)
+		if p, ok := a.agentConfigs[name]; ok {
+			names = append(names, name)
+			protos[name] = p
+		}
+	}
+	return names, protos
+}
+
+// Templates 组件登记的内置会话配置（按装配顺序）。
+func (a *Assembly) Templates() []Template {
+	return append([]Template(nil), a.templates...)
+}
+
+// TemplateResolver 组件内置会话配置合成的 Resolver（同名以先登记的为准）。
+func (a *Assembly) TemplateResolver() sessioncfg.Static {
+	out := sessioncfg.Static{}
+	for _, t := range a.templates {
+		if _, dup := out[t.Config.Name]; !dup {
+			out[t.Config.Name] = t.Config
 		}
 	}
 	return out
-}
-
-// AgentSchema 查某个组件的使用配置原型。
-func (a *Assembly) AgentSchema(component string) (useconf.Schema, bool) {
-	sc, ok := a.agentSchemas[component]
-	return sc, ok
-}
-
-// Templates 组件登记的内置定义模板（按装配顺序；03 3.5）。
-func (a *Assembly) Templates() []agentdef.Template {
-	return append([]agentdef.Template(nil), a.templates...)
-}
-
-// Definitions 把应用的平台定义与组件模板合成会话定义的来源（03 3.5、计划/01 T1b-2c）。
-//
-// 模板之间同名、模板与应用平台定义同名时返回错误；应用层把这个错误当装配失败，
-// 即启动报错。app 可以是 nil（应用没有随程序发布的平台定义）。
-func (a *Assembly) Definitions(app agentdef.Source) (agentdef.Source, error) {
-	return agentdef.WithTemplates(app, a.templates)
 }
 
 // Start 按装配顺序启动插件，各自在 root 下开插件作用域。失败时已启动的倒序关闭。

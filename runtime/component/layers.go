@@ -6,7 +6,7 @@ package component
 // 应用经注入提供来源（SDK 是 tenon.WithLayeredConfig），组件经 KeyLayers 取。
 // 没注入时组件只用代码里给的值。
 //
-// 与 useconf.Source 不是一回事：那个是会话级 [use.*] 的租户 / 用户层，每轮按触发者重算；
+// 与会话配置的 use.*（sessioncfg.Config.Use，由产品的 Resolver 给出最终值）不是一回事；
 // 这里是进程启动时定下来的部署期配置（hooks.toml、permissions.toml 这类）。
 
 import (

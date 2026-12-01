@@ -15,16 +15,15 @@ import (
 	"strings"
 
 	"github.com/Sevyn17/tenon/runtime/agent"
-	"github.com/Sevyn17/tenon/runtime/agentdef"
 	"github.com/Sevyn17/tenon/runtime/callctx"
 	"github.com/Sevyn17/tenon/runtime/component"
 	"github.com/Sevyn17/tenon/runtime/host"
 	"github.com/Sevyn17/tenon/runtime/inject"
 	"github.com/Sevyn17/tenon/runtime/modelhub"
 	"github.com/Sevyn17/tenon/runtime/session"
+	"github.com/Sevyn17/tenon/runtime/sessioncfg"
 	"github.com/Sevyn17/tenon/runtime/store"
 	"github.com/Sevyn17/tenon/runtime/toolhub"
-	"github.com/Sevyn17/tenon/runtime/useconf"
 )
 
 // SessionCx 构造一个会话时贡献函数拿到的上下文。
@@ -38,7 +37,7 @@ type SessionCx struct {
 	// Child 子会话（子智能体 / 工作组成员）：不再带委派工具，限制深度为 1。
 	Child bool
 	// Def 本会话的智能体定义（T1b-2c）；nil = 无定义会话（用户直接新建的顶层会话）。
-	Def *agentdef.Agent
+	Def *sessioncfg.Config
 	// Parent 子会话的父会话限制（顶层会话为 nil）：子会话不越过父会话——父定义的 tools 白名单
 	// 收窄子会话的可用工具，父会话的使用配置（如 [use.permission] 上限档位）由各组件叠加到子会话上
 	// （2026-11-04 审查 P2：原先子会话用内置定义，父会话的限制一样都不继承）。
@@ -134,15 +133,10 @@ type Builder struct {
 	Hooks      HooksFunc // 可空
 	// Items 权限项声明（装配级，见 PointPermItems）：每个会话的 hub 先登记注册表，再登记工具。
 	Items []toolhub.Item
-	// Definitions 智能体定义来源（03 3.5）；nil = 会话不带定义（也没有可加载的定义名）。
-	Definitions agentdef.Source
+	// Definitions 会话配置的唯一来源（docs/89 §1.5 Resolver）；nil = 会话不带配置（也没有可解析的配置名）。
+	Definitions sessioncfg.Resolver
 	// Statuses 状态提交登记（框架设计 12.5）：每次调模型前由 agent 收集变化的片段。
 	Statuses []inject.Reg
-	// Schemas 装配期各组件登记的使用配置原型（06 6.2，Assembly.AgentSchemas）：新会话按定义的
-	// [use.*] 算 use_config 用；nil = 定义里写了 [use.*] 的会话创建失败（没有组件认这份配置）。
-	Schemas []useconf.Schema
-	// UseSource 租户层与用户层的使用配置来源（06 6.3）；nil = 没有租户/用户层。
-	UseSource useconf.Source
 	// PointGuards 判定区（component.WrapGuard 登记的规则）：点位名 → 该点位的判定链。
 	// 04 4.3.2：与 Guards 并存——Guards 是内核守卫（GuardRule），PointGuards 是组件扩展点。
 	PointGuards func(ctx context.Context, req component.ToolCallReq) (component.Verdict, string)
@@ -159,13 +153,13 @@ func (b *Builder) pendingCreator(id string) string {
 
 // modelFor 会话用的模型：定义写了 model 就用它（经目录解析校验，写错即报错），否则用全局缺省。
 // 原先一律用全局模型，定义里的 model 不生效（2026-11-04 审查 P0-3）。
-func (b *Builder) modelFor(def *agentdef.Agent) (string, error) {
+func (b *Builder) modelFor(def *sessioncfg.Config) (string, error) {
 	if def == nil || def.Model == "" {
 		return b.Model, nil
 	}
 	if b.Models != nil {
 		if _, err := b.Models.Catalog().Resolve(def.Model); err != nil {
-			return "", fmt.Errorf("runtime: 定义 %s 的模型 %q：%w", def.ID, def.Model, err)
+			return "", fmt.Errorf("runtime: 定义 %s 的模型 %q：%w", def.Name, def.Model, err)
 		}
 	}
 	return def.Model, nil
@@ -184,7 +178,7 @@ func (b *Builder) Build(id, defName string, child bool) (*agent.Agent, *session.
 // 覆盖与父会话上限求交集，只能收窄：tools 与父会话可用工具取交集，mode 由 permission 组件作为一层上限叠加，
 // 收窄时经 o.OnNarrow 说明。顶层会话忽略 o。
 func (b *Builder) BuildWith(id, defName string, child bool, o *host.SpawnOptions) (*agent.Agent, *session.Config, error) {
-	def, err := b.loadDefinition(id, defName)
+	def, ref, err := b.loadDefinition(id, defName)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -199,10 +193,8 @@ func (b *Builder) BuildWith(id, defName string, child bool, o *host.SpawnOptions
 	kctx := callctx.New(callctx.Options{Tenant: store.Tenant, Workdir: b.Workdir, SessionID: id, Child: child})
 	a := &agent.Agent{Store: b.DB, SessionID: id, Ctx: kctx,
 		Model: &modelhub.Session{Hub: b.Models, SessionKey: "tenon-" + id}}
-	a.Def = def
+	a.Cfg, a.CfgRef = def, ref
 	a.Statuses = b.Statuses
-	a.Schemas = b.Schemas
-	a.UseSource = b.UseSource
 	if b.ContextMW != nil {
 		a.ContextMW = b.ContextMW
 	}
@@ -334,6 +326,10 @@ func (b *Builder) BuildWith(id, defName string, child bool, o *host.SpawnOptions
 		model = o.Model
 	}
 	cfg := &session.Config{Model: model, Tools: hub.Exposed(ts), Policy: pol}
+	if def != nil && def.Reasoning != "" { // 配置给的推理强度（docs/89 §3.1）
+		r := def.Reasoning
+		cfg.Params.Reasoning = &r
+	}
 	for _, f := range b.Blocks {
 		blk, err := f(cx)
 		if err != nil {
@@ -423,7 +419,7 @@ func (b *Builder) storedSpawn(id string) (*host.SpawnOptions, error) {
 // （08 8.3：有效权限 = tools ∩ [use.permission] ∩ caps …，这里是第一项）。
 // 定义为 nil 或没写 tools 时返回 nil = 不收窄。写了却一项都没匹配到任何已登记工具时报错——
 // 多半是拼错了名字，悄悄给一个空工具集只会让问题更难查。
-func defTools(def *agentdef.Agent, registered []string) ([]string, error) {
+func defTools(def *sessioncfg.Config, registered []string) ([]string, error) {
 	if def == nil || len(def.Tools) == 0 {
 		return nil, nil
 	}
@@ -435,7 +431,7 @@ func defTools(def *agentdef.Agent, registered []string) ([]string, error) {
 		for _, n := range registered {
 			ok, err := path.Match(pat, n)
 			if err != nil {
-				return nil, fmt.Errorf("runtime: 定义 %s 的 tools 项 %q 不合法：%w", def.ID, pat, err)
+				return nil, fmt.Errorf("runtime: 定义 %s 的 tools 项 %q 不合法：%w", def.Name, pat, err)
 			}
 			if ok {
 				hit = true
@@ -450,49 +446,54 @@ func defTools(def *agentdef.Agent, registered []string) ([]string, error) {
 		}
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("runtime: 定义 %s 的 tools 没有匹配到任何已登记工具：%s", def.ID, strings.Join(unmatched, "、"))
+		return nil, fmt.Errorf("runtime: 定义 %s 的 tools 没有匹配到任何已登记工具：%s", def.Name, strings.Join(unmatched, "、"))
 	}
 	return out, nil
 }
 
-// loadDefinition 取会话要用的智能体定义（T1b-2c）。
+// loadDefinition 取会话要用的配置（docs/89 §3.1：配置只经 Resolver，内核不读多层配置）。
 //
 //   - 显式给了名字（子智能体 / 工作组成员由宿主按内置模板名传入）就用它；
-//   - 名字为空且会话已存在时用会话行里记的定义名（重开会话还是同一个角色）；
-//   - 都没有 → 无定义会话，返回 nil。
-func (b *Builder) loadDefinition(id, name string) (*agentdef.Agent, error) {
+//   - 名字为空且会话已存在时用会话行里记的配置名（重开会话还是同一个角色）；
+//   - 都没有 → 无配置会话，返回 nil。
+//
+// 返回配置与 Resolver 给的配置引用（新会话原样存成 config_ref）。
+func (b *Builder) loadDefinition(id, name string) (*sessioncfg.Config, string, error) {
 	if b.Definitions == nil {
 		if name == "" {
-			return nil, nil
+			return nil, "", nil
 		}
-		return nil, fmt.Errorf("runtime: 未配置定义来源，无法加载定义 %s", name)
+		return nil, "", fmt.Errorf("runtime: 未配置 Resolver，无法取配置 %s", name)
 	}
 	if name == "" {
 		if b.DB == nil {
-			return nil, nil
+			return nil, "", nil
 		}
 		l, err := b.DB.Load(context.Background(), id, nil)
 		if errors.Is(err, store.ErrNotFound) {
-			return nil, nil
+			return nil, "", nil
 		}
 		if err != nil {
-			return nil, fmt.Errorf("runtime: 读会话 %s 的定义：%w", id, err)
+			return nil, "", fmt.Errorf("runtime: 读会话 %s 的配置名：%w", id, err)
 		}
 		if name = l.Meta.AgentID; name == "" {
-			return nil, nil
+			return nil, "", nil
 		}
 	}
-	a, _, err := agentdef.Resolve(context.Background(), b.Definitions, agentdef.Scope{Tenant: store.Tenant}, name)
+	cfg, ref, err := b.Definitions.Resolve(context.Background(), name)
 	if err != nil {
-		return nil, fmt.Errorf("runtime: 会话 %s 的定义 %s：%w", id, name, err)
+		return nil, "", fmt.Errorf("runtime: 会话 %s 的配置 %s：%w", id, name, err)
 	}
-	return &a, nil
+	if cfg.Name == "" {
+		cfg.Name = name
+	}
+	return &cfg, ref, nil
 }
 
 // ParentLimits 子会话的父会话限制（见 SessionCx.Parent）。
 type ParentLimits struct {
 	ID  string
-	Def *agentdef.Agent // 父会话的定义；nil = 父会话没有定义（不收窄工具）
+	Def *sessioncfg.Config // 父会话的配置；nil = 父会话没有配置（不收窄工具）
 	// Use 父会话算好的使用配置（会话行 use_config）：组件名 → 配置。
 	Use map[string]map[string]any
 }
@@ -577,7 +578,7 @@ func (b *Builder) parentLimits(id string, child bool) (*ParentLimits, error) {
 		}
 	}
 	if l.Meta.AgentID != "" {
-		if p.Def, err = b.loadDefinition(parent, l.Meta.AgentID); err != nil {
+		if p.Def, _, err = b.loadDefinition(parent, l.Meta.AgentID); err != nil {
 			return nil, err
 		}
 	}

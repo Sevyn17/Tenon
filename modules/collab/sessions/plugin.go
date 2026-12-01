@@ -4,10 +4,10 @@ package sessions
 // 子会话经 service:host 的 Child 构造（可空 = New）。
 
 import (
-	"github.com/Sevyn17/tenon/runtime/agentdef"
 	"github.com/Sevyn17/tenon/runtime/assemble"
 	"github.com/Sevyn17/tenon/runtime/component"
 	"github.com/Sevyn17/tenon/runtime/host"
+	"github.com/Sevyn17/tenon/runtime/sessioncfg"
 	"github.com/Sevyn17/tenon/runtime/store"
 	"github.com/Sevyn17/tenon/runtime/tasks"
 	"github.com/Sevyn17/tenon/runtime/toolhub"
@@ -17,21 +17,10 @@ import (
 // 子会话由宿主按这个名字构造，不再按会话 id 猜角色。
 const Definition = "subagent"
 
-// templateManifest 子智能体的内置定义模板。行为不变：不带 tools / use / prompt，
+// Template 子智能体的内置会话配置（Setup 里交给 Registrar.Template）。行为不变：不带 tools / use / prompt，
 // 工具集合仍由 Host 的会话构造按 Child 决定（09 9.3「行为不变」）。
-const templateManifest = `format = "tenon/v1"
-id = "subagent"
-description = "子智能体：由父会话的 subagent 工具委派一个自包含子任务（深度 1）。"
-`
-
-// TemplateSource 子智能体内置定义模板的来源（平台层）；Setup 里交给 Registrar.Template。
-func TemplateSource() (agentdef.Source, error) {
-	m := agentdef.Mem()
-	if err := m.Put(agentdef.Ref{Namespace: agentdef.Platform, Name: Definition},
-		agentdef.Files{agentdef.ManifestName: []byte(templateManifest)}); err != nil {
-		return nil, err
-	}
-	return m, nil
+func Template() sessioncfg.Config {
+	return sessioncfg.Config{Name: Definition, Description: "子智能体：由父会话的 subagent 工具委派一个自包含子任务（深度 1）。"}
 }
 
 // PluginConfig 插件配置 [use.session-start] 的参数开关（Mortise docs/62 K5、docs/56 第 2 节）：
@@ -71,11 +60,7 @@ func (*plug) Setup(cx *component.Registrar) error {
 	if err != nil {
 		return err
 	}
-	src, err := TemplateSource()
-	if err != nil {
-		return err
-	}
-	cx.Template(src)
+	cx.Template(Template())
 	if err := cx.AgentConfig(&UseConfig{}); err != nil {
 		return err
 	}

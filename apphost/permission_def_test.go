@@ -9,9 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Sevyn17/tenon/runtime/agentdef"
 	"github.com/Sevyn17/tenon/runtime/session"
+	"github.com/Sevyn17/tenon/runtime/sessioncfg"
 	"github.com/Sevyn17/tenon/runtime/store"
+	"github.com/Sevyn17/tenon/tenontest/cfgtest"
 )
 
 func TestDefinitionToolsAndUsePermissionEnforced(t *testing.T) {
@@ -29,17 +30,16 @@ func TestDefinitionToolsAndUsePermissionEnforced(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defs := agentdef.Mem()
+	defs := cfgtest.NewMem()
 	put := func(name, body string) {
 		t.Helper()
-		if err := defs.Put(agentdef.Ref{Namespace: agentdef.Platform, Name: name},
-			agentdef.Files{agentdef.ManifestName: []byte("format = \"tenon/v1\"\nid = \"" + name + "\"\ndescription = \"t\"\n" + body)}); err != nil {
+		if err := defs.Put(name, string("format = \"tenon/v1\"\nid = \""+name+"\"\ndescription = \"t\"\n"+body)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	put("reader", "tools = [\"read_file\", \"glob\"]\n")
 	put("capped", "[use.permission]\nmode = \"read-only\"\n")
-	built.Builder.Definitions = agentdef.Multi(rt.Rt.Defs, defs)
+	built.Builder.Definitions = sessioncfg.Chain(rt.Rt.Defs, defs)
 
 	// 1. tools 白名单：shell 不在可用集里。
 	a, _, err := built.Builder.Build("s-reader", "reader", false)

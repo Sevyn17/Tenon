@@ -86,11 +86,11 @@ func (*plug) Setup(cx *component.Registrar) error {
 			if sc == nil || sc.Def == nil {
 				return nil, nil
 			}
-			t := sc.Def.PromptText()
+			t := sc.Def.Prompt
 			if t == "" {
 				return nil, nil
 			}
-			return &session.SystemBlock{Text: t, Source: "agent-def:" + sc.Def.ID}, nil
+			return &session.SystemBlock{Text: t, Source: "agent-def:" + sc.Def.Name}, nil
 		}})
 	ps, err := pkgs.From(cx)
 	if err != nil {

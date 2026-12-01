@@ -1,32 +1,44 @@
 package pkgs
 
-// 插件包带定义（T4d，04 4.8）：agents 字段指向一份 agentdef.DirSource 布局的目录。
-// 本包不解析定义，只把目录交给 agentdef，校验与信任规则都沿用现成的。
+// 插件包带定义（T4d，04 4.8）：agents 字段指向一个目录，布局 platform/<名字>/agent.toml。
+// 内核不解析定义（docs/89 K4：定义格式在产品的 client/agentdef，配置只经 sessioncfg.Resolver）；
+// 这里只列出名字给 explain 与包管理看，要不要把包里的定义接进 Resolver 由产品决定。
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
+	"path/filepath"
+	"sort"
 
-	"github.com/Sevyn17/tenon/runtime/agentdef"
 	"github.com/Sevyn17/tenon/runtime/component"
 )
 
-// AgentSources 带定义的包各变成一个目录来源，顺序同 ps（Load 的顺序：用户级在前、项目级在后）。
-// 交给 agentdef.Multi 合并时同层同名以先给的为准，即用户级包优先于项目级包。
-func AgentSources(ps []*Package) []agentdef.Source {
-	var out []agentdef.Source
-	for _, p := range ps {
-		if p != nil && p.AgentsDir != "" {
-			out = append(out, agentdef.FS(os.DirFS(p.AgentsDir), p.AgentsDir))
+// AgentNames 包定义目录下的定义名（platform/<名字>/agent.toml 存在的），按名字排序；目录不存在返回空。
+func AgentNames(dir string) ([]string, error) {
+	ents, err := os.ReadDir(filepath.Join(dir, "platform"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range ents {
+		if !e.IsDir() {
+			continue
+		}
+		if st, err := os.Stat(filepath.Join(dir, "platform", e.Name(), "agent.toml")); err == nil && st.Mode().IsRegular() {
+			out = append(out, e.Name())
 		}
 	}
-	return out
+	sort.Strings(out)
+	return out, nil
 }
 
-// Infos 包的摘要（explain 用）。scope 决定列哪些层的定义（装配期用租户范围，不含用户层，
-// 所以包里 user/<租户>/<用户>/<名> 的定义不会列进 explain——它们是按用户可见的，explain 只列平台 / 租户层）；
-// 列不出（目录读失败）时定义一栏记成说明。
-func Infos(ctx context.Context, ps []*Package, scope agentdef.Scope) []component.PackageInfo {
+// Infos 包的摘要（explain 用）；列不出（目录读失败）时定义一栏记成说明。
+func Infos(_ context.Context, ps []*Package) []component.PackageInfo {
 	out := make([]component.PackageInfo, 0, len(ps))
 	for _, p := range ps {
 		if p == nil {
@@ -34,14 +46,12 @@ func Infos(ctx context.Context, ps []*Package, scope agentdef.Scope) []component
 		}
 		info := component.PackageInfo{Name: p.Name, Scope: p.Scope, File: p.File, Contents: p.Contents()}
 		if p.AgentsDir != "" {
-			refs, err := agentdef.FS(os.DirFS(p.AgentsDir), p.AgentsDir).List(ctx, scope)
+			names, err := AgentNames(p.AgentsDir)
 			if err != nil {
 				info.Agents = []string{"（读定义目录失败：" + err.Error() + "）"}
-				out = append(out, info)
-				continue
 			}
-			for _, r := range refs {
-				info.Agents = append(info.Agents, r.String())
+			for _, n := range names {
+				info.Agents = append(info.Agents, "platform:"+n)
 			}
 		}
 		out = append(out, info)

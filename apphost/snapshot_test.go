@@ -20,10 +20,8 @@ import (
 	"time"
 
 	"github.com/Sevyn17/tenon/runtime/agent"
-	"github.com/Sevyn17/tenon/runtime/agentdef"
 	"github.com/Sevyn17/tenon/runtime/host"
 	"github.com/Sevyn17/tenon/runtime/session"
-	"github.com/Sevyn17/tenon/runtime/store"
 )
 
 var update = flag.Bool("update", false, "重录回归快照")
@@ -179,7 +177,7 @@ func TestAssembledSnapshot(t *testing.T) {
 		t.Fatal("装配结果缺定义来源")
 	}
 	for _, name := range []string{"subagent", "workgroup-leader", "workgroup-member"} {
-		if _, _, err := agentdef.Resolve(ctx, rt.Rt.Defs, agentdef.Scope{Tenant: store.Tenant}, name); err != nil {
+		if _, _, err := rt.Rt.Defs.Resolve(ctx, name); err != nil {
 			t.Fatalf("内置定义 %s：%v", name, err)
 		}
 	}
@@ -195,13 +193,13 @@ func TestAssembledSnapshot(t *testing.T) {
 		}
 		switch l.Meta.Origin {
 		case "subagent":
-			if l.Meta.AgentID != "subagent" || l.Meta.AgentHash == "" {
-				t.Fatalf("子智能体会话 %s 的定义 = %q / %q", info.ID, l.Meta.AgentID, l.Meta.AgentHash)
+			if l.Meta.AgentID != "subagent" || l.Meta.ConfigRef == "" {
+				t.Fatalf("子智能体会话 %s 的定义 = %q / %q", info.ID, l.Meta.AgentID, l.Meta.ConfigRef)
 			}
 			seen["subagent"] = true
 		case "member":
-			if l.Meta.AgentID != "workgroup-member" || l.Meta.AgentHash == "" {
-				t.Fatalf("成员会话 %s 的定义 = %q / %q", info.ID, l.Meta.AgentID, l.Meta.AgentHash)
+			if l.Meta.AgentID != "workgroup-member" || l.Meta.ConfigRef == "" {
+				t.Fatalf("成员会话 %s 的定义 = %q / %q", info.ID, l.Meta.AgentID, l.Meta.ConfigRef)
 			}
 			seen["member"] = true
 		}

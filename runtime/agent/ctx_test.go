@@ -13,7 +13,7 @@ import (
 func TestBindCtx(t *testing.T) {
 	a := &Agent{SessionID: "s1", Ctx: callctx.New(callctx.Options{Tenant: "local", SessionID: "s1"})}
 	a.bindCtx(store.SessionMeta{
-		ID: "s1", AgentID: "support", AgentHash: "deadbeef", Creator: "u42", ParentID: "p0",
+		ID: "s1", AgentID: "support", ConfigRef: "deadbeef", Creator: "u42", ParentID: "p0",
 		SessionKey: "ticket-1",
 		Meta:       json.RawMessage(`{"shop":"s9"}`),
 		UseConfig:  json.RawMessage(`{"memory":{"store":"memlib"}}`),

@@ -21,10 +21,10 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Sevyn17/tenon/runtime/agent"
-	"github.com/Sevyn17/tenon/runtime/agentdef"
 	"github.com/Sevyn17/tenon/runtime/bus"
 	"github.com/Sevyn17/tenon/runtime/component"
 	"github.com/Sevyn17/tenon/runtime/session"
+	"github.com/Sevyn17/tenon/runtime/sessioncfg"
 	"github.com/Sevyn17/tenon/runtime/store"
 )
 
@@ -158,9 +158,9 @@ type Host struct {
 	// 非空时拒绝打开属于别的工作区的会话——会话的工具在本宿主的工作目录里执行，开错了就是在别的项目里读写。
 	// 空 = 不区分工作区。
 	Workspace string
-	// Definitions 智能体定义来源（T5a）：投递 agent:<名> 时查该定义是否常驻。
+	// Definitions 会话配置来源（docs/89 §1.5 Resolver）：agent: 路由查常驻与名片用（K5 随路由迁出）。
 	// nil = 不查（按非常驻处理）。
-	Definitions agentdef.Source
+	Definitions sessioncfg.Resolver
 	// SessionOrigins 组件发信可请求的会话 origin 白名单（mail.Envelope.SessionOrigin，如 review）。
 	// 空 = 一律不认，按 agent 建会话。内置 origin（new / fork / side / subagent / member / agent）不应放进来。
 	SessionOrigins []string
@@ -393,8 +393,8 @@ func (h *Host) Create(ctx context.Context, id, def string, bizMeta json.RawMessa
 // Create 与 Open 新建会话共用（客户端改进 M6 协议T5：CLI 走 Open 建的会话此前不记工作区）。
 func (h *Host) newMeta(ag *agent.Agent, bizMeta json.RawMessage) store.SessionMeta {
 	meta := store.SessionMeta{Origin: "new", Meta: bizMeta, Workdir: h.Workspace}
-	if ag.Def != nil {
-		meta.AgentID, meta.AgentHash = ag.Def.ID, ag.Def.Version
+	if ag.Cfg != nil {
+		meta.AgentID, meta.ConfigRef = ag.Cfg.Name, ag.CfgRef
 	}
 	return meta
 }

@@ -11,15 +11,14 @@ import (
 
 	"time"
 
-	"github.com/Sevyn17/tenon/runtime/agentdef"
 	"github.com/Sevyn17/tenon/runtime/callctx"
 	"github.com/Sevyn17/tenon/runtime/inject"
 	"github.com/Sevyn17/tenon/runtime/modelhub"
 	"github.com/Sevyn17/tenon/runtime/reqlog"
 	"github.com/Sevyn17/tenon/runtime/session"
+	"github.com/Sevyn17/tenon/runtime/sessioncfg"
 	"github.com/Sevyn17/tenon/runtime/store"
 	"github.com/Sevyn17/tenon/runtime/toolhub"
-	"github.com/Sevyn17/tenon/runtime/useconf"
 )
 
 // Model 模型调用接口（modelhub.Session 实现；测试用假实现）。
@@ -93,12 +92,10 @@ type Agent struct {
 	// 会话构造时建好，Open 时由会话行填全；工具与层从 toolhub.Cx.Ctx 读到它。
 	Ctx *callctx.Ctx
 
-	// Def 会话所用的定义（可空）：有它且会话行还没有 use_config 时，Open 新建会话前按
-	// 使用配置链算一份存进去（06 6.3）。Schemas 是装配期各组件登记的原型，UseSource 是
-	// 租户/用户层配置的来源；用户层取会话创建者（D7）。
-	Def       *agentdef.Agent
-	Schemas   []useconf.Schema
-	UseSource useconf.Source
+	// Cfg 会话配置（经 sessioncfg.Resolver 取得，可空 = 无配置会话）；CfgRef 是 Resolver 给的配置引用，
+	// 新会话原样存成会话行 config_ref。新会话没给 use_config 时，Cfg.Use 原样存进去（内核不算配置链）。
+	Cfg    *sessioncfg.Config
+	CfgRef string
 
 	// Statuses 状态提交登记（框架设计 12.5）：每次调模型前收集，按 key 只发变化的片段。
 	Statuses []inject.Reg

@@ -136,8 +136,8 @@ func (h *Host) StartSession(ctx context.Context, o StartOptions) (string, error)
 		}
 	}
 	hd, err := h.open(ctx, id, o.Definition, f, func(ag *agent.Agent, cfg *session.Config) error {
-		if ag.Def != nil {
-			meta.AgentID, meta.AgentHash = ag.Def.ID, ag.Def.Version
+		if ag.Cfg != nil {
+			meta.AgentID, meta.ConfigRef = ag.Cfg.Name, ag.CfgRef
 		}
 		_, err := ag.OpenAs(ctx, cfg, meta)
 		return err

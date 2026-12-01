@@ -7,20 +7,15 @@ import (
 	"context"
 	"testing"
 
-	"github.com/Sevyn17/tenon/runtime/agentdef"
 	"github.com/Sevyn17/tenon/runtime/mail"
+	"github.com/Sevyn17/tenon/runtime/sessioncfg"
 	"github.com/Sevyn17/tenon/runtime/store"
 )
 
-// residentDefs 造一个含常驻定义的来源（平台层）。
-func residentDefs(t *testing.T, name string) agentdef.Source {
+// residentDefs 造一个含常驻配置的 Resolver。
+func residentDefs(t *testing.T, name string) sessioncfg.Resolver {
 	t.Helper()
-	m := agentdef.Mem()
-	man := "format = \"tenon/v1\"\nid = \"" + name + "\"\nresident = true\ndescription = \"常驻\"\n"
-	if err := m.Put(agentdef.Ref{Namespace: agentdef.Platform, Name: name}, agentdef.Files{agentdef.ManifestName: []byte(man)}); err != nil {
-		t.Fatal(err)
-	}
-	return m
+	return sessioncfg.Static{name: {Name: name, Resident: true, Description: "常驻"}}
 }
 
 func TestResidentFixedSession(t *testing.T) {

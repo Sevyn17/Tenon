@@ -18,7 +18,6 @@ import (
 	compact "github.com/Sevyn17/tenon/modules/context/compact-basic"
 	"github.com/Sevyn17/tenon/modules/security/permission"
 	"github.com/Sevyn17/tenon/runtime/agent"
-	"github.com/Sevyn17/tenon/runtime/agentdef"
 	"github.com/Sevyn17/tenon/runtime/assemble"
 	"github.com/Sevyn17/tenon/runtime/bus"
 	"github.com/Sevyn17/tenon/runtime/component"
@@ -26,6 +25,7 @@ import (
 	"github.com/Sevyn17/tenon/runtime/host"
 	"github.com/Sevyn17/tenon/runtime/pkgs"
 	"github.com/Sevyn17/tenon/runtime/resmgr"
+	"github.com/Sevyn17/tenon/runtime/sessioncfg"
 	"github.com/Sevyn17/tenon/runtime/store"
 )
 
@@ -121,11 +121,8 @@ type AppOptions struct {
 	Extensions []appapi.Extension
 	// DefaultAgent 新建顶层会话没给定义名时用的定义（tenon.WithDefaultAgent）；空 = 无定义会话。
 	DefaultAgent string
-	// StoreAgents 把存储的 definitions 表接成最前面的定义来源（tenon.WithStoreAgents）：产品的租户层副本。
-	StoreAgents bool
-	// Agents 产品内置的定义来源（tenon.WithAgents），如 agentdef.FS(embed.FS, "agents")：不落盘、不能卸载，
-	// 优先级在存储副本之后、插件包之前。
-	Agents []agentdef.Source
+	// Agents 产品的会话配置 Resolver（tenon.WithAgents）：定义格式、内置与副本由产品实现（产品层）。
+	Agents []sessioncfg.Resolver
 }
 
 // Start 读 profile，用 SDK 按 profile 装配（tenon.WithProfile）并启动组件（打开存储）。
@@ -195,9 +192,6 @@ func start(o StartOptions, pre *loaded) (*Runtime, error) {
 	}
 	if len(o.App.Agents) > 0 {
 		opts = append(opts, tenon.WithAgents(o.App.Agents...))
-	}
-	if o.App.StoreAgents {
-		opts = append(opts, tenon.WithStoreAgents())
 	}
 	if o.UI != nil {
 		opts = append(opts, tenon.WithUI(o.UI))

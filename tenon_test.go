@@ -1,6 +1,8 @@
 package tenon_test
 
 import (
+	"github.com/Sevyn17/tenon/tenontest/cfgtest"
+
 	"context"
 	"errors"
 	"os"
@@ -68,17 +70,17 @@ func TestAskBeforeStart(t *testing.T) {
 	}
 }
 
-func TestNewValidatesUseSection(t *testing.T) {
+// 内核不校验、不叠加 [use.*]（Mortise docs/89 K4：组件配置由产品的 Resolver 给出最终值并校验）。
+func TestNewDoesNotInterpretUseSection(t *testing.T) {
 	dir := t.TempDir()
 	writeAgent(t, dir, "support", `format = "tenon/v1"
 id = "support"
 [use.ghost]
 foo = "bar"
 `)
-	opts := append(base(t), tenon.WithAgents(tenon.Dir(dir)))
-	_, err := tenon.New(opts...)
-	if err == nil || !strings.Contains(err.Error(), "use.ghost") {
-		t.Fatalf("err = %v，要报 [use.ghost] 未知组件", err)
+	opts := append(base(t), tenon.WithAgents(cfgtest.Dir(dir)))
+	if _, err := tenon.New(opts...); err != nil {
+		t.Fatalf("内核不应解释 [use.*]：%v", err)
 	}
 }
 
@@ -88,7 +90,7 @@ func TestNewAcceptsPlainDefinition(t *testing.T) {
 id = "support"
 description = "客服"
 `)
-	opts := append(base(t), tenon.WithAgents(tenon.Dir(dir)))
+	opts := append(base(t), tenon.WithAgents(cfgtest.Dir(dir)))
 	if _, err := tenon.New(opts...); err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -102,7 +104,7 @@ func TestMinimalAsk(t *testing.T) {
 id = "support"
 prompt = "你是售后客服"
 `)
-	opts := append(base(t), tenon.WithAgents(tenon.Dir(dir)))
+	opts := append(base(t), tenon.WithAgents(cfgtest.Dir(dir)))
 	app, err := tenon.New(opts...)
 	if err != nil {
 		t.Fatal(err)

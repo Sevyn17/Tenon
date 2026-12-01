@@ -9,7 +9,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/Sevyn17/tenon/runtime/agentdef"
+	"github.com/Sevyn17/tenon/runtime/sessioncfg"
+	"github.com/Sevyn17/tenon/tenontest/cfgtest"
 )
 
 func TestWorkspaceManagerDefaultAgent(t *testing.T) {
@@ -17,15 +18,14 @@ func TestWorkspaceManagerDefaultAgent(t *testing.T) {
 	t.Setenv("TENON_HOME", home)
 	t.Setenv("TENON_BASE_URL", "")
 	t.Setenv("TENON_MODEL", "")
-	defs := agentdef.Mem()
-	if err := defs.Put(agentdef.Ref{Namespace: agentdef.Platform, Name: "main"},
-		agentdef.Files{agentdef.ManifestName: []byte("format = \"tenon/v1\"\nid = \"main\"\ndescription = \"主智能体\"\n")}); err != nil {
+	defs := cfgtest.NewMem()
+	if err := defs.Put("main", string("format = \"tenon/v1\"\nid = \"main\"\ndescription = \"主智能体\"\n")); err != nil {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
 	wm, err := OpenWorkspaceManager(WorkspaceOptions{Flags: Flags{Workdir: root, MaxSteps: -1},
-		RecentPath: filepath.Join(home, "recent.json"), DefaultAgent: "main", StoreAgents: true,
-		Agents: []agentdef.Source{defs}})
+		RecentPath: filepath.Join(home, "recent.json"), DefaultAgent: "main",
+		Agents: []sessioncfg.Resolver{defs}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,8 +40,8 @@ func TestWorkspaceManagerDefaultAgent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if l.Meta.AgentID != "main" || l.Meta.AgentHash == "" {
-			t.Fatalf("会话 %s 定义 = %q / %q，期望 main", id, l.Meta.AgentID, l.Meta.AgentHash)
+		if l.Meta.AgentID != "main" || l.Meta.ConfigRef == "" {
+			t.Fatalf("会话 %s 定义 = %q / %q，期望 main", id, l.Meta.AgentID, l.Meta.ConfigRef)
 		}
 	}
 	check("s1")
@@ -50,7 +50,4 @@ func TestWorkspaceManagerDefaultAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("s2")
-	if wm.Current().Runtime.App.StoreAgents() == nil {
-		t.Fatal("StoreAgents 应接上存储定义来源")
-	}
 }

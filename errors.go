@@ -8,9 +8,9 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/Sevyn17/tenon/runtime/agentdef"
 	"github.com/Sevyn17/tenon/runtime/host"
 	"github.com/Sevyn17/tenon/runtime/mail"
+	"github.com/Sevyn17/tenon/runtime/sessioncfg"
 	"github.com/Sevyn17/tenon/runtime/store"
 )
 
@@ -35,7 +35,7 @@ func wrapErr(err error) error {
 	case errors.Is(err, ErrNotStarted), errors.Is(err, ErrInvalid), errors.Is(err, ErrNotFound),
 		errors.Is(err, ErrDenied), errors.Is(err, ErrConflict):
 		return err // 已经是 SDK 错误
-	case errors.Is(err, store.ErrNotFound), errors.Is(err, agentdef.ErrNotFound), errors.Is(err, host.ErrSessionNotFound):
+	case errors.Is(err, store.ErrNotFound), errors.Is(err, sessioncfg.ErrNotFound), errors.Is(err, host.ErrSessionNotFound):
 		sentinel = ErrNotFound
 	case errors.Is(err, host.ErrNotAllowed):
 		sentinel = ErrDenied

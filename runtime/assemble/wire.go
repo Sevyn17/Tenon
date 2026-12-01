@@ -9,14 +9,13 @@ import (
 	"time"
 
 	"github.com/Sevyn17/tenon/runtime/agent"
-	"github.com/Sevyn17/tenon/runtime/agentdef"
 	"github.com/Sevyn17/tenon/runtime/bus"
 	"github.com/Sevyn17/tenon/runtime/component"
 	"github.com/Sevyn17/tenon/runtime/host"
 	"github.com/Sevyn17/tenon/runtime/session"
+	"github.com/Sevyn17/tenon/runtime/sessioncfg"
 	"github.com/Sevyn17/tenon/runtime/store"
 	"github.com/Sevyn17/tenon/runtime/toolhub"
-	"github.com/Sevyn17/tenon/runtime/useconf"
 )
 
 // BlobGrace 工件回收的宽限期：没有引用的文件超过这么久未被触碰才删（约束清单「存储」）。
@@ -31,15 +30,13 @@ type WireOptions struct {
 	Models      *Models
 	Workdir     string
 	Kernel      Kernel
-	Definitions agentdef.Source
+	Definitions sessioncfg.Resolver
 	// MaxSteps 新会话的步数上限；<0 = 用 Kernel.Policy。
 	MaxSteps int
 	// SleepAfter >0 时覆盖 Kernel.SleepAfter（嵌入方 / 测试显式给出）。
 	SleepAfter time.Duration
 	// Hooks 应用自己的会话钩子（可空）。
 	Hooks HooksFunc
-	// UseSource 租户层与用户层的使用配置来源（06 6.3）；nil = 没有租户/用户层。
-	UseSource useconf.Source
 }
 
 // Wired Wire 的结果。
@@ -133,8 +130,6 @@ func Wire(o WireOptions) (*Wired, error) {
 		ModelMW:        modelMiddleware(o.Asm),
 		Definitions:    o.Definitions,
 		Statuses:       col.Statuses,
-		Schemas:        o.Asm.AgentSchemas(),
-		UseSource:      o.UseSource,
 		Hooks:          o.Hooks,
 		PointGuards:    pointGuards(o.Asm),
 		PendingCreator: h.PendingCreator,

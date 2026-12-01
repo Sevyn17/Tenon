@@ -3,6 +3,8 @@ package tenon_test
 // T5a：常驻定义经 SDK 装配可用（不再报未支持），且 Host.Definitions 接上定义来源。
 
 import (
+	"github.com/Sevyn17/tenon/tenontest/cfgtest"
+
 	"os"
 	"path/filepath"
 	"testing"
@@ -23,7 +25,7 @@ func TestResidentDefinitionLoads(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 带常驻定义的应用应能装配（不再报 resident 未支持）。
-	app := tenontest.New(t, tenon.WithAgents(tenon.Dir(dir)), tenontest.Model(tenontest.Reply("在")))
+	app := tenontest.New(t, tenon.WithAgents(cfgtest.Dir(dir)), tenontest.Model(tenontest.Reply("在")))
 	if app == nil {
 		t.Fatal("带常驻定义应能装配")
 	}

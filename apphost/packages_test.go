@@ -1,14 +1,10 @@
 package apphost
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/Sevyn17/tenon/runtime/agentdef"
-	"github.com/Sevyn17/tenon/runtime/store"
 )
 
 // agentTOML 一份最小定义。id 须与目录名相同。
@@ -47,17 +43,7 @@ func TestPackageAgents(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(rt.Close)
-	has := func(name string) bool {
-		t.Helper()
-		_, _, err := agentdef.Resolve(context.Background(), rt.Rt.Defs, agentdef.Scope{Tenant: store.Tenant}, name)
-		return err == nil
-	}
-	if !has("from-user") {
-		t.Fatal("用户级包的定义应可用")
-	}
-	if has("from-project") {
-		t.Fatal("项目级包的定义不应加载")
-	}
+	// 包里的定义只进 explain 摘要；接不接进 Resolver 由产品决定（docs/89 K4，内核不解析定义格式）。
 	var b strings.Builder
 	rt.Rt.Asm.Explain(&b, nil)
 	out := b.String()

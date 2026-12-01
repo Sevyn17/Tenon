@@ -4,11 +4,10 @@ import (
 	"testing"
 )
 
-// 组件登记使用配置原型：装配结束后能按组件名查到字段表。
+// 组件登记使用配置原型：装配结束后能按组件名查到原型（产品的 Resolver 用它校验）。
 func TestRegistrarAgentConfig(t *testing.T) {
 	type memoryUse struct {
-		Store string `toml:"store" required:"true"`
-		Top   int    `toml:"top" default:"5" tenant:"true" limit:"min"`
+		Store string `toml:"store"`
 	}
 	p := reg(t, "memory", &fake{setup: func(cx *Registrar) error {
 		return cx.AgentConfig(&memoryUse{})
@@ -18,18 +17,14 @@ func TestRegistrarAgentConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Assemble: %v", err)
 	}
-	schemas := asm.AgentSchemas()
-	if len(schemas) != 1 || schemas[0].Component != p {
-		t.Fatalf("AgentSchemas = %+v", schemas)
+	names, protos := asm.AgentConfigs()
+	if len(names) != 1 || names[0] != p {
+		t.Fatalf("AgentConfigs = %v", names)
 	}
-	if keys := schemas[0].Keys(); len(keys) != 2 || keys[0] != "store" {
-		t.Fatalf("键：%v", keys)
+	if _, ok := protos[p].(*memoryUse); !ok {
+		t.Fatalf("原型类型 = %T", protos[p])
 	}
-	sc, ok := asm.AgentSchema(p)
-	if !ok || sc.Component != p {
-		t.Fatalf("AgentSchema = %+v %v", sc, ok)
-	}
-	if _, ok := asm.AgentSchema(other); ok {
+	if _, ok := protos[other]; ok {
 		t.Fatal("没登记使用配置的组件不该查到")
 	}
 }

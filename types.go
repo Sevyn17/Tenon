@@ -5,11 +5,11 @@ package tenon
 // 在这里换成 SDK 自己的定义 + 转换，不影响应用。
 
 import (
-	"github.com/Sevyn17/tenon/runtime/agentdef"
 	"github.com/Sevyn17/tenon/runtime/assemble"
 	"github.com/Sevyn17/tenon/runtime/component"
 	"github.com/Sevyn17/tenon/runtime/modelhub"
 	"github.com/Sevyn17/tenon/runtime/session"
+	"github.com/Sevyn17/tenon/runtime/sessioncfg"
 	"github.com/Sevyn17/tenon/runtime/store"
 )
 
@@ -22,8 +22,8 @@ type (
 	Store = store.Store
 	// Entry 会话历史里的一条记录（History 返回）。
 	Entry = session.Entry
-	// AgentSource 智能体定义来源（WithAgents、Dir）。
-	AgentSource = agentdef.Source
+	// AgentSource 会话配置的 Resolver（WithAgents）。
+	AgentSource = sessioncfg.Resolver
 	// ModelHub 模型调度（WithModels）。
 	ModelHub = modelhub.Hub
 	// UI 界面输出与提问（WithUI）。

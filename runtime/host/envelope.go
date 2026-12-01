@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/Sevyn17/tenon/runtime/agent"
-	"github.com/Sevyn17/tenon/runtime/agentdef"
 	"github.com/Sevyn17/tenon/runtime/component"
 	"github.com/Sevyn17/tenon/runtime/mail"
 	"github.com/Sevyn17/tenon/runtime/session"
@@ -197,21 +196,28 @@ type RemoteSender interface {
 	Send(ctx context.Context, host string, env mail.Envelope) error
 }
 
-// AgentCard 取某定义的公开名片（T6a）。只导公开字段，不导提示词、[use.*]、caps。
-func (h *Host) AgentCard(name string) (agentdef.Card, error) {
+// Card 一份配置的公开名片（T6a，供远端发现）：只有名字、描述、工具白名单，不导提示词与组件配置。
+// 随 agent: 路由留在内核，K5 路由迁到产品层时一起迁走（docs/89 §3.1）。
+type Card struct {
+	ID          string   `json:"id"`
+	Description string   `json:"description,omitempty"`
+	Tools       []string `json:"tools,omitempty"` // 空 = 不限，不列
+}
+
+// AgentCard 取某配置的公开名片（T6a）。配置经 Resolver 取得。
+func (h *Host) AgentCard(name string) (Card, error) {
 	if h.Definitions == nil {
-		return agentdef.Card{}, fmt.Errorf("host: 没有定义来源")
+		return Card{}, fmt.Errorf("host: 没有配置来源")
 	}
-	def, err := h.Definitions.Load(context.Background(), agentdef.Ref{Namespace: agentdef.Platform, Name: name})
+	cfg, _, err := h.Definitions.Resolve(context.Background(), name)
 	if err != nil {
-		// 平台层没有，按裸名在租户→平台解析一次
-		a, _, rerr := agentdef.Resolve(context.Background(), h.Definitions, agentdef.Scope{Tenant: store.Tenant}, name)
-		if rerr != nil {
-			return agentdef.Card{}, fmt.Errorf("host: 取定义 %s：%w", name, rerr)
-		}
-		def = a
+		return Card{}, fmt.Errorf("host: 取配置 %s：%w", name, err)
 	}
-	return agentdef.CardOf(def), nil
+	c := Card{ID: name, Description: cfg.Description}
+	if len(cfg.Tools) > 0 {
+		c.Tools = append([]string(nil), cfg.Tools...)
+	}
+	return c, nil
 }
 
 // deliverRemote 投给远端（T6a）：交给宿主注明的出站传输（Host.Remote）。没配返回不支持。
@@ -306,8 +312,8 @@ func (h *Host) deliverAgentID(ctx context.Context, env mail.Envelope, bizMeta js
 		return "", err
 	}
 	pre := func(ag *agent.Agent, cfg *session.Config) error {
-		if ag.Def != nil {
-			meta.AgentID, meta.AgentHash = ag.Def.ID, ag.Def.Version
+		if ag.Cfg != nil {
+			meta.AgentID, meta.ConfigRef = ag.Cfg.Name, ag.CfgRef
 		}
 		_, err := ag.OpenAs(ctx, cfg, meta)
 		return err
@@ -355,21 +361,11 @@ func (h *Host) isResident(name string) bool {
 
 // lookupResident 真正查一次定义来源：该名字的定义是否 resident。
 func (h *Host) lookupResident(name string) bool {
-	refs, err := h.Definitions.List(context.Background(), agentdef.Scope{Tenant: store.Tenant})
+	cfg, _, err := h.Definitions.Resolve(context.Background(), name)
 	if err != nil {
 		return false
 	}
-	for _, r := range refs {
-		if r.Name != name {
-			continue
-		}
-		def, err := h.Definitions.Load(context.Background(), r)
-		if err != nil {
-			return false
-		}
-		return def.Resident
-	}
-	return false
+	return cfg.Resident
 }
 
 // residentSessionID 常驻定义的固定会话 id：resident:<租户>/<名字>。唯一性靠这个 id，不走会话键。
@@ -410,8 +406,8 @@ func (h *Host) deliverResident(ctx context.Context, env mail.Envelope, bizMeta j
 		return "", err
 	}
 	pre := func(ag *agent.Agent, cfg *session.Config) error {
-		if ag.Def != nil {
-			meta.AgentID, meta.AgentHash = ag.Def.ID, ag.Def.Version
+		if ag.Cfg != nil {
+			meta.AgentID, meta.ConfigRef = ag.Cfg.Name, ag.CfgRef
 		}
 		_, err := ag.OpenAs(ctx, cfg, meta)
 		return err

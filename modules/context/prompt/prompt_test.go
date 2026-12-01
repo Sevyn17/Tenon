@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Sevyn17/tenon/runtime/agentdef"
 	"github.com/Sevyn17/tenon/runtime/assemble"
 	"github.com/Sevyn17/tenon/runtime/component"
 	"github.com/Sevyn17/tenon/runtime/session"
+	"github.com/Sevyn17/tenon/runtime/sessioncfg"
 	"github.com/Sevyn17/tenon/runtime/store/memstore"
 	"github.com/Sevyn17/tenon/runtime/toolhub"
 )
@@ -34,13 +34,7 @@ func TestDefinitionPromptJoinsSystem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defs := agentdef.Mem()
-	if err := defs.Put(agentdef.Ref{Namespace: agentdef.Platform, Name: "support"}, agentdef.Files{
-		"agent.toml": []byte("format = \"tenon/v1\"\nid = \"support\"\nprompt = \"@AGENT.md\"\n"),
-		"AGENT.md":   []byte("你是售后客服，只回答订单问题。"),
-	}); err != nil {
-		t.Fatal(err)
-	}
+	defs := sessioncfg.Static{"support": {Name: "support", Prompt: "你是售后客服，只回答订单问题。"}}
 	b := &assemble.Builder{DB: memstore.New(), Blocks: col.Blocks, Inits: []assemble.InitFunc{authInit}, Definitions: defs}
 	_, cfg, err := b.Build("s1", "support", false)
 	if err != nil {

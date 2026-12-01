@@ -20,7 +20,6 @@ import (
 	"github.com/Sevyn17/tenon/runtime/reqlog"
 	"github.com/Sevyn17/tenon/runtime/session"
 	"github.com/Sevyn17/tenon/runtime/store"
-	"github.com/Sevyn17/tenon/runtime/useconf"
 )
 
 // Open 打开会话：存在则恢复（返回 true），不存在则用 cfg 新建。
@@ -39,7 +38,7 @@ func (a *Agent) OpenAs(ctx context.Context, cfg *session.Config, meta store.Sess
 		a.Core = session.New(cfg)
 		meta.ID = a.SessionID
 		a.Origin = meta.Origin
-		if err := a.fillUseConfig(ctx, &meta); err != nil {
+		if err := a.fillUseConfig(&meta); err != nil {
 			return false, err
 		}
 		if err := a.Store.CreateSession(ctx, meta, a.Core.Snapshot().Header, nil); err != nil {
@@ -75,17 +74,13 @@ func (a *Agent) OpenAs(ctx context.Context, cfg *session.Config, meta store.Sess
 	return true, nil
 }
 
-// fillUseConfig 新会话落库前按使用配置链算好 use_config（06 6.3、D8）。
-// 调用方已经给了 use_config 就尊重它（子会话继承父会话配置的路径）；没有定义就什么都不做。
-func (a *Agent) fillUseConfig(ctx context.Context, meta *store.SessionMeta) error {
-	if len(meta.UseConfig) > 0 || a.Def == nil || len(a.Def.Use) == 0 {
+// fillUseConfig 新会话落库前把配置里的组件配置存成 use_config（docs/89 §3.1：配置只来自 Resolver，
+// 内核不读多层配置、不算配置链）。调用方已经给了 use_config 就尊重它；没有配置就什么都不做。
+func (a *Agent) fillUseConfig(meta *store.SessionMeta) error {
+	if len(meta.UseConfig) > 0 || a.Cfg == nil || len(a.Cfg.Use) == 0 {
 		return nil
 	}
-	values, err := useconf.ResolveAll(ctx, a.Schemas, a.Def.Use, a.UseSource, store.Tenant, meta.Creator)
-	if err != nil {
-		return err
-	}
-	raw, err := useconf.EncodeAll(values)
+	raw, err := json.Marshal(a.Cfg.Use)
 	if err != nil {
 		return err
 	}

@@ -11,9 +11,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Sevyn17/tenon/runtime/agentdef"
 	"github.com/Sevyn17/tenon/runtime/session"
+	"github.com/Sevyn17/tenon/runtime/sessioncfg"
 	"github.com/Sevyn17/tenon/runtime/store"
+	"github.com/Sevyn17/tenon/tenontest/cfgtest"
 )
 
 func TestChildInheritsParentLimits(t *testing.T) {
@@ -35,16 +36,15 @@ func TestChildInheritsParentLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defs := agentdef.Mem()
+	defs := cfgtest.NewMem()
 	put := func(name, body string) {
 		t.Helper()
-		if err := defs.Put(agentdef.Ref{Namespace: agentdef.Platform, Name: name},
-			agentdef.Files{agentdef.ManifestName: []byte("format = \"tenon/v1\"\nid = \"" + name + "\"\ndescription = \"t\"\n" + body)}); err != nil {
+		if err := defs.Put(name, string("format = \"tenon/v1\"\nid = \""+name+"\"\ndescription = \"t\"\n"+body)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	put("lead", "tools = [\"read_file\", \"glob\", \"write_file\", \"session_start\"]\n[use.permission]\nmode = \"read-only\"\n")
-	built.Builder.Definitions = agentdef.Multi(rt.Rt.Defs, defs)
+	built.Builder.Definitions = sessioncfg.Chain(rt.Rt.Defs, defs)
 	ctx := context.Background()
 	p, pcfg, err := built.Builder.Build("p", "lead", false)
 	if err != nil {

@@ -71,7 +71,7 @@ func (h *Host) ForkIf(ctx context.Context, src, dst string, upto int, origin str
 	hdr.LastEntryID = last
 	hdr.PendingModelRequestID = ""
 	m := store.SessionMeta{ID: dst, ParentID: src, Origin: origin, ForkUpto: hdr.LogLen, AgentID: l.Meta.AgentID,
-		AgentHash: l.Meta.AgentHash, Creator: l.Meta.Creator, Title: l.Meta.Title,
+		ConfigRef: l.Meta.ConfigRef, Creator: l.Meta.Creator, Title: l.Meta.Title,
 		Meta: l.Meta.Meta, UseConfig: l.Meta.UseConfig} // 会话键不复制：分叉是新会话，键唯一
 	if err := h.DB.CreateSession(ctx, m, hdr, entries); err != nil {
 		return Handle{}, err

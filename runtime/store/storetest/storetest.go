@@ -901,7 +901,7 @@ func testDelete(t *testing.T, db store.Store) {
 
 func testMetaRoundTrip(t *testing.T, db store.Store) {
 	ctx := context.Background()
-	m := store.SessionMeta{Workdir: "w", ID: "s1", AgentID: "a", AgentHash: "abc", Creator: "local", SessionKey: "k1", Title: "t",
+	m := store.SessionMeta{Workdir: "w", ID: "s1", AgentID: "a", ConfigRef: "abc", Creator: "local", SessionKey: "k1", Title: "t",
 		ParentID: "p", Origin: "fork", ForkUpto: 3,
 		Meta: json.RawMessage(`{"order":"42"}`), UseConfig: json.RawMessage(`{"permission":{"mode":"ask"}}`)}
 	if err := db.CreateSession(ctx, m, newCore().Snapshot().Header, nil); err != nil {
@@ -912,7 +912,7 @@ func testMetaRoundTrip(t *testing.T, db store.Store) {
 		t.Fatal(err)
 	}
 	got := l.Meta
-	if got.ID != "s1" || got.AgentID != "a" || got.AgentHash != "abc" || got.Creator != "local" || got.SessionKey != "k1" ||
+	if got.ID != "s1" || got.AgentID != "a" || got.ConfigRef != "abc" || got.Creator != "local" || got.SessionKey != "k1" ||
 		got.Title != "t" || got.ParentID != "p" || got.Origin != "fork" || got.ForkUpto != 3 ||
 		string(got.Meta) != `{"order":"42"}` || string(got.UseConfig) != `{"permission":{"mode":"ask"}}` {
 		t.Fatalf("Meta 往返: %+v", got)

@@ -10,7 +10,8 @@ import (
 	"testing"
 
 	"github.com/Sevyn17/tenon/modules/security/permission"
-	"github.com/Sevyn17/tenon/runtime/agentdef"
+	"github.com/Sevyn17/tenon/runtime/sessioncfg"
+	"github.com/Sevyn17/tenon/tenontest/cfgtest"
 )
 
 func TestDefinitionDefaultMode(t *testing.T) {
@@ -18,11 +19,10 @@ func TestDefinitionDefaultMode(t *testing.T) {
 	t.Setenv("TENON_HOME", t.TempDir())
 	t.Setenv("TENON_BASE_URL", "")
 	t.Setenv("TENON_MODEL", "")
-	defs := agentdef.Mem()
+	defs := cfgtest.NewMem()
 	put := func(name, body string) {
 		t.Helper()
-		if err := defs.Put(agentdef.Ref{Namespace: agentdef.Platform, Name: name},
-			agentdef.Files{agentdef.ManifestName: []byte("format = \"tenon/v1\"\nid = \"" + name + "\"\ndescription = \"t\"\n" + body)}); err != nil {
+		if err := defs.Put(name, string("format = \"tenon/v1\"\nid = \""+name+"\"\ndescription = \"t\"\n"+body)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -31,7 +31,7 @@ func TestDefinitionDefaultMode(t *testing.T) {
 	put("bad", "[use.permission]\nmode = \"read-only\"\ndefault = \"workspace\"\n")
 	put("unknown", "[use.permission]\ndefault = \"nope\"\n")
 	rt, err := Start(StartOptions{Flags: Flags{Workdir: root, MaxSteps: -1},
-		App: AppOptions{MaxSteps: -1, DefaultAgent: "ro", Agents: []agentdef.Source{defs}}})
+		App: AppOptions{MaxSteps: -1, DefaultAgent: "ro", Agents: []sessioncfg.Resolver{defs}}})
 	if err != nil {
 		t.Fatal(err)
 	}

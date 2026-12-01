@@ -6,28 +6,19 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Sevyn17/tenon/runtime/agentdef"
 	"github.com/Sevyn17/tenon/runtime/callctx"
 	"github.com/Sevyn17/tenon/runtime/session"
+	"github.com/Sevyn17/tenon/runtime/sessioncfg"
 	"github.com/Sevyn17/tenon/runtime/store/memstore"
 	"github.com/Sevyn17/tenon/runtime/toolhub"
 )
 
-func defWithTools(t *testing.T, name string, tools ...string) agentdef.Source {
+func defWithTools(t *testing.T, name string, tools ...string) sessioncfg.Resolver {
 	t.Helper()
-	m := agentdef.Mem()
-	q := make([]string, len(tools))
-	for i, s := range tools {
-		q[i] = `"` + s + `"`
-	}
-	manifest := "format = \"tenon/v1\"\nid = \"" + name + "\"\ndescription = \"测试\"\ntools = [" + strings.Join(q, ", ") + "]\n"
-	if err := m.Put(agentdef.Ref{Namespace: agentdef.Platform, Name: name}, agentdef.Files{"agent.toml": []byte(manifest)}); err != nil {
-		t.Fatal(err)
-	}
-	return m
+	return sessioncfg.Static{name: {Name: name, Description: "测试", Tools: tools}}
 }
 
-func toolsBuilder(t *testing.T, defs agentdef.Source, ran *int) *Builder {
+func toolsBuilder(t *testing.T, defs sessioncfg.Resolver, ran *int) *Builder {
 	t.Helper()
 	mk := func(name string) *toolhub.Tool {
 		return &toolhub.Tool{Spec: session.ToolSpec{Name: name, Schema: json.RawMessage(`{"type":"object"}`)},

@@ -6,9 +6,9 @@ package apphost
 
 import (
 	compact "github.com/Sevyn17/tenon/modules/context/compact-basic"
-	"github.com/Sevyn17/tenon/runtime/agentdef"
 	"github.com/Sevyn17/tenon/runtime/assemble"
 	"github.com/Sevyn17/tenon/runtime/component"
+	"github.com/Sevyn17/tenon/runtime/sessioncfg"
 
 	// 标准层（Mortise docs/62 §3.2、K6）：apphost 归标准层，经 tenon/std 登记全部标准模块与它们的协议适配；
 	// 装配哪些由 profile 决定。存储插件不在这里登记：它是产品的选择（SQLite、PostgreSQL 或别的），
@@ -22,6 +22,6 @@ type Assembled struct {
 	Store   assemble.DBHandle
 	Models  *assemble.Models
 	Compact *compact.Compactor // compact-basic（可空）
-	// Defs 会话定义的来源：组件内置模板 + 应用平台定义（T1b-2c、03 3.5）。
-	Defs agentdef.Source
+	// Defs 会话配置的 Resolver：应用给的 + 组件内置模板（docs/89 §3.1）。
+	Defs sessioncfg.Resolver
 }

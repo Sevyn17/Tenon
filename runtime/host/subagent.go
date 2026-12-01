@@ -143,8 +143,8 @@ func (h *Host) spawn(ctx context.Context, parent, id, origin, def string, f Fact
 			// 工作区：父会话已在本宿主的工作区里（checkWorkspace），直接记本宿主的（docs/63 W-2）。
 			meta := store.SessionMeta{ParentID: parent, Origin: origin, Meta: raw, Workdir: h.Workspace,
 				CreatorSession: parent, ChainDepth: depth, ChainRoot: root, Title: TaskTitle(task)}
-			if ag.Def != nil {
-				meta.AgentID, meta.AgentHash = ag.Def.ID, ag.Def.Version
+			if ag.Cfg != nil {
+				meta.AgentID, meta.ConfigRef = ag.Cfg.Name, ag.CfgRef
 			}
 			_, err := ag.OpenAs(ctx, cfg, meta)
 			return err

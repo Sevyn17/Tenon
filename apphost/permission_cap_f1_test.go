@@ -10,9 +10,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Sevyn17/tenon/runtime/agentdef"
 	"github.com/Sevyn17/tenon/runtime/session"
+	"github.com/Sevyn17/tenon/runtime/sessioncfg"
 	"github.com/Sevyn17/tenon/runtime/store"
+	"github.com/Sevyn17/tenon/tenontest/cfgtest"
 )
 
 func TestPermissionCapNeverLoosens(t *testing.T) {
@@ -31,15 +32,14 @@ func TestPermissionCapNeverLoosens(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	defs := agentdef.Mem()
+	defs := cfgtest.NewMem()
 	put := func(name, body string) {
 		t.Helper()
-		if err := defs.Put(agentdef.Ref{Namespace: agentdef.Platform, Name: name},
-			agentdef.Files{agentdef.ManifestName: []byte("format = \"tenon/v1\"\nid = \"" + name + "\"\ndescription = \"t\"\n" + body)}); err != nil {
+		if err := defs.Put(name, string("format = \"tenon/v1\"\nid = \""+name+"\"\ndescription = \"t\"\n"+body)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	built.Builder.Definitions = agentdef.Multi(rt.Rt.Defs, defs)
+	built.Builder.Definitions = sessioncfg.Chain(rt.Rt.Defs, defs)
 
 	// open 构造会话（不存在则建，存在则按会话行恢复），返回写文件的结果文本。
 	// 每次调用用不同的 call id：同会话同 call id 会命中工具结果的幂等记录，不会重新判定。

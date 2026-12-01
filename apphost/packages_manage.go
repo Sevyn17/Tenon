@@ -18,10 +18,8 @@ import (
 	"github.com/Sevyn17/tenon/adapters/plugins"
 	"github.com/Sevyn17/tenon/appapi"
 	"github.com/Sevyn17/tenon/appapi/wire"
-	"github.com/Sevyn17/tenon/runtime/agentdef"
 	"github.com/Sevyn17/tenon/runtime/component"
 	"github.com/Sevyn17/tenon/runtime/pkgs"
-	"github.com/Sevyn17/tenon/runtime/store"
 )
 
 var _ appapi.PackageManager = (*WorkspaceManager)(nil)
@@ -159,12 +157,12 @@ func describe(home string, p *pkgs.Package, prof *component.Profile) wire.Packag
 		}
 	}
 	if p.AgentsDir != "" {
-		refs, err := agentdef.FS(os.DirFS(p.AgentsDir), p.AgentsDir).List(context.Background(), agentdef.Scope{Tenant: store.Tenant})
+		names, err := pkgs.AgentNames(p.AgentsDir)
 		if err != nil {
 			note("读定义目录失败：" + err.Error())
 		}
-		for _, r := range refs {
-			out.Agents = append(out.Agents, r.String())
+		for _, n := range names {
+			out.Agents = append(out.Agents, "platform:"+n)
 		}
 	}
 	names := make([]string, 0, len(p.Config))

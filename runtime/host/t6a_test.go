@@ -6,8 +6,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/Sevyn17/tenon/runtime/agentdef"
 	"github.com/Sevyn17/tenon/runtime/mail"
+	"github.com/Sevyn17/tenon/runtime/sessioncfg"
 	"github.com/Sevyn17/tenon/runtime/store"
 )
 
@@ -52,12 +52,7 @@ func TestDeliverRemoteNoSender(t *testing.T) {
 
 func TestAgentCardNoLeak(t *testing.T) {
 	r := newRig(t, nil, &fakeModel{})
-	m := agentdef.Mem()
-	man := "format = \"tenon/v1\"\nid = \"bot\"\ndescription = \"客服\"\nprompt = \"绝密提示词\"\ntools = [\"a\",\"b\"]\n"
-	if err := m.Put(agentdef.Ref{Namespace: agentdef.Platform, Name: "bot"}, agentdef.Files{agentdef.ManifestName: []byte(man)}); err != nil {
-		t.Fatal(err)
-	}
-	r.h.Definitions = m
+	r.h.Definitions = sessioncfg.Static{"bot": {Name: "bot", Description: "客服", Prompt: "绝密提示词", Tools: []string{"a", "b"}}}
 	card, err := r.h.AgentCard("bot")
 	if err != nil {
 		t.Fatal(err)

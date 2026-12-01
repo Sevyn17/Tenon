@@ -1,6 +1,8 @@
 package tenon_test
 
 import (
+	"github.com/Sevyn17/tenon/tenontest/cfgtest"
+
 	"context"
 	"errors"
 	"testing"
@@ -27,7 +29,7 @@ func (denyOpen) Start(*component.Scope) error { return nil }
 func TestAskGoesThroughGuards(t *testing.T) {
 	dir := t.TempDir()
 	writeAgent(t, dir, "support", "format = \"tenon/v1\"\nid = \"support\"\n")
-	opts := append(base(t), tenon.WithAgents(tenon.Dir(dir)), tenon.With(denyOpen{}))
+	opts := append(base(t), tenon.WithAgents(cfgtest.Dir(dir)), tenon.With(denyOpen{}))
 	app, err := tenon.New(opts...)
 	if err != nil {
 		t.Fatal(err)

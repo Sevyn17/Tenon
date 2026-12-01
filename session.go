@@ -17,10 +17,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Sevyn17/tenon/runtime/agentdef"
 	"github.com/Sevyn17/tenon/runtime/bus"
 	"github.com/Sevyn17/tenon/runtime/host"
 	"github.com/Sevyn17/tenon/runtime/mail"
+	"github.com/Sevyn17/tenon/runtime/sessioncfg"
 )
 
 // Session 一个会话。并发安全；同一会话同时只跑一轮（后来的 Send 排到前一轮之后）。
@@ -206,7 +206,7 @@ func (s *Session) turn(ctx context.Context, text string, sink func(Event) bool) 
 		id, err := a.host.DeliverAgent(ctx, mail.Envelope{ID: s.first, From: from,
 			To: mail.Address{Kind: mail.AddrAgent, ID: s.agent}, Kind: mail.KindRequest, Origin: mail.OriginHuman, Body: text}, s.meta)
 		if err != nil {
-			if errors.Is(err, agentdef.ErrNotFound) {
+			if errors.Is(err, sessioncfg.ErrNotFound) {
 				return nil, fmt.Errorf("%w: 定义 %s", ErrNotFound, s.agent)
 			}
 			return nil, wrapErr(err)

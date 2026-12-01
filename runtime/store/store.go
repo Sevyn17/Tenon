@@ -364,7 +364,7 @@ type SessionMetaStore interface {
 type SessionMeta struct {
 	ID        string
 	AgentID   string
-	AgentHash string // 定义整包内容哈希（框架设计 D1）；空 = 未绑定定义
+	ConfigRef string // 配置引用：Resolver 给的 ref 原样存（docs/89 §1.2），内核不解析；空 = 无配置会话
 	Creator   string // 创建者（用户 id；空 = 本机）。注意与 CreatorSession 区分：这里是人，那里是会话
 	ParentID  string // 子会话归属（随父会话、折叠在父会话下）；投递规则不看它，看 CreatorSession
 	// CreatorSession 建这个会话的会话 id（Mortise docs/76 C1）；空 = 由用户、系统或定时任务发起。子会话与独立会话都记。

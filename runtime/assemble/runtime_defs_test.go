@@ -5,23 +5,19 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Sevyn17/tenon/runtime/agentdef"
 	"github.com/Sevyn17/tenon/runtime/modelhub"
 	"github.com/Sevyn17/tenon/runtime/session"
+	"github.com/Sevyn17/tenon/runtime/sessioncfg"
 	"github.com/Sevyn17/tenon/runtime/store"
 	"github.com/Sevyn17/tenon/runtime/store/memstore"
 )
 
-// defsSource 造一个内存定义来源（平台命名空间，最小 manifest）。
-func defsSource(t *testing.T, names ...string) agentdef.Source {
+// defsSource 造一组只有名字和描述的会话配置。
+func defsSource(t *testing.T, names ...string) sessioncfg.Static {
 	t.Helper()
-	m := agentdef.Mem()
+	m := sessioncfg.Static{}
 	for _, name := range names {
-		files := agentdef.Files{"agent.toml": []byte(
-			"format = \"tenon/v1\"\nid = \"" + name + "\"\ndescription = \"测试定义\"\n")}
-		if err := m.Put(agentdef.Ref{Namespace: agentdef.Platform, Name: name}, files); err != nil {
-			t.Fatalf("Put %s：%v", name, err)
-		}
+		m[name] = sessioncfg.Config{Name: name, Description: "测试定义"}
 	}
 	return m
 }
@@ -36,11 +32,11 @@ func TestBuildWithDefinition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Build 带定义：%v", err)
 	}
-	if a.Def == nil || a.Def.ID != "subagent" {
-		t.Fatalf("a.Def = %+v，期望 subagent", a.Def)
+	if a.Cfg == nil || a.Cfg.Name != "subagent" {
+		t.Fatalf("a.Cfg = %+v，期望 subagent", a.Cfg)
 	}
-	if a.Def.Version == "" {
-		t.Fatal("定义版本应已算出")
+	if a.CfgRef == "" {
+		t.Fatal("配置引用应由 Resolver 给出")
 	}
 
 	// 不指定定义名的会话（顶层会话）保持无定义，行为与之前一致。
@@ -48,8 +44,8 @@ func TestBuildWithDefinition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Build 无定义：%v", err)
 	}
-	if a2.Def != nil {
-		t.Fatalf("顶层会话不应带定义，实际 %q", a2.Def.ID)
+	if a2.Cfg != nil {
+		t.Fatalf("顶层会话不应带配置，实际 %q", a2.Cfg.Name)
 	}
 
 	// 未知名定义 → 报错。
@@ -72,7 +68,7 @@ func TestBuildRestoresDefinitionFromSession(t *testing.T) {
 	ctx := context.Background()
 	db := memstore.New()
 	core := session.New(&session.Config{Model: "m", Policy: session.DefaultPolicy()})
-	meta := store.SessionMeta{Workdir: "w", ID: "r1", Origin: "subagent", ParentID: "p", AgentID: "subagent", AgentHash: "h"}
+	meta := store.SessionMeta{Workdir: "w", ID: "r1", Origin: "subagent", ParentID: "p", AgentID: "subagent", ConfigRef: "h"}
 	if err := db.CreateSession(ctx, meta, core.Snapshot().Header, nil); err != nil {
 		t.Fatalf("CreateSession：%v", err)
 	}
@@ -85,13 +81,13 @@ func TestBuildRestoresDefinitionFromSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Build 恢复：%v", err)
 	}
-	if a.Def == nil || a.Def.ID != "subagent" {
-		t.Fatalf("恢复后 a.Def = %+v，期望 subagent", a.Def)
+	if a.Cfg == nil || a.Cfg.Name != "subagent" {
+		t.Fatalf("恢复后 a.Cfg = %+v，期望 subagent", a.Cfg)
 	}
 
 	// 定义来源里没有这份定义 → 恢复时报错，而不是静默降级成无定义。
 	b.Definitions = defsSource(t)
-	if _, _, err := b.Build("r1", "", true); err == nil || !strings.Contains(err.Error(), "定义") {
+	if _, _, err := b.Build("r1", "", true); err == nil || !strings.Contains(err.Error(), "配置") {
 		t.Fatalf("定义缺失时应报错，实际 err=%v", err)
 	}
 }
@@ -107,15 +103,9 @@ func TestDefinitionModelUsed(t *testing.T) {
 		t.Fatal(err)
 	}
 	hub := modelhub.New(cat, func(string) (string, error) { return "", nil }, nil)
-	m := agentdef.Mem()
+	m := sessioncfg.Static{}
 	for name, model := range map[string]string{"quick": "fast-1", "plain": "", "typo": "nope"} {
-		toml := "format = \"tenon/v1\"\nid = \"" + name + "\"\n"
-		if model != "" {
-			toml += "model = \"" + model + "\"\n"
-		}
-		if err := m.Put(agentdef.Ref{Namespace: agentdef.Platform, Name: name}, agentdef.Files{"agent.toml": []byte(toml)}); err != nil {
-			t.Fatal(err)
-		}
+		m[name] = sessioncfg.Config{Name: name, Model: model}
 	}
 	b := &Builder{DB: memstore.New(), Inits: []InitFunc{permInit()}, Definitions: m, Models: hub, Model: "main-1"}
 	for def, want := range map[string]string{"quick": "fast-1", "plain": "main-1", "": "main-1"} {

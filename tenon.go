@@ -13,15 +13,14 @@ import (
 
 	"github.com/Sevyn17/tenon/appapi"
 	"github.com/Sevyn17/tenon/runtime/agent"
-	"github.com/Sevyn17/tenon/runtime/agentdef"
 	"github.com/Sevyn17/tenon/runtime/assemble"
 	"github.com/Sevyn17/tenon/runtime/bus"
 	"github.com/Sevyn17/tenon/runtime/component"
 	"github.com/Sevyn17/tenon/runtime/host"
 	"github.com/Sevyn17/tenon/runtime/pkgs"
+	"github.com/Sevyn17/tenon/runtime/sessioncfg"
 	"github.com/Sevyn17/tenon/runtime/store"
 	"github.com/Sevyn17/tenon/runtime/toolhub"
-	"github.com/Sevyn17/tenon/runtime/useconf"
 )
 
 // Component 应用自带的组件（04 4.2：Name + Setup），需要后台工作的实现 Start。
@@ -54,14 +53,12 @@ type Option func(*config) error
 
 // config New 的装配输入。
 type config struct {
-	components []string          // 预设组件名（按顺序）
-	extra      []Component       // With 加进来的组件
-	without    []string          // Without 关掉的组件
-	store      store.Store       // WithStore
-	models     *assemble.Models  // WithModels
-	agents     []agentdef.Source // WithAgents
-	// storeAgents 存储里的定义作为最前面的定义来源（WithStoreAgents，store_agents.go）。
-	storeAgents bool
+	components []string              // 预设组件名（按顺序）
+	extra      []Component           // With 加进来的组件
+	without    []string              // Without 关掉的组件
+	store      store.Store           // WithStore
+	models     *assemble.Models      // WithModels
+	agents     []sessioncfg.Resolver // WithAgents
 	// packages 插件包（WithPackages）：包带的定义单独存放，不算应用定义（T4d 审查 H2）。
 	packages []*pkgs.Package
 	workdir  string
@@ -86,8 +83,6 @@ type config struct {
 	inline       []Agent
 	defaultAgent string
 	secrets      func(string) (string, error) // WithSecrets
-	// useSource 租户/用户层使用配置来源（WithConfigSource，06 6.3）。
-	useSource useconf.Source
 	// layers 部署期配置的分层来源（WithLayeredConfig，18 方案第四节）。
 	layers component.LayeredConfig
 }
@@ -158,22 +153,19 @@ func WithModels(hub *ModelHub, model string) Option {
 	}
 }
 
-// WithAgents 追加定义来源（可多个；平台层由组件模板补齐）。
-func WithAgents(srcs ...AgentSource) Option {
+// WithAgents 追加会话配置的 Resolver（可多个，按给的顺序先问到的为准；排在 WithAgent 之后、组件模板之前）。
+// 定义包格式、副本与版本由产品在 Resolver 里实现（产品层），内核只取最终配置（docs/89 §3.1）。
+func WithAgents(rs ...AgentSource) Option {
 	return func(c *config) error {
-		for _, s := range srcs {
-			if s == nil {
-				return fmt.Errorf("%w: WithAgents 里有 nil 来源", ErrInvalid)
+		for _, r := range rs {
+			if r == nil {
+				return fmt.Errorf("%w: WithAgents 里有 nil Resolver", ErrInvalid)
 			}
-			c.agents = append(c.agents, s)
+			c.agents = append(c.agents, r)
 		}
 		return nil
 	}
 }
-
-// Dir 目录定义来源（agentdef.DirSource）：root/platform/<名>、root/tenant/<租户>/<名>、
-// root/user/<租户>/<用户>/<名>。读盘由调用方这一侧完成（os.DirFS），内核不自己读。
-func Dir(root string) AgentSource { return agentdef.FS(os.DirFS(root), root) }
 
 // WithWorkdir 会话工作目录（fs / shell / instructions 等组件要用）。
 func WithWorkdir(dir string) Option {
@@ -252,20 +244,10 @@ func WithKernel(kv map[string]any) Option {
 
 // WithLayeredConfig 提供部署期配置的分层来源（18 方案第四节）：hooks、permission、mcp
 // 从这里按层取配置，不再自己读文件。nil（缺省）= 没有外部配置，组件只用代码里给的值。
-// 与 WithConfigSource 不是一回事：那个是会话级 [use.*] 的租户 / 用户层。
+// 会话级组件配置（use.*）不走这里，只经 sessioncfg.Resolver（docs/89 §3.1）。
 func WithLayeredConfig(src component.LayeredConfig) Option {
 	return func(c *config) error {
 		c.layers = src
-		return nil
-	}
-}
-
-// WithConfigSource 提供租户层与用户层的使用配置来源（06 6.3）：组件按 [use.<组件>] 的
-// tenant 标签只允许覆盖这些字段；limit:"min"/"intersect" 各层取严。nil = 没有租户/用户层。
-// 会话打开时按创建者算一次；守卫每轮再按本轮触发者的上限取一次（08 8.3，依赖本来源）。
-func WithConfigSource(src useconf.Source) Option {
-	return func(c *config) error {
-		c.useSource = src
 		return nil
 	}
 }
@@ -341,8 +323,7 @@ type assemblyInput struct {
 	handle    assemble.DBHandle
 	spec      component.Spec
 	kern      assemble.Kernel
-	appDefs   agentdef.Source
-	builtin   *agentdef.MemSource
+	inline    sessioncfg.Static
 	toolNames []string
 }
 
@@ -391,7 +372,7 @@ func prepareAssembly(c *config) (*assemblyInput, error) {
 	h := &host.Host{Bus: b, Workspace: ws}
 	h.SetDefaultDef(c.defaultAgent)
 	inject := buildInject(c, h, ui, workdir, handle, hasSQL)
-	appDefs, builtin, toolNames, extra, err := resolveDefinitionsAndTools(c)
+	inline, toolNames, extra, err := resolveDefinitionsAndTools(c)
 	if err != nil {
 		return nil, err
 	}
@@ -400,7 +381,7 @@ func prepareAssembly(c *config) (*assemblyInput, error) {
 		return nil, err
 	}
 	return &assemblyInput{workdir: workdir, bus: b, host: h, ui: ui, pui: pui, handle: handle,
-		spec: spec, kern: kern, appDefs: appDefs, builtin: builtin, toolNames: toolNames}, nil
+		spec: spec, kern: kern, inline: inline, toolNames: toolNames}, nil
 }
 
 // finishApp 第四段：装配完成后取服务、拼 App、校验定义。
@@ -414,32 +395,25 @@ func finishApp(c *config, in *assemblyInput, asm *component.Assembly) (*App, err
 			return nil, fmt.Errorf("%w: 没有存储：WithStore，或在 profile 里开一个提供 %s 的组件", ErrInvalid, assemble.ServiceDB)
 		}
 	}
-	srcs := []agentdef.Source{in.appDefs, agentdef.Multi(pkgs.AgentSources(c.packages)...), in.builtin}
-	var storeDefs *agentdef.StoreSource
-	if c.storeAgents {
-		storeDefs = agentdef.NewStoreSource(handleDefs{h: st}, store.Tenant, "")
-		srcs = append([]agentdef.Source{storeDefs}, srcs...)
-	}
-	defs, err := asm.Definitions(agentdef.Multi(srcs...))
-	if err != nil {
-		return nil, fmt.Errorf("tenon: 定义: %w", err)
-	}
+	// 配置链（docs/89 §3.1）：WithAgent → WithAgents → 组件模板 → 内置缺省（Start 里补）。先问到的为准；
+	// 内核不做模板冲突检查、不算组件配置链，产品的 Resolver 给什么就用什么。
+	builtin := sessioncfg.Static{}
+	chain := []sessioncfg.Resolver{in.inline}
+	chain = append(chain, c.agents...)
+	chain = append(chain, asm.TemplateResolver(), builtin)
 	if len(c.packages) > 0 {
-		asm.SetPackages(pkgs.Infos(context.Background(), c.packages, agentdef.Scope{Tenant: store.Tenant}))
+		asm.SetPackages(pkgs.Infos(context.Background(), c.packages))
 	}
-	app := &App{asm: asm, defs: defs, host: in.host, bus: in.bus, handle: st, own: c.store, workdir: in.workdir,
+	app := &App{asm: asm, defs: sessioncfg.Chain(chain...), host: in.host, bus: in.bus, handle: st, own: c.store, workdir: in.workdir,
 		ui: in.ui, pui: in.pui, kern: in.kern, hooks: c.hooks,
-		protocol: c.protocol, readyErrs: c.readyErrs, appDefs: in.appDefs, builtinDefs: in.builtin,
-		appToolNames: in.toolNames, defaultAgent: c.defaultAgent,
-		protocolUIOn: c.protocolUI || c.ui != nil, useSource: c.useSource, storeDefs: storeDefs}
+		protocol: c.protocol, readyErrs: c.readyErrs, inlineDefs: in.inline, builtinDefs: builtin,
+		hasAppResolvers: len(c.agents) > 0, appToolNames: in.toolNames, defaultAgent: c.defaultAgent,
+		protocolUIOn: c.protocolUI || c.ui != nil}
 	if v, ok := asm.Value(assemble.ServiceModelhub); ok {
 		app.models, _ = v.(*assemble.Models)
 	}
 	if app.models == nil {
 		return nil, fmt.Errorf("%w: 没有模型来源（WithModels 或 models 组件）", ErrInvalid)
-	}
-	if err := validateDefinitions(asm, defs); err != nil {
-		return nil, err
 	}
 	return app, nil
 }
@@ -567,8 +541,8 @@ func buildInject(c *config, h *host.Host, ui assemble.UI, workdir string,
 }
 
 // resolveDefinitionsAndTools 定义来源（应用 / 内置）与应用工具组件。
-// 返回 appDefs、builtin、工具名、应用组件表。
-func resolveDefinitionsAndTools(c *config) (agentdef.Source, *agentdef.MemSource, []string, map[string]component.Component, error) {
+// 返回 WithAgent 的配置、工具名、应用组件表。
+func resolveDefinitionsAndTools(c *config) (sessioncfg.Static, []string, map[string]component.Component, error) {
 	extra := map[string]component.Component{}
 	seenPreset := map[string]bool{}
 	for _, n := range c.components {
@@ -577,39 +551,35 @@ func resolveDefinitionsAndTools(c *config) (agentdef.Source, *agentdef.MemSource
 	for _, comp := range c.extra {
 		n := comp.Name()
 		if seenPreset[n] && !slices.Contains(c.without, n) {
-			return nil, nil, nil, nil, fmt.Errorf("%w: 应用组件 %s 与预设组件重名", ErrInvalid, n)
+			return nil, nil, nil, fmt.Errorf("%w: 应用组件 %s 与预设组件重名", ErrInvalid, n)
 		}
 		if _, dup := extra[n]; dup {
-			return nil, nil, nil, nil, fmt.Errorf("%w: 应用组件 %s 重复", ErrInvalid, n)
+			return nil, nil, nil, fmt.Errorf("%w: 应用组件 %s 重复", ErrInvalid, n)
 		}
 		extra[n] = componentPlugin{c: comp}
 	}
-	inline := agentdef.Mem()
-	for _, ag := range c.inline {
-		if err := putAgent(inline, ag); err != nil {
-			return nil, nil, nil, nil, err
-		}
+	inline, err := inlineConfigs(c.inline)
+	if err != nil {
+		return nil, nil, nil, err
 	}
-	builtin := agentdef.Mem()
-	appDefs := agentdef.Multi(append(append([]agentdef.Source(nil), c.agents...), inline)...)
 	var toolNames []string
 	if len(c.tools) > 0 {
 		ts := make([]*toolhub.Tool, 0, len(c.tools))
 		seen := map[string]bool{}
 		for _, t := range c.tools {
 			if seen[t.Name()] {
-				return nil, nil, nil, nil, fmt.Errorf("%w: WithTools 里工具 %s 重复", ErrInvalid, t.Name())
+				return nil, nil, nil, fmt.Errorf("%w: WithTools 里工具 %s 重复", ErrInvalid, t.Name())
 			}
 			seen[t.Name()] = true
 			ts = append(ts, t.t)
 			toolNames = append(toolNames, t.Name())
 		}
 		if _, dup := extra[appToolsName]; dup {
-			return nil, nil, nil, nil, fmt.Errorf("%w: 组件名 %s 是 WithTools 用的，换个名字", ErrInvalid, appToolsName)
+			return nil, nil, nil, fmt.Errorf("%w: 组件名 %s 是 WithTools 用的，换个名字", ErrInvalid, appToolsName)
 		}
 		extra[appToolsName] = appTools{tools: ts}
 	}
-	return appDefs, builtin, toolNames, extra, nil
+	return inline, toolNames, extra, nil
 }
 
 // buildSpec 组件装配输入：profile 模式按 profile 展开，预设模式按清单展开。
@@ -667,35 +637,11 @@ func buildSpec(c *config, names []string, extra map[string]component.Component, 
 	return spec, nil
 }
 
-// validateDefinitions 逐个可见定义校验 [use.*]（src=nil：只算定义层，租户/用户层在打开会话时叠加）。
-func validateDefinitions(asm *component.Assembly, defs agentdef.Source) error {
-	refs, err := agentdef.Visible(context.Background(), defs, agentdef.Scope{Tenant: store.Tenant})
-	if err != nil {
-		return fmt.Errorf("tenon: 列定义: %w", err)
-	}
-	schemas := asm.AgentSchemas()
-	var errs []error
-	for _, ref := range refs {
-		def, err := defs.Load(context.Background(), ref)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("tenon: 定义 %s: %w", ref, err))
-			continue
-		}
-		if len(def.Use) == 0 {
-			continue
-		}
-		if _, err := useconf.ResolveAll(context.Background(), schemas, def.Use, nil, store.Tenant, ""); err != nil {
-			errs = append(errs, fmt.Errorf("tenon: 定义 %s: %w", ref, err))
-		}
-	}
-	return errors.Join(errs...)
-}
-
 // App 一个装配好的应用；Start 之后才能跑会话。
 type App struct {
 	mu        sync.Mutex
 	asm       *component.Assembly
-	defs      agentdef.Source
+	defs      sessioncfg.Resolver
 	host      *host.Host
 	bus       *bus.Bus
 	handle    assemble.DBHandle
@@ -704,21 +650,20 @@ type App struct {
 	protocol  []func(*appapi.Options)
 	readyErrs func([]error)
 	// 外观用的（agents.go、session.go）。
-	useSource    useconf.Source
-	storeDefs    *agentdef.StoreSource // WithStoreAgents 时的存储定义来源（写副本、墓碑、按哈希查）
-	appDefs      agentdef.Source
-	builtinDefs  *agentdef.MemSource
-	appToolNames []string
-	defaultAgent string
-	protocolUIOn bool // 有人能回答确认（WithProtocolUI 或 WithUI）
-	opened       bool // 组件已启动（Open）
-	models       *assemble.Models
-	workdir      string
-	ui           assemble.UI
-	pui          *appapi.UI  // WithProtocolUI 时的协议界面
-	api          *appapi.App // 应用协议层：Start 里建
-	scope        *component.Scope
-	builder      *assemble.Builder
+	inlineDefs      sessioncfg.Static // WithAgent 的配置
+	builtinDefs     sessioncfg.Static // 内置缺省智能体（Start 里补）
+	hasAppResolvers bool              // 给了 WithAgents
+	appToolNames    []string
+	defaultAgent    string
+	protocolUIOn    bool // 有人能回答确认（WithProtocolUI 或 WithUI）
+	opened          bool // 组件已启动（Open）
+	models          *assemble.Models
+	workdir         string
+	ui              assemble.UI
+	pui             *appapi.UI  // WithProtocolUI 时的协议界面
+	api             *appapi.App // 应用协议层：Start 里建
+	scope           *component.Scope
+	builder         *assemble.Builder
 	// kern 内核与宿主参数（WithKernel、WithSleepAfter）；bgStop 后台循环的取消函数。
 	kern    assemble.Kernel
 	bgStop  context.CancelFunc

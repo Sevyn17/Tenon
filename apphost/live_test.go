@@ -15,7 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Sevyn17/tenon/runtime/agentdef"
+	"github.com/Sevyn17/tenon/runtime/sessioncfg"
+	"github.com/Sevyn17/tenon/tenontest/cfgtest"
 )
 
 type live struct {
@@ -53,13 +54,13 @@ func startLive(t *testing.T) *live {
 		t.Fatal(err)
 	}
 	// 低权限智能体：只读档位上限，能委派子智能体（子会话叠加父的上限）。
-	defs := agentdef.Mem()
-	if err := defs.Put(agentdef.Ref{Namespace: agentdef.Platform, Name: "reader"}, agentdef.Files{agentdef.ManifestName: []byte(
-		"format = \"tenon/v1\"\nid = \"reader\"\ndescription = \"只读的智能体\"\n" +
-			"tools = [\"read_file\", \"glob\", \"write_file\", \"session_start\"]\n[use.permission]\nmode = \"read-only\"\n")}); err != nil {
+	defs := cfgtest.NewMem()
+	if err := defs.Put("reader", string(
+		"format = \"tenon/v1\"\nid = \"reader\"\ndescription = \"只读的智能体\"\n"+
+			"tools = [\"read_file\", \"glob\", \"write_file\", \"session_start\"]\n[use.permission]\nmode = \"read-only\"\n")); err != nil {
 		t.Fatal(err)
 	}
-	built.Builder.Definitions = agentdef.Multi(rt.Rt.Defs, defs)
+	built.Builder.Definitions = sessioncfg.Chain(rt.Rt.Defs, defs)
 	for _, e := range built.Ready(context.Background()) {
 		t.Logf("ready: %v", e)
 	}

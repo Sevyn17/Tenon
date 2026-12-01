@@ -27,13 +27,13 @@ import (
 	"unicode/utf8"
 
 	"github.com/Sevyn17/tenon/appapi/wire"
-	"github.com/Sevyn17/tenon/runtime/agentdef"
 	"github.com/Sevyn17/tenon/runtime/appid"
 	"github.com/Sevyn17/tenon/runtime/bus"
 	"github.com/Sevyn17/tenon/runtime/component"
 	"github.com/Sevyn17/tenon/runtime/host"
 	"github.com/Sevyn17/tenon/runtime/reqlog"
 	"github.com/Sevyn17/tenon/runtime/session"
+	"github.com/Sevyn17/tenon/runtime/sessioncfg"
 	"github.com/Sevyn17/tenon/runtime/store"
 	"github.com/Sevyn17/tenon/runtime/toolhub"
 )
@@ -178,7 +178,7 @@ func AsError(err error) *Error {
 		out.Code = wire.CodeCursorExpired
 	case errors.Is(err, host.ErrClosed):
 		out.Code = wire.CodeClosed
-	case errors.Is(err, store.ErrNotFound), errors.Is(err, host.ErrSessionNotFound), errors.Is(err, agentdef.ErrNotFound):
+	case errors.Is(err, store.ErrNotFound), errors.Is(err, host.ErrSessionNotFound), errors.Is(err, sessioncfg.ErrNotFound):
 		out.Code = wire.CodeNotFound
 	case errors.Is(err, host.ErrNotAllowed):
 		out.Code = wire.CodeDenied
