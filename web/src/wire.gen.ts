@@ -14,14 +14,8 @@ export type ReasoningEffort = (typeof ReasoningEfforts)[number];
 export const Roles = ["viewer", "operator"] as const;
 export type Role = (typeof Roles)[number];
 
-export const InteractionKinds = ["approval", "question", "choice", "form", "confirm", "plan"] as const;
+export const InteractionKinds = ["approval", "question", "choice", "form", "confirm"] as const;
 export type InteractionKind = (typeof InteractionKinds)[number];
-
-export const WorkModes = ["execute", "plan"] as const;
-export type WorkMode = (typeof WorkModes)[number];
-
-export const PlanChoices = ["approve", "revise", "continue"] as const;
-export type PlanChoice = (typeof PlanChoices)[number];
 
 export const Outcomes = ["approved", "denied", "answered", "expired", "voided"] as const;
 export type Outcome = (typeof Outcomes)[number];
@@ -146,7 +140,6 @@ export interface Settings {
   max_steps: number;
   model?: string;
   reasoning?: string;
-  work_mode?: string;
 }
 
 export interface Interaction {
@@ -160,7 +153,6 @@ export interface Interaction {
   choice?: Choice;
   form?: Form;
   confirm?: Confirm;
-  plan?: PlanPrompt;
   schema?: unknown;
   blocking?: boolean;
   responders: string[];
@@ -223,16 +215,6 @@ export interface Confirm {
   danger?: boolean;
   confirm?: string;
   cancel?: string;
-}
-
-export interface PlanPrompt {
-  plan: string;
-  steps?: string[];
-}
-
-export interface PlanAnswer {
-  choice: string;
-  feedback?: string;
 }
 
 export interface Live {
@@ -678,7 +660,6 @@ export interface SettingsArgs {
   max_steps?: number;
   model?: string;
   reasoning?: string;
-  work_mode?: string;
 }
 
 export interface SettingsResult {

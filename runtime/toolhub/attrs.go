@@ -21,9 +21,6 @@ const (
 	// AttrMayWrite 本工具可能改工作区里任意文件（shell、扩展进程、非只读 MCP），值为 true。
 	// 文件检查点据此在调用前后扫描工作区。run_code 不设：它的子调用各自经过调用栈。
 	AttrMayWrite = "may_write_files"
-	// AttrReadOnly 工具自己声明只读（MCP 的 readOnlyHint、trust = readonly 的服务），值为 true。
-	// Plan 模式据此保留它（docs/50 5.2：没声明副作用的工具当作会写）。
-	AttrReadOnly = "read_only_hint"
 	// AttrCommandArg 本工具在工作区执行参数里某个字段的命令行：值为该字段名（如 "command"）。
 	// 文件检查点据此把能保守判定为只读的命令免去前后扫描（回合末补扫兜底）。只和 AttrMayWrite 一起用。
 	AttrCommandArg = "command_arg"

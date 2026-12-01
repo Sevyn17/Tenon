@@ -36,7 +36,6 @@ import (
 	"github.com/Sevyn17/tenon/runtime/session"
 	"github.com/Sevyn17/tenon/runtime/store"
 	"github.com/Sevyn17/tenon/runtime/toolhub"
-	"github.com/Sevyn17/tenon/runtime/workmode"
 )
 
 // LocalPrincipal 桌面端与单机网页服务的连接身份（10.8）。
@@ -313,17 +312,6 @@ func (v *App) capabilities() []string {
 	// mcp（M11 配置T14）：mcp.list / test / save / remove / setEnabled。开了 mcp 插件才报（save / remove 是否可用看 editable）。
 	if o.MCP != nil {
 		out = append(out, CapMCP)
-	}
-	// work_mode（M12 Plan 模式）：session.settings {work_mode}、Settings.work_mode、plan 交互。随 plan-mode 插件报
-	// （它提供 exit_plan；关掉后界面不给计划入口，docs/52 R3、对齐报告 P2-1）；没装配 Profile 时照旧总是报。
-	planOn := o.Profile == nil
-	if o.Profile != nil {
-		for _, st := range o.Profile.States() {
-			planOn = planOn || (st.Name == "plan-mode" && st.On)
-		}
-	}
-	if planOn {
-		out = append(out, CapWorkMode)
 	}
 	// 产品扩展的能力（docs/61 3.2，ext.go）：照常并进来，不重复。
 	if v.ext != nil {
@@ -1035,9 +1023,6 @@ func settingsOf(h session.Header) wire.Settings {
 	if r := h.Config.Params.Reasoning; r != nil {
 		st.Reasoning = *r
 	}
-	if workmode.Of(h.Ext) == workmode.Plan { // M12：execute 不发（omitempty），和没设过的会话一样
-		st.WorkMode = wire.WorkModePlan
-	}
 	return st
 }
 
@@ -1524,11 +1509,8 @@ func (v *App) Settings(ctx context.Context, in wire.SettingsArgs) (wire.Settings
 		return wire.SettingsResult{}, err
 	}
 	cur := settingsOf(l.Snapshot.Header)
-	if in.MaxSteps == nil && in.Model == nil && in.Reasoning == nil && in.WorkMode == nil {
+	if in.MaxSteps == nil && in.Model == nil && in.Reasoning == nil {
 		return wire.SettingsResult{Settings: cur, Committed: true}, nil
-	}
-	if in.WorkMode != nil && *in.WorkMode != "" && !workmode.Valid(*in.WorkMode) {
-		return wire.SettingsResult{}, invalid("unknown work mode %q (execute or plan)", *in.WorkMode)
 	}
 	if in.Model != nil {
 		if v.o.Models == nil {
@@ -1549,17 +1531,6 @@ func (v *App) Settings(ctx context.Context, in wire.SettingsArgs) (wire.Settings
 	if in.MaxSteps != nil || in.Model != nil || in.Reasoning != nil {
 		if ok, err = v.apply(in.Session, hd, host.Command{Kind: host.SetConfig, MaxSteps: in.MaxSteps, Model: in.Model, Reasoning: in.Reasoning}); err != nil {
 			return wire.SettingsResult{}, err
-		}
-	}
-	if in.WorkMode != nil { // M12 Plan 模式：存在会话头 Ext（execute 删键），不碰权限档位
-		wok, err := v.apply(in.Session, hd, host.Command{Kind: host.SetExt, Key: workmode.ExtKey, Value: workmode.ExtValue(*in.WorkMode)})
-		if err != nil {
-			return wire.SettingsResult{}, err
-		}
-		ok = ok && wok
-		cur.WorkMode = ""
-		if *in.WorkMode == workmode.Plan {
-			cur.WorkMode = wire.WorkModePlan
 		}
 	}
 	if in.MaxSteps != nil {

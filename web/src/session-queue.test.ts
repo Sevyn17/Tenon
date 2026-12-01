@@ -1,5 +1,5 @@
-// M12：真排队（能力 send.queue）与 Plan 模式（能力 work_mode）在客户端 SDK 里的部分：
-// send {queue} 的参数、回合中缺省仍是插话、unqueue、reducer 记 queued（快照覆盖、queue.changed 全量）与 workMode。
+// M12：真排队（能力 send.queue）在客户端 SDK 里的部分：
+// send {queue} 的参数、回合中缺省仍是插话、unqueue、reducer 记 queued（快照覆盖、queue.changed 全量）。
 import { describe, expect, it } from "vitest";
 import { createClient } from "./index";
 import { applySnapshot, initialState, reduce } from "./session-reducer";
@@ -91,7 +91,7 @@ describe("SessionStore 排队发送", () => {
   });
 });
 
-describe("reducer：queued 与 workMode", () => {
+describe("reducer：queued", () => {
   const ev = (kind: string, data: unknown): Envelope => ({ v: 2, session: "s", kind, at: 0, data }) as Envelope;
   const q = (id: string) => ({ id, content: [{ kind: "text", text: id }], at: 1 });
 
@@ -107,16 +107,5 @@ describe("reducer：queued 与 workMode", () => {
     expect(s.queued.map((x) => x.id)).toEqual(["c"]);
     s = applySnapshot(s, snap());
     expect(s.queued).toEqual([]);
-  });
-
-  it("workMode：快照与 settings_changed，缺省 execute", () => {
-    let s = initialState("s");
-    expect(s.workMode).toBe("execute");
-    s = applySnapshot(s, snap({ settings: { max_steps: 0, work_mode: "plan" } }));
-    expect(s.workMode).toBe("plan");
-    s = reduce(s, ev("session.settings_changed", { settings: { max_steps: 0 } }));
-    expect(s.workMode).toBe("execute");
-    s = reduce(s, ev("session.settings_changed", { settings: { max_steps: 0, work_mode: "plan" } }));
-    expect(s.workMode).toBe("plan");
   });
 });

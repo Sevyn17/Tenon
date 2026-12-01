@@ -338,8 +338,6 @@ type SettingsArgs struct {
 	Model *string `json:"model,omitempty"`
 	// Reasoning 推理强度：ReasoningEfforts 之一，"" = 回到厂商缺省；回合中到步边界生效。
 	Reasoning *string `json:"reasoning,omitempty"`
-	// WorkMode 工作方式：execute / plan（客户端改进 M12，能力 work_mode）。立即生效（回合中到下一步）；不改权限档位。
-	WorkMode *string `json:"work_mode,omitempty"`
 }
 
 // WorkspaceInfo 一个工作区（项目目录）。workspace.open / workspace.reload 的结果。

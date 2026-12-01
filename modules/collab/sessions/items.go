@@ -4,7 +4,7 @@ package sessions
 //
 // session.start：用 session_start 新建会话。子会话用同一套档位，它自己的每次工具调用由子会话各自判定，
 // 所以这一项管的是“能不能派”，不是“对方能做什么”。
-// session.read：读本会话与本会话派出的会话（session_turns、session_read、session_list）。只读，四档全放行，Plan 模式保留。
+// session.read：读本会话与本会话派出的会话（session_turns、session_read、session_list）。只读，四档全放行。
 // session.manage：往派出的会话投消息、停止它们（session_send、session_stop，C3b）。
 
 import "github.com/Sevyn17/tenon/runtime/toolhub"

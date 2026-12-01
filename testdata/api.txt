@@ -430,12 +430,11 @@ github.com/Sevyn17/tenon/appapi/wire: type GenOptions struct{Header string; Impo
 github.com/Sevyn17/tenon/appapi/wire: func Generate(types []any, consts map[string]any, opts GenOptions) string
 github.com/Sevyn17/tenon/appapi/wire: type HelloArgs struct{Client string; Protocol ProtocolRange}
 github.com/Sevyn17/tenon/appapi/wire: type HelloResult struct{Protocol int; Server string; Principal Principal; Capabilities []string; Model string; Workdir string; MaxOutput int; Workspace string; WorkspaceID string; Extensions []ExtensionInfo}
-github.com/Sevyn17/tenon/appapi/wire: type Interaction struct{ID string; Session string; Turn uint32; Kind string; Title string; Approval *Approval; Question *Question; Choice *Choice; Form *Form; Confirm *Confirm; Plan *PlanPrompt; Schema encoding/json.RawMessage; Blocking *bool; Responders []string; Deadline int64; OpenedAt int64; CreatorSession string; ChainRoot string; ChainDepth int}
+github.com/Sevyn17/tenon/appapi/wire: type Interaction struct{ID string; Session string; Turn uint32; Kind string; Title string; Approval *Approval; Question *Question; Choice *Choice; Form *Form; Confirm *Confirm; Schema encoding/json.RawMessage; Blocking *bool; Responders []string; Deadline int64; OpenedAt int64; CreatorSession string; ChainRoot string; ChainDepth int}
 github.com/Sevyn17/tenon/appapi/wire: const InteractionApproval untyped string
 github.com/Sevyn17/tenon/appapi/wire: const InteractionChoice untyped string
 github.com/Sevyn17/tenon/appapi/wire: const InteractionConfirm untyped string
 github.com/Sevyn17/tenon/appapi/wire: const InteractionForm untyped string
-github.com/Sevyn17/tenon/appapi/wire: const InteractionPlan untyped string
 github.com/Sevyn17/tenon/appapi/wire: const InteractionQuestion untyped string
 github.com/Sevyn17/tenon/appapi/wire: type InteractionResolved struct{ID string; Session string; Outcome string; By string}
 github.com/Sevyn17/tenon/appapi/wire: type InteractionsResult struct{Items []Interaction}
@@ -519,12 +518,6 @@ github.com/Sevyn17/tenon/appapi/wire: type PackagesPreviewResult struct{Name str
 github.com/Sevyn17/tenon/appapi/wire: type PackagesRemoveArgs struct{Name string; Force bool}
 github.com/Sevyn17/tenon/appapi/wire: type PackagesSetEnabledArgs struct{Name string; Enabled bool; Force bool}
 github.com/Sevyn17/tenon/appapi/wire: type Part struct{Kind string; Text string; Media *MediaRef; Data any; Schema string}
-github.com/Sevyn17/tenon/appapi/wire: type PlanAnswer struct{Choice string; Feedback string}
-github.com/Sevyn17/tenon/appapi/wire: const PlanApprove untyped string
-github.com/Sevyn17/tenon/appapi/wire: var PlanChoices []string
-github.com/Sevyn17/tenon/appapi/wire: const PlanContinue untyped string
-github.com/Sevyn17/tenon/appapi/wire: type PlanPrompt struct{Plan string; Steps []string}
-github.com/Sevyn17/tenon/appapi/wire: const PlanRevise untyped string
 github.com/Sevyn17/tenon/appapi/wire: type PluginInfo struct{Name string; Version string; Description string; On bool; Default bool; Source string; Effects []string; Schema []ConfigField; Config map[string]any; Mandatory bool; Pending *PluginPending; Risks []string}
 github.com/Sevyn17/tenon/appapi/wire: type PluginPending struct{On bool; Config map[string]any}
 github.com/Sevyn17/tenon/appapi/wire: type PluginsListResult struct{Plugins []PluginInfo; Scopes []ProfileScope; Denied map[string][]string}
@@ -568,8 +561,8 @@ github.com/Sevyn17/tenon/appapi/wire: type SessionSnapshot struct{ID string; Par
 github.com/Sevyn17/tenon/appapi/wire: type SessionUpdated struct{Title string; Pinned bool; Archived bool}
 github.com/Sevyn17/tenon/appapi/wire: type SessionsChanged struct{ID string; RunState string; Title string; UpdatedAt int64; Pinned bool; Deleted bool; Preview string; Parent string; Origin string; Workdir string; Agent string; CreatorSession string; ChainDepth int; Archived bool; LastEnd *TurnEnded}
 github.com/Sevyn17/tenon/appapi/wire: type SetWorkdirArgs struct{Session string; Workdir string}
-github.com/Sevyn17/tenon/appapi/wire: type Settings struct{MaxSteps uint32; Model string; Reasoning string; WorkMode string}
-github.com/Sevyn17/tenon/appapi/wire: type SettingsArgs struct{Session string; MaxSteps *uint32; Model *string; Reasoning *string; WorkMode *string}
+github.com/Sevyn17/tenon/appapi/wire: type Settings struct{MaxSteps uint32; Model string; Reasoning string}
+github.com/Sevyn17/tenon/appapi/wire: type SettingsArgs struct{Session string; MaxSteps *uint32; Model *string; Reasoning *string}
 github.com/Sevyn17/tenon/appapi/wire: type SettingsChanged struct{Settings Settings}
 github.com/Sevyn17/tenon/appapi/wire: type SettingsResult struct{Settings Settings; Committed bool}
 github.com/Sevyn17/tenon/appapi/wire: const SkillBodyMax untyped int
@@ -615,8 +608,6 @@ github.com/Sevyn17/tenon/appapi/wire: const VersionNewer untyped string
 github.com/Sevyn17/tenon/appapi/wire: const VersionOlder untyped string
 github.com/Sevyn17/tenon/appapi/wire: const VersionSame untyped string
 github.com/Sevyn17/tenon/appapi/wire: const VersionUnknown untyped string
-github.com/Sevyn17/tenon/appapi/wire: const WorkModeExecute untyped string
-github.com/Sevyn17/tenon/appapi/wire: const WorkModePlan untyped string
 github.com/Sevyn17/tenon/appapi/wire: func WorkspaceID(dir string) string
 github.com/Sevyn17/tenon/appapi/wire: type WorkspaceInfo struct{ID string; Path string; Name string; Current bool; OpenedAt int64; Missing bool}
 github.com/Sevyn17/tenon/appapi/wire: type WorkspaceOpenArgs struct{Path string}
