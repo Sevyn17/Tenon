@@ -16,15 +16,10 @@ import (
 // Session 会话身份：*Ctx 里最常读的几项（完整行在存储里，这里只放调用要用到的）。
 type Session struct {
 	ID         string
-	Child      bool   // 子会话（子智能体 / 工作组成员）：不带委派工具，深度上限 1
 	Definition string // 定义名；空 = 未绑定定义
 	Hash       string // 定义整包内容哈希（版本，框架设计 D1）
 	Creator    string // 创建者（用户 id；空 = 本机）
-	Parent     string // 父会话 id
 	Key        string // 会话键
-	// CreatorSession / ChainDepth 创建链（Mortise docs/76 C1）：建本会话的会话 id（空 = 用户、系统或定时任务发起），深度 1 或 2。
-	CreatorSession string
-	ChainDepth     int
 }
 
 // Ctx 调用上下文。零值不可用，用 New 构造。
@@ -72,13 +67,11 @@ type Options struct {
 	Tenant    string // 单机恒为本地租户
 	Workdir   string
 	SessionID string
-	Child     bool
 }
 
 // New 构造一个只带租户、工作目录与会话 id 的 Ctx；其余字段由内核随后 Bind。
 func New(o Options) *Ctx {
-	return &Ctx{tenant: o.Tenant, workdir: o.Workdir,
-		session: Session{ID: o.SessionID, Child: o.Child}}
+	return &Ctx{tenant: o.Tenant, workdir: o.Workdir, session: Session{ID: o.SessionID}}
 }
 
 // Tenant 租户（08 8.8：取不到租户一律报错的替代——内核建 Ctx 时必填）。
@@ -103,9 +96,6 @@ func (c *Ctx) Session() Session {
 
 // SessionID 会话 id（空串 = 没有会话，如装配期调用）。
 func (c *Ctx) SessionID() string { return c.Session().ID }
-
-// Child 是否子会话。
-func (c *Ctx) Child() bool { return c.Session().Child }
 
 // Workdir 工作目录。
 func (c *Ctx) Workdir() string {
@@ -169,7 +159,6 @@ func (c *Ctx) Bind(s Session, meta, use json.RawMessage) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	s.Child = s.Child || c.session.Child // Child 由构造方（子会话）决定，存储里没有这一列
 	c.session = s
 	c.meta = decodeObject(meta)
 	c.use = decodeObject(use)

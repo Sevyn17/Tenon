@@ -10,14 +10,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"path"
 	"strings"
 
 	"github.com/Sevyn17/tenon/runtime/agent"
 	"github.com/Sevyn17/tenon/runtime/callctx"
 	"github.com/Sevyn17/tenon/runtime/component"
-	"github.com/Sevyn17/tenon/runtime/host"
 	"github.com/Sevyn17/tenon/runtime/inject"
 	"github.com/Sevyn17/tenon/runtime/modelhub"
 	"github.com/Sevyn17/tenon/runtime/session"
@@ -34,65 +32,10 @@ type SessionCx struct {
 	Agent   *agent.Agent
 	// Ctx 本次会话的调用上下文（工具与层在调用时通过 toolhub.Cx.Ctx 拿到它）。
 	Ctx *callctx.Ctx
-	// Child 子会话（子智能体 / 工作组成员）：不再带委派工具，限制深度为 1。
-	Child bool
 	// Def 本会话的智能体定义（T1b-2c）；nil = 无定义会话（用户直接新建的顶层会话）。
 	Def *sessioncfg.Config
-	// Parent 子会话的父会话限制（顶层会话为 nil）：子会话不越过父会话——父定义的 tools 白名单
-	// 收窄子会话的可用工具，父会话的使用配置（如 [use.permission] 上限档位）由各组件叠加到子会话上
-	// （2026-11-04 审查 P2：原先子会话用内置定义，父会话的限制一样都不继承）。
-	Parent *ParentLimits
-	// Spawn 子会话的按次覆盖（Mortise docs/62 K5，host.SpawnWith 传入）；nil = 没有覆盖。
-	// 组件只能用它收窄（如 permission 把 Spawn.Mode 当一层上限），收窄时调 Narrowed 说明。
-	Spawn *host.SpawnOptions
-	// ChainDepth 本会话在创建链上的深度（Mortise docs/76 C1）：1 = 由用户、系统或定时任务发起；2 = 由别的会话建的。
-	// 新会话在建会话行之前构造，所以按父会话深度 + 1 推算；已有会话读会话行。组件据此决定协作工具是否可见。
-	ChainDepth int
-	// CreatorSession 建本会话的会话 id；空 = 第一层。
-	CreatorSession string
 	// Values 同一会话内贡献函数之间共享的状态（如指令层与指令系统块共用一份已装载集合）。
 	Values map[string]any
-}
-
-// chainOf 本会话的创建链深度与创建者：会话行已存在时以行为准；新子会话按父会话深度 + 1；新顶层会话为第一层。
-func (b *Builder) chainOf(id string, child bool, p *ParentLimits) (int, string, error) {
-	if b.DB != nil {
-		l, err := host.LoadHead(context.Background(), b.DB, id)
-		if err == nil {
-			return l.Meta.Depth(), l.Meta.CreatorSession, nil
-		}
-		if !errors.Is(err, store.ErrNotFound) {
-			return 0, "", fmt.Errorf("runtime: 读会话 %s：%w", id, err)
-		}
-	}
-	if !child {
-		// 独立会话（docs/76 C2）：StartSession 建会话行之前登记了派出方，按它算第二层。
-		if c := b.pendingCreator(id); c != "" {
-			depth := 2
-			if b.DB != nil {
-				if l, err := host.LoadHead(context.Background(), b.DB, c); err == nil {
-					depth = l.Meta.Depth() + 1
-				}
-			}
-			return depth, c, nil
-		}
-		return 1, "", nil
-	}
-	parent := ""
-	if p != nil {
-		parent = p.ID
-	} else if i := strings.LastIndex(id, "/"); i > 0 {
-		parent = id[:i]
-	}
-	depth := 2
-	if parent != "" && b.DB != nil {
-		if l, err := host.LoadHead(context.Background(), b.DB, parent); err == nil {
-			depth = l.Meta.Depth() + 1
-		} else if !errors.Is(err, store.ErrNotFound) {
-			return 0, "", fmt.Errorf("runtime: 读父会话 %s：%w", parent, err)
-		}
-	}
-	return depth, parent, nil
 }
 
 // ToolSet 装配期登记好的一组工具；BlockFunc 每会话系统块（nil 跳过）；HooksFunc 每会话钩子。
@@ -140,15 +83,6 @@ type Builder struct {
 	// PointGuards 判定区（component.WrapGuard 登记的规则）：点位名 → 该点位的判定链。
 	// 04 4.3.2：与 Guards 并存——Guards 是内核守卫（GuardRule），PointGuards 是组件扩展点。
 	PointGuards func(ctx context.Context, req component.ToolCallReq) (component.Verdict, string)
-	// PendingCreator 正在新建的独立会话的派出方（host.PendingCreator，docs/76 C2）；可空。
-	PendingCreator func(id string) string
-}
-
-func (b *Builder) pendingCreator(id string) string {
-	if b.PendingCreator == nil {
-		return ""
-	}
-	return b.PendingCreator(id)
 }
 
 // modelFor 会话用的模型：定义写了 model 就用它（经目录解析校验，写错即报错），否则用全局缺省。
@@ -167,30 +101,15 @@ func (b *Builder) modelFor(def *sessioncfg.Config) (string, error) {
 
 // Build 构造会话 id 的 agent 与新会话配置。
 //
-// defName 是要用的定义名（空 = 无定义；恢复已有会话时从会话行 meta 里取，见 loadDefinition），
-// child 见 SessionCx.Child。
-func (b *Builder) Build(id, defName string, child bool) (*agent.Agent, *session.Config, error) {
-	return b.BuildWith(id, defName, child, nil)
-}
-
-// BuildWith 同 Build，另带子会话的按次覆盖 o（Mortise docs/62 K5，见 host.SpawnOptions）。
-// o 为 nil 且是子会话时，从会话行业务键 host.MetaSpawn 读回创建时的设置（重开 / 休眠唤醒后不丢收窄）。
-// 覆盖与父会话上限求交集，只能收窄：tools 与父会话可用工具取交集，mode 由 permission 组件作为一层上限叠加，
-// 收窄时经 o.OnNarrow 说明。顶层会话忽略 o。
-func (b *Builder) BuildWith(id, defName string, child bool, o *host.SpawnOptions) (*agent.Agent, *session.Config, error) {
+// defName 是要用的定义名（空 = 无定义；恢复已有会话时从会话行 meta 里取，见 loadDefinition）。
+// 会话彼此独立（docs/89 §1.2）：能用哪些工具只由配置白名单决定，内核不按会话关系收窄。
+func (b *Builder) Build(id, defName string) (*agent.Agent, *session.Config, error) {
 	def, ref, err := b.loadDefinition(id, defName)
 	if err != nil {
 		return nil, nil, err
 	}
-	if !child {
-		o = nil
-	} else if o == nil {
-		if o, err = b.storedSpawn(id); err != nil {
-			return nil, nil, err
-		}
-	}
 	// 调用上下文：会话身份在 agent.Open 时由会话行填全（runtime/agent/ctx.go）。
-	kctx := callctx.New(callctx.Options{Tenant: store.Tenant, Workdir: b.Workdir, SessionID: id, Child: child})
+	kctx := callctx.New(callctx.Options{Tenant: store.Tenant, Workdir: b.Workdir, SessionID: id})
 	a := &agent.Agent{Store: b.DB, SessionID: id, Ctx: kctx,
 		Model: &modelhub.Session{Hub: b.Models, SessionKey: "tenon-" + id}}
 	a.Cfg, a.CfgRef = def, ref
@@ -213,16 +132,9 @@ func (b *Builder) BuildWith(id, defName string, child bool, o *host.SpawnOptions
 	if ms, ok := a.Model.(*modelhub.Session); ok && b.Artifacts != nil {
 		ms.Media = hub.ReadArtifact // 工具结果里的图片按工件引用取回，发给支持图片的模型
 	}
-	cx := &SessionCx{ID: id, Workdir: b.Workdir, Hub: hub, Agent: a, Child: child, Values: map[string]any{}, Ctx: kctx, Def: def, Spawn: o}
+	cx := &SessionCx{ID: id, Workdir: b.Workdir, Hub: hub, Agent: a, Values: map[string]any{}, Ctx: kctx, Def: def}
 	// 04 4.3.1：把会话作用域挂到 kctx，中间件经 ToolCallReq.Scope 拿到「每会话一份」的状态。
 	kctx.SetScope(&sessionScope{cx: cx})
-	// 子会话按父会话收窄；独立会话（有派出方）按派出方收窄：创建者 ∩ 目标上限（docs/76 C2）。
-	if cx.Parent, err = b.parentLimits(id, child); err != nil {
-		return nil, nil, err
-	}
-	if cx.ChainDepth, cx.CreatorSession, err = b.chainOf(id, child, cx.Parent); err != nil {
-		return nil, nil, err
-	}
 	for _, it := range b.Items {
 		if err := hub.RegisterItem(it); err != nil {
 			return nil, nil, err
@@ -288,19 +200,6 @@ func (b *Builder) BuildWith(id, defName string, child bool, o *host.SpawnOptions
 	if err != nil {
 		return nil, nil, err
 	}
-	if cx.Parent != nil && cx.Parent.Def != nil {
-		pa, err := defTools(cx.Parent.Def, hub.Names())
-		if err != nil {
-			return nil, nil, err
-		}
-		allow = intersectAllow(allow, pa)
-	}
-	if o != nil && o.Tools != nil {
-		allow, err = cx.spawnTools(allow, hub.Names())
-		if err != nil {
-			return nil, nil, err
-		}
-	}
 	ts := hub.SpecsFor(allow)
 	a.Hub, a.Toolset = hub, ts
 	if b.Hooks != nil {
@@ -317,14 +216,6 @@ func (b *Builder) BuildWith(id, defName string, child bool, o *host.SpawnOptions
 	if err != nil {
 		return nil, nil, err
 	}
-	if o != nil && o.Model != "" {
-		if b.Models != nil {
-			if _, err := b.Models.Catalog().Resolve(o.Model); err != nil {
-				return nil, nil, fmt.Errorf("runtime: 委派参数 model %q：%w", o.Model, err)
-			}
-		}
-		model = o.Model
-	}
 	cfg := &session.Config{Model: model, Tools: hub.Exposed(ts), Policy: pol}
 	if def != nil && def.Reasoning != "" { // 配置给的推理强度（docs/89 §3.1）
 		r := def.Reasoning
@@ -339,80 +230,7 @@ func (b *Builder) BuildWith(id, defName string, child bool, o *host.SpawnOptions
 			cfg.System = append(cfg.System, *blk)
 		}
 	}
-	// 委派参数 system_prompt（docs/56 第 2 节）：接在全部系统块之后，基础提示词与定义提示词都保留。
-	if o != nil && strings.TrimSpace(o.SystemPrompt) != "" {
-		cfg.System = append(cfg.System, session.SystemBlock{Text: o.SystemPrompt, Source: "spawn"})
-	}
 	return a, cfg, nil
-}
-
-// Narrowed 报告一处按次覆盖被收窄（经 SpawnOptions.OnNarrow；没有覆盖或没人听时不做事）。
-func (cx *SessionCx) Narrowed(note string) {
-	if cx != nil && cx.Spawn != nil && cx.Spawn.OnNarrow != nil {
-		cx.Spawn.OnNarrow(note)
-	}
-}
-
-// spawnTools 委派参数 tools 与本会话可用工具（allow；nil = 全部已登记）取交集。
-// 匹配不到的项（父会话没有、子会话不带委派工具等）去掉并说明，不报错；写法不合法才报错。
-func (cx *SessionCx) spawnTools(allow, registered []string) ([]string, error) {
-	base := registered
-	if allow != nil {
-		base = allow
-	}
-	out := []string{}
-	seen := map[string]bool{}
-	var dropped []string
-	for _, pat := range cx.Spawn.Tools {
-		hit := false
-		for _, n := range base {
-			ok, err := path.Match(pat, n)
-			if err != nil {
-				return nil, fmt.Errorf("runtime: 委派参数 tools 项 %q 不合法：%w", pat, err)
-			}
-			if ok {
-				hit = true
-				if !seen[n] {
-					seen[n] = true
-					out = append(out, n)
-				}
-			}
-		}
-		if !hit {
-			dropped = append(dropped, pat)
-		}
-	}
-	if len(dropped) > 0 {
-		got := "（无）"
-		if len(out) > 0 {
-			got = strings.Join(out, "、")
-		}
-		cx.Narrowed(fmt.Sprintf("tools 已收窄为 %s（去掉主会话没有的：%s）", got, strings.Join(dropped, "、")))
-	}
-	return out, nil
-}
-
-// storedSpawn 子会话行业务键里记的创建时覆盖（host.MetaSpawn）；会话不存在或没记返回 nil。
-func (b *Builder) storedSpawn(id string) (*host.SpawnOptions, error) {
-	if b.DB == nil {
-		return nil, nil
-	}
-	l, err := host.LoadHead(context.Background(), b.DB, id)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("runtime: 读子会话 %s：%w", id, err)
-	}
-	var m struct {
-		Spawn *host.SpawnOptions `json:"spawn"`
-	}
-	if len(l.Meta.Meta) > 0 {
-		if err := json.Unmarshal(l.Meta.Meta, &m); err != nil {
-			return nil, fmt.Errorf("runtime: 子会话 %s 的业务键：%w", id, err)
-		}
-	}
-	return m.Spawn, nil
 }
 
 // defTools 把定义的 tools 白名单（支持 `*` / `?` 通配，03 3.2）展开成本会话的可用工具集合
@@ -488,122 +306,6 @@ func (b *Builder) loadDefinition(id, name string) (*sessioncfg.Config, string, e
 		cfg.Name = name
 	}
 	return &cfg, ref, nil
-}
-
-// ParentLimits 子会话的父会话限制（见 SessionCx.Parent）。
-type ParentLimits struct {
-	ID  string
-	Def *sessioncfg.Config // 父会话的配置；nil = 父会话没有配置（不收窄工具）
-	// Use 父会话算好的使用配置（会话行 use_config）：组件名 → 配置。
-	Use map[string]map[string]any
-}
-
-// UseValue 父会话给某组件某项的使用配置：先看算好的 use_config，没有再看父定义的 [use.*]。
-func (p *ParentLimits) UseValue(component, key string) (any, bool) {
-	if p == nil {
-		return nil, false
-	}
-	if v, ok := p.Use[component][key]; ok {
-		return v, true
-	}
-	if p.Def != nil {
-		v, ok := p.Def.Use[component][key]
-		return v, ok
-	}
-	return nil, false
-}
-
-// UseValues 父会话给某组件某项的全部取值：会话行里冻结的 use_config 与父定义当前的 [use.*] 各一份（有才给）。
-// 上限类配置要两层都判、取更严（Mortise docs/63 F1）：只看冻结值时父定义后来收紧管不到子会话，
-// 只看当前值时定义放宽会连带放宽已有会话。
-func (p *ParentLimits) UseValues(component, key string) []any {
-	if p == nil {
-		return nil
-	}
-	var out []any
-	if v, ok := p.Use[component][key]; ok {
-		out = append(out, v)
-	}
-	if p.Def != nil {
-		if v, ok := p.Def.Use[component][key]; ok {
-			out = append(out, v)
-		}
-	}
-	return out
-}
-
-// parentLimits 读子会话 id 的父会话（会话行有 ParentID 就用它；新建时会话行还不存在，按 id 约定
-// "<父 id>/<子名>" 取，subagent 与 workgroup 都这样拼）。父会话不存在返回 nil。
-func (b *Builder) parentLimits(id string, child bool) (*ParentLimits, error) {
-	if b.DB == nil {
-		return nil, nil
-	}
-	ctx := context.Background()
-	noEntries := math.MaxInt
-	parent := ""
-	if l, err := b.DB.Load(ctx, id, &noEntries); err == nil {
-		if child {
-			parent = l.Meta.ParentID
-		}
-		if parent == "" { // 分叉（origin=fork）也有 ParentID，但它是顶层会话，不按源会话收窄
-			parent = l.Meta.CreatorSession // 独立会话：上限按派出方（创建者 ∩ 目标上限，docs/76 C2）
-		}
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return nil, fmt.Errorf("runtime: 读子会话 %s：%w", id, err)
-	}
-	if parent == "" {
-		parent = b.pendingCreator(id)
-	}
-	if parent == "" && child { // id 约定只对子会话成立；顶层会话 id 里的 "/" 不算父子
-		i := strings.LastIndex(id, "/")
-		if i <= 0 {
-			return nil, nil
-		}
-		parent = id[:i]
-	}
-	if parent == "" {
-		return nil, nil // 顶层会话、没有派出方：不收窄
-	}
-	l, err := b.DB.Load(ctx, parent, &noEntries)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("runtime: 读父会话 %s：%w", parent, err)
-	}
-	p := &ParentLimits{ID: parent}
-	if len(l.Meta.UseConfig) > 0 {
-		if err := json.Unmarshal(l.Meta.UseConfig, &p.Use); err != nil {
-			return nil, fmt.Errorf("runtime: 父会话 %s 的 use_config：%w", parent, err)
-		}
-	}
-	if l.Meta.AgentID != "" {
-		if p.Def, _, err = b.loadDefinition(parent, l.Meta.AgentID); err != nil {
-			return nil, err
-		}
-	}
-	return p, nil
-}
-
-// intersectAllow 两个工具白名单的交集；nil = 不限。
-func intersectAllow(a, b []string) []string {
-	if a == nil {
-		return b
-	}
-	if b == nil {
-		return a
-	}
-	keep := make(map[string]bool, len(b))
-	for _, n := range b {
-		keep[n] = true
-	}
-	out := []string{}
-	for _, n := range a {
-		if keep[n] {
-			out = append(out, n)
-		}
-	}
-	return out
 }
 
 // toolNameOf 取本次调用的工具名（cx.Tool 可能为空）。

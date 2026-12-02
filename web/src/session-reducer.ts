@@ -89,8 +89,8 @@ export interface SessionState {
   error?: string;
   title: string;
   pinned: boolean;
-  origin: string;
-  parent?: string;
+  /** 业务键（快照 meta；关系由产品写在这里）。 */
+  meta?: unknown;
   runState: "idle" | "running";
   mode?: Mode;
   maxSteps: number;
@@ -120,7 +120,6 @@ export function initialState(id: string): SessionState {
     status: "idle",
     title: "",
     pinned: false,
-    origin: "",
     runState: "idle",
     maxSteps: 0,
     model: "",
@@ -146,8 +145,7 @@ export function applySnapshot(s: SessionState, snap: SessionSnapshot, now = Date
     ...s,
     title: snap.title,
     pinned: !!snap.pinned,
-    origin: snap.origin,
-    parent: snap.parent,
+    meta: snap.meta,
     runState: snap.run_state === "running" ? "running" : "idle",
     mode: snap.mode,
     maxSteps: snap.settings.max_steps,

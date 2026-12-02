@@ -288,7 +288,7 @@ func TestForkAndSide(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Meta.Origin != "fork" || loaded.Meta.ParentID != "src" || loaded.Meta.ForkUpto != 2 {
+	if fi, ok := store.ForkOf(loaded.Meta.Meta); !ok || fi.Kind != "fork" || fi.From != "src" || fi.Upto != 2 {
 		t.Fatalf("会话元数据: %+v", loaded.Meta)
 	}
 	if _, err := r.h.Fork(ctx, "src", "s1", 4, "side"); err != nil {

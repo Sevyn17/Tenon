@@ -82,7 +82,7 @@ func TestDeliverAgentRejectedLeavesNoSession(t *testing.T) {
 			t.Fatalf("agent 直投 agent: 应被联系名单拒绝，得 %v", err)
 		}
 	}
-	if list, _ := r.db.ListSessions(ctx, 0, 100, false); len(list) != 0 {
+	if list, _ := r.db.ListSessions(ctx, 0, 100); len(list) != 0 {
 		t.Fatalf("被拒的投递不应留下会话：%d 个", len(list))
 	}
 	r.h.mu.Lock()
@@ -109,7 +109,7 @@ func TestOutboxTwoHostsDeliverOnce(t *testing.T) {
 	if err := hd.Agent().Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	before, _ := r1.db.ListSessions(ctx, 0, 100, false)
+	before, _ := r1.db.ListSessions(ctx, 0, 100)
 	var wg sync.WaitGroup
 	for i := 0; i < 4; i++ {
 		for _, h := range []*Host{r1.h, r2.h} {
@@ -118,7 +118,7 @@ func TestOutboxTwoHostsDeliverOnce(t *testing.T) {
 		}
 	}
 	wg.Wait()
-	after, _ := r1.db.ListSessions(ctx, 0, 100, false)
+	after, _ := r1.db.ListSessions(ctx, 0, 100)
 	if got := len(after) - len(before); got != 1 {
 		t.Fatalf("两个宿主并发派发，同一条外发应只投递一次，新建了 %d 个会话", got)
 	}
@@ -140,7 +140,7 @@ func TestOutboxConcurrentFlushDeliversOnce(t *testing.T) {
 	if err := hd.Agent().Commit(ctx); err != nil { // 只落库、不派发（不走回合）
 		t.Fatal(err)
 	}
-	before, err := r.db.ListSessions(ctx, 0, 100, false)
+	before, err := r.db.ListSessions(ctx, 0, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func TestOutboxConcurrentFlushDeliversOnce(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	after, err := r.db.ListSessions(ctx, 0, 100, false)
+	after, err := r.db.ListSessions(ctx, 0, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,13 +212,13 @@ func TestAgentDeliverRetryCreatesOneSession(t *testing.T) {
 	if err := env.Normalize(); err != nil {
 		t.Fatal(err)
 	}
-	before, _ := r.db.ListSessions(ctx, 0, 100, false)
+	before, _ := r.db.ListSessions(ctx, 0, 100)
 	for i := 0; i < 2; i++ {
 		if err := r.h.Deliver(ctx, env); err != nil {
 			t.Fatalf("第 %d 次投递: %v", i+1, err)
 		}
 	}
-	after, _ := r.db.ListSessions(ctx, 0, 100, false)
+	after, _ := r.db.ListSessions(ctx, 0, 100)
 	if got := len(after) - len(before); got != 1 {
 		t.Fatalf("同一封信重投应只建 1 个会话，建了 %d 个", got)
 	}

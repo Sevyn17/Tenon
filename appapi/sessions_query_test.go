@@ -5,6 +5,7 @@ package appapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -104,8 +105,7 @@ func TestSessionsChangedFullFields(t *testing.T) {
 		}
 		return false
 	}))
-	if got.LastEnd == nil || got.LastEnd.Kind != "done" || got.LastEnd.At == 0 || got.Origin != "new" || got.Workdir != "wa" ||
-		got.Parent != "" || got.Archived {
+	if got.LastEnd == nil || got.LastEnd.Kind != "done" || got.LastEnd.At == 0 || got.Workdir != "wa" || got.Archived {
 		t.Fatalf("sessions.changed 应带齐字段：%+v（last_end %+v）", got, got.LastEnd)
 	}
 	r, err := app.SessionsList(ctx, wire.ListArgs{})
@@ -113,13 +113,13 @@ func TestSessionsChangedFullFields(t *testing.T) {
 		t.Fatalf("列表行：%+v %v", r, err)
 	}
 
-	// 子会话改名：sessions.changed 带 parent、origin，工作区跟随父会话；改名不改 updated_at。
-	storeSession(t, app, store.SessionMeta{ID: "a/sub", ParentID: "a", Origin: "subagent"})
+	// 改名：sessions.changed 带业务键 meta（关系由产品写在里面，docs/89 §会话关系）；改名不改 updated_at。
+	storeSession(t, app, store.SessionMeta{ID: "a/sub", Workdir: "wa", Meta: json.RawMessage(`{"collab":{"parent":"a"}}`)})
 	if _, e := call2(t, app, "session.update", `{"session":"a/sub","title":"子"}`); e != nil {
 		t.Fatal(e)
 	}
 	waitAll(t, c, changed(func(d wire.SessionsChanged) bool {
-		return d.ID == "a/sub" && d.Title == "子" && d.Parent == "a" && d.Origin == "subagent" && d.Workdir == "wa" && d.UpdatedAt == 0
+		return d.ID == "a/sub" && d.Title == "子" && strings.Contains(string(d.Meta), `"parent":"a"`) && d.Workdir == "wa" && d.UpdatedAt == 0
 	}))
 }
 
@@ -219,7 +219,7 @@ func TestSessionsListQueryAndParent(t *testing.T) {
 	c := subscribeLive(t, app, "b")
 	sendTurnEnded(t, app, c, "b", "请找到我")
 	storeSession(t, app, store.SessionMeta{ID: "w2", Title: "alpha 别处", Workdir: "wb"})
-	storeSession(t, app, store.SessionMeta{ID: "w2/sub", ParentID: "w2", Origin: "subagent"})
+	storeSession(t, app, store.SessionMeta{ID: "w2/sub", Meta: json.RawMessage(`{"collab":{"parent":"w2"}}`)})
 
 	if got := listIDs(t, app, wire.ListArgs{Query: "ALPHA", Workdir: "wa"}); !slices.Equal(got, []string{"a"}) {
 		t.Fatalf("query 按标题 + workdir 过滤：%v", got)
@@ -233,20 +233,19 @@ func TestSessionsListQueryAndParent(t *testing.T) {
 	if got := listIDs(t, app, wire.ListArgs{Query: "re:"}); len(got) != 0 {
 		t.Fatalf("query 不搜助手回复：%v", got)
 	}
-	if got := listIDs(t, app, wire.ListArgs{Parent: "w2"}); !slices.Equal(got, []string{"w2/sub"}) {
+	if got := listIDs(t, app, wire.ListArgs{Meta: map[string]string{"collab.parent": "w2"}}); !slices.Equal(got, []string{"w2/sub"}) {
 		t.Fatalf("parent 不看工作区与 all：%v", got)
 	}
-	if got := listIDs(t, app, wire.ListArgs{Parent: "w2", Query: "无"}); len(got) != 0 {
+	if got := listIDs(t, app, wire.ListArgs{Meta: map[string]string{"collab.parent": "w2"}, Query: "无"}); len(got) != 0 {
 		t.Fatalf("parent + query：%v", got)
 	}
-	if got := listIDs(t, app, wire.ListArgs{}); !slices.Equal(got, []string{"a", "b", "w2"}) {
+	if got := listIDs(t, app, wire.ListArgs{ExcludeMeta: []string{"collab.parent"}}); !slices.Equal(got, []string{"a", "b", "w2"}) {
 		t.Fatalf("operator 缺省列表不限目录（docs/89 K2）：%v", got)
 	}
 	if got := listIDs(t, app, wire.ListArgs{Workdir: "wa"}); !slices.Equal(got, []string{"a", "b"}) {
 		t.Fatalf("按 workdir 过滤：%v", got)
 	}
-	for _, a := range []wire.ListArgs{{Pinned: true, Query: "a"}, {Pinned: true, Parent: "w2"},
-		{Query: strings.Repeat("x", MaxQuery+1)}} {
+	for _, a := range []wire.ListArgs{{Pinned: true, Query: "a"}, {Query: strings.Repeat("x", MaxQuery+1)}} {
 		if code := listCode(t, app, a); code != wire.CodeInvalid {
 			t.Fatalf("%+v 应为 invalid，得到 %s", a, code)
 		}
@@ -272,7 +271,7 @@ func TestSessionsQueryUnsupported(t *testing.T) {
 		if slices.Contains(caps, "sessions.query") || !slices.Contains(caps, "sessions.changed.full") {
 			t.Fatalf("%s：capabilities %v", name, caps)
 		}
-		for _, a := range []wire.ListArgs{{Query: "x"}, {Parent: "a"}, {Archived: wire.ArchivedOnly}, {Archived: wire.ArchivedInclude}} {
+		for _, a := range []wire.ListArgs{{Query: "x"}, {Meta: map[string]string{"collab.parent": "a"}}, {Archived: wire.ArchivedOnly}, {Archived: wire.ArchivedInclude}} {
 			if code := listCode(t, app, a); code != wire.CodeUnsupported {
 				t.Fatalf("%s：%+v 应为 unsupported，得到 %s", name, a, code)
 			}

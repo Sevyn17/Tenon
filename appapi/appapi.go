@@ -33,7 +33,7 @@ type Options struct {
 	Bus  *bus.Bus
 	DB   store.Store
 	// Builder 会话构造器（可空）：非空时 New 在它的钩子上并入流式事件（StreamHooks）。
-	// Host.New / Host.Child 由装配（assemble.Wire）或应用自己设置，appapi 不碰（2026-11-04 审查 P1-51）。
+	// Host.New 由装配（assemble.Wire）或应用自己设置，appapi 不碰（2026-11-04 审查 P1-51）。
 	Builder *assemble.Builder
 
 	Model   string // 缺省模型名（hello 显示）
@@ -58,8 +58,6 @@ type Options struct {
 	Titler Titler
 	// Files 列工作区文件（workspace.files，界面 @ 文件用）；nil = 不提供。
 	Files Files
-	// Skills 本地技能列表与启停（skills.list / skills.setEnabled，skills 插件）；nil = 不提供。
-	Skills Skills
 	// MCP MCP 服务列表、测试与启用记录（mcp.*，mcp 插件）；nil = 不提供。写定义另要 Workspaces 实现 MCPEditor。
 	MCP MCP
 	// Upload 传输层挂了 UploadHandler（HTTP 上传大附件）：hello 的能力清单带 upload。

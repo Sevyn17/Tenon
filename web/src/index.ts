@@ -28,8 +28,10 @@ export interface ClientOptions {
   transport?: Transport;
   /** hello 里上报的客户端名。 */
   client?: string;
-  /** 会话列表（client.sessions）不列的 origin（sessions.list exclude_origins），如产品侧栏排除复盘会话。 */
-  excludeOrigins?: string[];
+  /** 业务键里标记子会话的路径（如 collab.parent）：缺省列表不列子会话、sessions.children 按它查。 */
+  childMeta?: string;
+  /** 会话列表（client.sessions）不列这些业务键路径有值的会话（sessions.list exclude_meta），如产品侧栏排除复盘会话。 */
+  excludeMeta?: string[];
 }
 
 export interface Client {
@@ -96,7 +98,8 @@ export function createClient(opts: ClientOptions = {}): Client {
   const sessions = createSessionsStore(conn, 50, {
     full: () => has(CAP_CHANGED_FULL),
     query: () => has(CAP_QUERY),
-    excludeOrigins: opts.excludeOrigins,
+    childMeta: opts.childMeta,
+    excludeMeta: opts.excludeMeta,
   });
   const interactions = createInteractionsStore(conn);
   const notices = createNoticeFeed(conn);

@@ -124,8 +124,8 @@ func (*plug) Setup(cx *component.Registrar) error {
 				return err
 			}
 			// [use.permission] default（docs/75 P1）：顶层会话按定义登记缺省档位，先于第一次读档位。
-			// Open 与 Create 两条路径都经会话构造走到这里；子会话跟随顶层会话，不登记。
-			if !sc.Child && sc.Def != nil {
+			// Open 与 Create 两条路径都经会话构造走到这里。
+			if sc.Def != nil {
 				dm, _ := sc.Def.Use["permission"]["default"].(string)
 				cm, _ := sc.Def.Use["permission"]["mode"].(string)
 				if err := checkDefault(s.reg(), dm, cm); err != nil {
@@ -147,8 +147,7 @@ func (*plug) Setup(cx *component.Registrar) error {
 				}
 				return d
 			}
-			// capDefs 本会话的全部上限档位：自己定义的 [use.permission]，以及子会话的父会话上限
-			// （子会话不越过父会话，2026-11-04 审查 P2：原先子会话用内置定义，父会话的上限管不到它）。
+			// capDefs 本会话的全部上限档位：自己定义的 [use.permission]（会话之间不继承，子会话限制由产品给的配置表达）。
 			capDefs := func() []*ModeDef {
 				var u UseConfig
 				if sc.Ctx != nil {
@@ -173,28 +172,7 @@ func (*plug) Setup(cx *component.Registrar) error {
 						}
 					}
 				}
-				for _, v := range sc.Parent.UseValues("permission", "mode") { // 父会话冻结值与父定义当前值各一层
-					m, _ := v.(string)
-					if d := lookup(m); d != nil {
-						out = append(out, d)
-					}
-				}
-				// 委派参数 mode（Mortise docs/62 K5、docs/56 第 3 节）：子会话档位跟随主会话（Top），
-				// 传的 mode 只作为一层上限叠加——更严就收窄，更宽等于没传（按主会话水平）。
-				if sc.Spawn != nil {
-					if d := lookup(sc.Spawn.Mode); d != nil {
-						out = append(out, d)
-					}
-				}
 				return out
-			}
-			if sc.Spawn != nil && sc.Spawn.Mode != "" {
-				cur := s.Mode(id)
-				if want, ok := s.reg().Get(Mode(sc.Spawn.Mode)); !ok {
-					sc.Narrowed(fmt.Sprintf("mode 已收窄为 %s（没有档位 %s）", ReadOnly, sc.Spawn.Mode))
-				} else if d, ok := s.reg().Get(cur); ok && want.ID != d.ID && rank(want.Root) > rank(d.Root) {
-					sc.Narrowed(fmt.Sprintf("mode 已收窄为 %s（主会话当前档位）", cur))
-				}
 			}
 			if err := hub.SetVisible(func(n string) bool {
 				t, ok := hub.Get(n)

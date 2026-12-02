@@ -8,14 +8,10 @@ package std
 import (
 	"github.com/Sevyn17/tenon"
 
-	_ "github.com/Sevyn17/tenon/modules/collab/group"
-	_ "github.com/Sevyn17/tenon/modules/collab/sessions"
-	_ "github.com/Sevyn17/tenon/modules/collab/workgroup"
 	_ "github.com/Sevyn17/tenon/modules/context/compact-basic"
 	_ "github.com/Sevyn17/tenon/modules/context/instructions"
 	_ "github.com/Sevyn17/tenon/modules/context/prompt"
 	_ "github.com/Sevyn17/tenon/modules/context/redact"
-	_ "github.com/Sevyn17/tenon/modules/context/skills"
 	_ "github.com/Sevyn17/tenon/modules/extend/hooks"
 	_ "github.com/Sevyn17/tenon/modules/model/adapter-anthropic"
 	_ "github.com/Sevyn17/tenon/modules/model/adapter-openai-chat"
@@ -23,16 +19,13 @@ import (
 	_ "github.com/Sevyn17/tenon/modules/model/models"
 	_ "github.com/Sevyn17/tenon/modules/security/permission"
 	_ "github.com/Sevyn17/tenon/modules/security/sandbox"
-	_ "github.com/Sevyn17/tenon/modules/tools/ask-user"
-	_ "github.com/Sevyn17/tenon/modules/tools/codemode"
 	_ "github.com/Sevyn17/tenon/modules/tools/fs"
 	_ "github.com/Sevyn17/tenon/modules/tools/mcp"
 	_ "github.com/Sevyn17/tenon/modules/tools/shell"
-	_ "github.com/Sevyn17/tenon/modules/tools/todo"
 	_ "github.com/Sevyn17/tenon/modules/tools/web"
 )
 
-// defaultComponents 标准预设：模型、上下文、权限与沙箱、工具、协作。
+// defaultComponents 标准预设：模型、上下文、权限与沙箱、工具。
 var defaultComponents = []string{
 	"models",
 	"adapter-anthropic",
@@ -41,21 +34,14 @@ var defaultComponents = []string{
 	"instructions",
 	"prompt",
 	"redact",
-	"skills",
 	"compact-basic",
 	"hooks",
 	"permission",
 	"sandbox",
-	"ask-user",
-	"code-mode",
 	"fs",
 	"mcp",
 	"shell",
-	"todo",
 	"web",
-	"session-start",
-	"workgroup",
-	"group",
 }
 
 // minimalComponents 最小预设：内核 + 上下文（压缩要用模型组件）。
@@ -67,11 +53,10 @@ var minimalComponents = []string{
 	"instructions",
 	"prompt",
 	"redact",
-	"skills",
 	"compact-basic",
 }
 
-// Default 标准组件预设（10 10.2）：内核、上下文、模型、工具、权限、沙箱、协作。
+// Default 标准组件预设（10 10.2）：内核、上下文、模型、工具、权限、沙箱。
 // 不含存储：存储由 tenon.WithStore 提供。原 tenon.Default（Mortise docs/62 K6 迁到这里）。
 func Default() tenon.Option { return tenon.WithComponents(defaultComponents...) }
 

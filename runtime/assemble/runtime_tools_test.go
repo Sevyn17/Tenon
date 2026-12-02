@@ -45,15 +45,15 @@ func TestToolsSharedAcrossSessions(t *testing.T) {
 		Inits: []InitFunc{permInit()},
 		Tools: []ToolSet{
 			{Tools: echo},
-			{Tools: delegate, Visible: func(sc *SessionCx) bool { return !sc.Child }},
+			{Tools: delegate, Visible: func(sc *SessionCx) bool { return sc.ID != "s2" }},
 		},
 	}
 
-	a1, _, err := b.Build("s1", "", false)
+	a1, _, err := b.Build("s1", "")
 	if err != nil {
 		t.Fatalf("Build s1：%v", err)
 	}
-	a2, _, err := b.Build("s2", "", true)
+	a2, _, err := b.Build("s2", "")
 	if err != nil {
 		t.Fatalf("Build s2：%v", err)
 	}
@@ -81,8 +81,8 @@ func TestToolsSharedAcrossSessions(t *testing.T) {
 	if got := a1.Ctx.SessionID(); got != "s1" {
 		t.Fatalf("s1 Ctx 会话 = %q", got)
 	}
-	if !a2.Ctx.Child() {
-		t.Fatal("s2 应是子会话")
+	if got := a2.Ctx.SessionID(); got != "s2" {
+		t.Fatalf("s2 Ctx 会话 = %q", got)
 	}
 }
 
@@ -92,7 +92,7 @@ func TestToolSetNilTools(t *testing.T) {
 		{Tools: func() []*toolhub.Tool { return nil }},
 		{Tools: nil},
 	}}
-	if _, _, err := b.Build("s", "", false); err != nil {
+	if _, _, err := b.Build("s", ""); err != nil {
 		t.Fatalf("Build：%v", err)
 	}
 }

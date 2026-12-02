@@ -15,7 +15,7 @@ import (
 func TestWithKernelWiresHost(t *testing.T) {
 	a, err := New(testMinimal(), WithStore(memstore.New()), WithWorkdir(t.TempDir()),
 		WithModels(testHub(), "m"),
-		WithKernel(map[string]any{"concurrency": 3, "tree_policy": "restart", "tree_restarts": 2}),
+		WithKernel(map[string]any{"concurrency": 3}),
 		WithSleepAfter(time.Minute))
 	if err != nil {
 		t.Fatal(err)
@@ -26,11 +26,11 @@ func TestWithKernelWiresHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := a.host
-	if h.Limit != 3 || h.TreePolicy != "restart" || h.TreeRestarts != 2 || h.SleepAfter != time.Minute {
-		t.Fatalf("宿主参数没接上：limit=%d policy=%q restarts=%d sleep=%s", h.Limit, h.TreePolicy, h.TreeRestarts, h.SleepAfter)
+	if h.Limit != 3 || h.SleepAfter != time.Minute {
+		t.Fatalf("宿主参数没接上：limit=%d sleep=%s", h.Limit, h.SleepAfter)
 	}
-	if h.New == nil || h.Child == nil {
-		t.Fatal("Start 之后 Host.New / Child 应已由 Wire 设置")
+	if h.New == nil {
+		t.Fatal("Start 之后 Host.New 应已由 Wire 设置")
 	}
 }
 

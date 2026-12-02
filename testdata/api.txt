@@ -89,12 +89,10 @@ github.com/Sevyn17/tenon: method (Registrar) Config() any
 github.com/Sevyn17/tenon: method (Registrar) ConfigSource(key string) string
 github.com/Sevyn17/tenon: method (Registrar) FillSlot(name string, impl any) error
 github.com/Sevyn17/tenon: method (Registrar) Mailer() *github.com/Sevyn17/tenon/runtime/component.Mailer
-github.com/Sevyn17/tenon: method (Registrar) Matcher(name string, m github.com/Sevyn17/tenon/runtime/component.Matcher) error
 github.com/Sevyn17/tenon: method (Registrar) Plugin() string
 github.com/Sevyn17/tenon: method (Registrar) PointItems(point string) func() []github.com/Sevyn17/tenon/runtime/component.Item
 github.com/Sevyn17/tenon: method (Registrar) Provide(name string, svc any) error
 github.com/Sevyn17/tenon: method (Registrar) Register(point string, name string, impl any)
-github.com/Sevyn17/tenon: method (Registrar) ResourceType(t github.com/Sevyn17/tenon/runtime/component.ResourceType) error
 github.com/Sevyn17/tenon: method (Registrar) SetAuthorizer(a github.com/Sevyn17/tenon/runtime/component.Authorizer) error
 github.com/Sevyn17/tenon: method (Registrar) Status(key string, fn github.com/Sevyn17/tenon/runtime/inject.Func) error
 github.com/Sevyn17/tenon: method (Registrar) Template(cfg github.com/Sevyn17/tenon/runtime/sessioncfg.Config)
@@ -115,8 +113,7 @@ github.com/Sevyn17/tenon: method (Session) History(ctx context.Context) ([]*Entr
 github.com/Sevyn17/tenon: method (Session) ID() string
 github.com/Sevyn17/tenon: method (Session) Send(ctx context.Context, text string) (*Reply, error)
 github.com/Sevyn17/tenon: method (Session) Stream(ctx context.Context, text string) iter.Seq[Event]
-github.com/Sevyn17/tenon: type SessionCx = github.com/Sevyn17/tenon/runtime/assemble.SessionCx struct{ID string; Workdir string; Hub *github.com/Sevyn17/tenon/runtime/toolhub.Hub; Agent *github.com/Sevyn17/tenon/runtime/agent.Agent; Ctx *github.com/Sevyn17/tenon/runtime/callctx.Ctx; Child bool; Def *github.com/Sevyn17/tenon/runtime/sessioncfg.Config; Parent *github.com/Sevyn17/tenon/runtime/assemble.ParentLimits; Spawn *github.com/Sevyn17/tenon/runtime/host.SpawnOptions; ChainDepth int; CreatorSession string; Values map[string]any}
-github.com/Sevyn17/tenon: method (SessionCx) Narrowed(note string)
+github.com/Sevyn17/tenon: type SessionCx = github.com/Sevyn17/tenon/runtime/assemble.SessionCx struct{ID string; Workdir string; Hub *github.com/Sevyn17/tenon/runtime/toolhub.Hub; Agent *github.com/Sevyn17/tenon/runtime/agent.Agent; Ctx *github.com/Sevyn17/tenon/runtime/callctx.Ctx; Def *github.com/Sevyn17/tenon/runtime/sessioncfg.Config; Values map[string]any}
 github.com/Sevyn17/tenon: func SetAppID(id AppID)
 github.com/Sevyn17/tenon: type Store = github.com/Sevyn17/tenon/runtime/store.Store
 github.com/Sevyn17/tenon: type SystemBlock = github.com/Sevyn17/tenon/runtime/session.SystemBlock struct{Text string; Breakpoint bool; Source string}
@@ -249,10 +246,6 @@ github.com/Sevyn17/tenon/std: method (PermModes) SessionRules(id string) []strin
 github.com/Sevyn17/tenon/std: method (PermModes) Set(id string, mode string) (github.com/Sevyn17/tenon/appapi.ModeState, error)
 github.com/Sevyn17/tenon/std: method (PermModes) SetDefaultMode(id string) (string, string, error)
 github.com/Sevyn17/tenon/std: method (PermModes) Show(id string, mode string) ([]github.com/Sevyn17/tenon/appapi.ModeItem, error)
-github.com/Sevyn17/tenon/std: type Skills struct{S *github.com/Sevyn17/tenon/modules/context/skills.Skills}
-github.com/Sevyn17/tenon/std: method (Skills) Body(_ context.Context, name string) (github.com/Sevyn17/tenon/appapi/wire.SkillInfo, string, error)
-github.com/Sevyn17/tenon/std: method (Skills) List(context.Context) (github.com/Sevyn17/tenon/appapi/wire.SkillsListResult, error)
-github.com/Sevyn17/tenon/std: method (Skills) SetEnabled(_ context.Context, in github.com/Sevyn17/tenon/appapi/wire.SkillsSetEnabledArgs) (github.com/Sevyn17/tenon/appapi/wire.SkillsSetEnabledResult, error)
 github.com/Sevyn17/tenon/apphost: type AppOptions struct{MaxSteps int; Hooks func(*github.com/Sevyn17/tenon/runtime/assemble.SessionCx) github.com/Sevyn17/tenon/runtime/agent.Hooks; Upload bool; Workspaces github.com/Sevyn17/tenon/appapi.Workspaces; Extensions []github.com/Sevyn17/tenon/appapi.Extension; DefaultAgent string; Agents []github.com/Sevyn17/tenon/runtime/sessioncfg.Resolver}
 github.com/Sevyn17/tenon/apphost: type Assembled struct{Asm *github.com/Sevyn17/tenon/runtime/component.Assembly; Store github.com/Sevyn17/tenon/runtime/assemble.DBHandle; Models *github.com/Sevyn17/tenon/runtime/assemble.Models; Compact *github.com/Sevyn17/tenon/modules/context/compact-basic.Compactor; Defs github.com/Sevyn17/tenon/runtime/sessioncfg.Resolver}
 github.com/Sevyn17/tenon/apphost: type Built struct{API *github.com/Sevyn17/tenon/appapi.App; DB github.com/Sevyn17/tenon/runtime/store.Store; Model string; Perms *github.com/Sevyn17/tenon/modules/security/permission.Sessions; Builder *github.com/Sevyn17/tenon/runtime/assemble.Builder}
@@ -398,7 +391,7 @@ github.com/Sevyn17/tenon/appapi/wire: type GenOptions struct{Header string; Impo
 github.com/Sevyn17/tenon/appapi/wire: func Generate(types []any, consts map[string]any, opts GenOptions) string
 github.com/Sevyn17/tenon/appapi/wire: type HelloArgs struct{Client string; Protocol ProtocolRange}
 github.com/Sevyn17/tenon/appapi/wire: type HelloResult struct{Protocol int; Server string; Principal Principal; Capabilities []string; Model string; Workdir string; MaxOutput int; Workspace string; WorkspaceID string; Extensions []ExtensionInfo}
-github.com/Sevyn17/tenon/appapi/wire: type Interaction struct{ID string; Session string; Turn uint32; Kind string; Title string; Approval *Approval; Question *Question; Choice *Choice; Form *Form; Confirm *Confirm; Schema encoding/json.RawMessage; Blocking *bool; Responders []string; Deadline int64; OpenedAt int64; CreatorSession string; ChainRoot string; ChainDepth int}
+github.com/Sevyn17/tenon/appapi/wire: type Interaction struct{ID string; Session string; Turn uint32; Kind string; Title string; Approval *Approval; Question *Question; Choice *Choice; Form *Form; Confirm *Confirm; Schema encoding/json.RawMessage; Blocking *bool; Responders []string; Deadline int64; OpenedAt int64; SessionMeta encoding/json.RawMessage}
 github.com/Sevyn17/tenon/appapi/wire: const InteractionApproval untyped string
 github.com/Sevyn17/tenon/appapi/wire: const InteractionChoice untyped string
 github.com/Sevyn17/tenon/appapi/wire: const InteractionConfirm untyped string
@@ -414,7 +407,7 @@ github.com/Sevyn17/tenon/appapi/wire: const KindContext untyped string
 github.com/Sevyn17/tenon/appapi/wire: const KindToolResult untyped string
 github.com/Sevyn17/tenon/appapi/wire: const KindUnknown untyped string
 github.com/Sevyn17/tenon/appapi/wire: const KindUser untyped string
-github.com/Sevyn17/tenon/appapi/wire: type ListArgs struct{Cursor int64; Limit int; All bool; Pinned bool; Workdir string; Query string; Parent string; Archived string; Agent string; WorkspaceID string; ExcludeOrigins []string}
+github.com/Sevyn17/tenon/appapi/wire: type ListArgs struct{Cursor int64; Limit int; All bool; Pinned bool; Workdir string; Query string; Archived string; Agent string; WorkspaceID string; Meta map[string]string; ExcludeMeta []string}
 github.com/Sevyn17/tenon/appapi/wire: type ListResult struct{Items []SessionInfo; Next int64}
 github.com/Sevyn17/tenon/appapi/wire: type Live struct{Turn uint32; Streams []LiveStream; Tools []LiveTool}
 github.com/Sevyn17/tenon/appapi/wire: type LiveStream struct{StreamID string; EntryID string; Part string; Text string}
@@ -524,26 +517,15 @@ github.com/Sevyn17/tenon/appapi/wire: type SendResult struct{ClientID string; Qu
 github.com/Sevyn17/tenon/appapi/wire: type SessionArgs struct{Session string; AllWorkspaces bool}
 github.com/Sevyn17/tenon/appapi/wire: type SessionClosed struct{Reason string}
 github.com/Sevyn17/tenon/appapi/wire: type SessionForked struct{From string; Upto int}
-github.com/Sevyn17/tenon/appapi/wire: type SessionInfo struct{ID string; Title string; Preview string; RunState string; Origin string; Parent string; UpdatedAt int64; Pinned bool; Workdir string; WorkspaceID string; Agent string; CreatorSession string; ChainDepth int; Archived bool; LastEnd *TurnEnded; Source string; Ref string}
-github.com/Sevyn17/tenon/appapi/wire: type SessionSnapshot struct{ID string; Parent string; Origin string; Title string; Pinned bool; Archived bool; Agent string; CreatorSession string; ChainDepth int; RunState string; Mode *Mode; Settings Settings; Log LogPos; Interactions []Interaction; Live *Live; Cursor int64; LastEnd *TurnEnded; Queued []QueuedInput; Source string; Ref string}
+github.com/Sevyn17/tenon/appapi/wire: type SessionInfo struct{ID string; Title string; Preview string; RunState string; UpdatedAt int64; Pinned bool; Workdir string; WorkspaceID string; Agent string; Meta encoding/json.RawMessage; Archived bool; LastEnd *TurnEnded; Source string; Ref string}
+github.com/Sevyn17/tenon/appapi/wire: type SessionSnapshot struct{ID string; Title string; Pinned bool; Archived bool; Agent string; Meta encoding/json.RawMessage; RunState string; Mode *Mode; Settings Settings; Log LogPos; Interactions []Interaction; Live *Live; Cursor int64; LastEnd *TurnEnded; Queued []QueuedInput; Source string; Ref string}
 github.com/Sevyn17/tenon/appapi/wire: type SessionUpdated struct{Title string; Pinned bool; Archived bool}
-github.com/Sevyn17/tenon/appapi/wire: type SessionsChanged struct{ID string; RunState string; Title string; UpdatedAt int64; Pinned bool; Deleted bool; Preview string; Parent string; Origin string; Workdir string; Agent string; CreatorSession string; ChainDepth int; Archived bool; LastEnd *TurnEnded}
+github.com/Sevyn17/tenon/appapi/wire: type SessionsChanged struct{ID string; RunState string; Title string; UpdatedAt int64; Pinned bool; Deleted bool; Preview string; Workdir string; Agent string; Meta encoding/json.RawMessage; Archived bool; LastEnd *TurnEnded}
 github.com/Sevyn17/tenon/appapi/wire: type SetWorkdirArgs struct{Session string; Workdir string}
 github.com/Sevyn17/tenon/appapi/wire: type Settings struct{MaxSteps uint32; Model string; Reasoning string}
 github.com/Sevyn17/tenon/appapi/wire: type SettingsArgs struct{Session string; MaxSteps *uint32; Model *string; Reasoning *string}
 github.com/Sevyn17/tenon/appapi/wire: type SettingsChanged struct{Settings Settings}
 github.com/Sevyn17/tenon/appapi/wire: type SettingsResult struct{Settings Settings; Committed bool}
-github.com/Sevyn17/tenon/appapi/wire: const SkillBodyMax untyped int
-github.com/Sevyn17/tenon/appapi/wire: type SkillInfo struct{Name string; Description string; Source string; Path string; ModelInvocable bool; Enabled bool; DisabledScope string; DisabledReason string}
-github.com/Sevyn17/tenon/appapi/wire: const SkillScopeGlobal untyped string
-github.com/Sevyn17/tenon/appapi/wire: const SkillScopeWorkspace untyped string
-github.com/Sevyn17/tenon/appapi/wire: const SkillSourcePackage untyped string
-github.com/Sevyn17/tenon/appapi/wire: const SkillSourceUser untyped string
-github.com/Sevyn17/tenon/appapi/wire: type SkillsGetArgs struct{Name string; Workspace string}
-github.com/Sevyn17/tenon/appapi/wire: type SkillsGetResult struct{Skill SkillInfo; Body string; Truncated bool; Size int}
-github.com/Sevyn17/tenon/appapi/wire: type SkillsListResult struct{Skills []SkillInfo; Workspace string; Warnings []string}
-github.com/Sevyn17/tenon/appapi/wire: type SkillsSetEnabledArgs struct{Name string; Enabled bool; Scope string}
-github.com/Sevyn17/tenon/appapi/wire: type SkillsSetEnabledResult struct{Skill SkillInfo}
 github.com/Sevyn17/tenon/appapi/wire: type StateChanged struct{RunState string; LastEnd *TurnEnded}
 github.com/Sevyn17/tenon/appapi/wire: type Stats struct{Attempts int; Reported int; Missing int; Errors int; Input uint64; Output uint64; CacheRead uint64; CacheWrite uint64; HitRate float64; ToolCalls int; Compacts int; LastRequest string; Composition encoding/json.RawMessage}
 github.com/Sevyn17/tenon/appapi/wire: type SteerArgs struct{Session string; Text string; ClientID string}

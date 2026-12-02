@@ -79,15 +79,6 @@ const (
 	ArchivedInclude                       // 都要
 )
 
-// OriginFork 用户主动分叉出的会话（session.fork）。它带 parent（记来源），但在列表里算顶层会话。
-const OriginFork = "fork"
-
-// TopLevel 会话在列表里是否算顶层：没有父会话，或是用户主动分叉的（origin=fork）。
-// subagent / member / side 仍是子会话。各存储的 TopOnly 过滤与它一致。
-func TopLevel(parentID, origin string) bool {
-	return parentID == "" || origin == OriginFork
-}
-
 // SessionQuery 会话列表的查询条件（各条件之间是「且」）。
 type SessionQuery struct {
 	// Workdir 非空：只列工作目录与它相同（WorkdirKey 比较）的会话。
@@ -96,10 +87,6 @@ type SessionQuery struct {
 	Before int64
 	// Limit 每页条数；<= 0 或 > 500 按 50。
 	Limit int
-	// TopOnly 只列顶层会话（TopLevel：parent 为空，或用户主动分叉的 origin=fork）。
-	TopOnly bool
-	// Parent 非空：只列它的直接子会话。
-	Parent string
 	// Text 非空：标题或任一条 user 条目的正文包含它（不区分 ASCII 大小写）。用户条目只比较前 200 个字符
 	// （折叠空白后；sqlite 比较的是 session_entries.summary）。Text 里的 % _ \ 按字面匹配。
 	Text string
@@ -110,20 +97,53 @@ type SessionQuery struct {
 	// WorkspaceID 非空：只列 WorkspaceID(Workdir) 等于它的会话（工作区稳定 id，Mortise docs/74 W4a）。
 	// 与 Workdir 同时给时两者都要满足。
 	WorkspaceID string
-	// CreatorSession 非空：只列由这个会话创建的会话（创建链，docs/76 C1；session_list 与并发计数用）。
-	CreatorSession string
-	// ExcludeOrigins 非空：不列 origin 在其中的会话（如产品侧栏排除 origin=review 的复盘会话）。
-	ExcludeOrigins []string
+	// Meta 非空：业务键里每个路径（点分，如 "collab.parent"）的值（按字符串比较）都等于给定值。
+	// 内核不认识任何键，产品用它按自己写的关系过滤（docs/89 §会话关系）。
+	Meta map[string]string
+	// ExcludeMeta 非空：业务键里任一路径有非空值（不是 null、""、false）的会话不列（如左栏排除子会话与复盘会话）。
+	ExcludeMeta []string
 }
 
-// Excludes 报告 origin 是否被 ExcludeOrigins 排除（各存储实现共用）。
-func (q SessionQuery) Excludes(origin string) bool {
-	for _, o := range q.ExcludeOrigins {
-		if o == origin {
-			return true
+// MetaValue 按点分路径取业务键里的值，转成字符串（字符串原样，其余按 JSON 编码；null、缺失返回 "" 与 false）。
+// 各存储实现共用，保证 Meta / ExcludeMeta 的口径一致。
+func MetaValue(meta json.RawMessage, path string) (string, bool) {
+	var cur any
+	if len(meta) == 0 || json.Unmarshal(meta, &cur) != nil {
+		return "", false
+	}
+	for _, k := range strings.Split(path, ".") {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return "", false
+		}
+		if cur, ok = m[k]; !ok {
+			return "", false
 		}
 	}
-	return false
+	switch v := cur.(type) {
+	case nil:
+		return "", false
+	case string:
+		return v, true
+	default:
+		b, _ := json.Marshal(v)
+		return string(b), true
+	}
+}
+
+// MatchMeta 业务键是否满足 q.Meta 与 q.ExcludeMeta（各存储实现共用）。
+func (q SessionQuery) MatchMeta(meta json.RawMessage) bool {
+	for k, want := range q.Meta {
+		if v, ok := MetaValue(meta, k); !ok || v != want {
+			return false
+		}
+	}
+	for _, k := range q.ExcludeMeta {
+		if v, ok := MetaValue(meta, k); ok && v != "" && v != "false" {
+			return false
+		}
+	}
+	return true
 }
 
 // WorkdirKey 工作目录的比较键：filepath.Clean 后的路径，Windows 下转小写（与 apphost.NormPath 同规则）；空串返回空。
@@ -152,7 +172,7 @@ func WorkspaceID(dir string) string {
 	return HashBytes([]byte(key))[:16]
 }
 
-// SessionQueryStore 可选：按条件列会话（文本搜索、按 parent、归档）。客户端改进 M7 协议T12。
+// SessionQueryStore 可选：按条件列会话（文本搜索、按业务键、归档）。客户端改进 M7 协议T12。
 // 不加进 Store：第三方存储不实现也照常工作，只是没有这些筛选（hello 不报 sessions.query）。
 type SessionQueryStore interface {
 	// QuerySessions 按更新时间倒序列出满足 q 的未删除会话，最多 q.Limit 条。

@@ -74,14 +74,14 @@ func Bind[In, Out any](f func(context.Context, ExtCall, In) (Out, error)) ExtHan
 // reservedRoots tenon 保留的命令根（docs/61 3.2）：扩展命令不能以它们开头（历史产品根除外）。
 // 含 B 卡将要加的 terminal. 等。不带点的项按「等于或以它加点开头」判断（interaction 另外覆盖 interactions.）。
 var reservedRoots = []string{
-	"session.", "sessions.", "mode.", "workspace.", "models.", "mcp.", "skills.", "packages.", "plugins.",
+	"session.", "sessions.", "mode.", "workspace.", "models.", "mcp.", "packages.", "plugins.",
 	"artifact.", "interaction", "trace.", "feedback.", "hello",
 	"terminal.", "browser.", "memory.", "agents.", "goal.", "tasks.", "git.",
 }
 
-// legacyRoots 冻结的「历史产品根」：platform.*、models.providers.*、changes.*（Mortise docs/89 K7）迁出后名字不变，由产品扩展注册（docs/61 3.2）。
+// legacyRoots 冻结的「历史产品根」：platform.*、models.providers.*、changes.*（Mortise docs/89 K7）、skills.*（K6）迁出后名字不变，由产品扩展注册（docs/61 3.2）。
 // 只有这两个根允许不带命名空间。冻结：不要再加。
-var legacyRoots = []string{"platform.", "models.providers.", "changes."}
+var legacyRoots = []string{"platform.", "models.providers.", "changes.", "skills."}
 
 // ReservedRoots tenon 保留的命令根（只读副本，产品自己的一致性测试用）。
 func ReservedRoots() []string { return slices.Clone(reservedRoots) }

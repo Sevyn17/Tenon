@@ -35,9 +35,6 @@ export type ConflictReason = (typeof ConflictReasons)[number];
 export const InvalidReasons = ["other_workspace"] as const;
 export type InvalidReason = (typeof InvalidReasons)[number];
 
-export const SkillScopes = ["global", "workspace"] as const;
-export type SkillScope = (typeof SkillScopes)[number];
-
 export const MCPScopes = ["global", "workspace"] as const;
 export type MCPScope = (typeof MCPScopes)[number];
 
@@ -155,9 +152,7 @@ export interface Interaction {
   responders: string[];
   deadline?: number;
   opened_at: number;
-  creator_session?: string;
-  chain_root?: string;
-  chain_depth?: number;
+  session_meta?: unknown;
 }
 
 export interface Approval {
@@ -235,14 +230,11 @@ export interface LiveTool {
 
 export interface SessionSnapshot {
   id: string;
-  parent?: string;
-  origin: string;
   title: string;
   pinned?: boolean;
   archived?: boolean;
   agent?: string;
-  creator_session?: string;
-  chain_depth?: number;
+  meta?: unknown;
   run_state: string;
   mode?: Mode;
   settings: Settings;
@@ -261,15 +253,12 @@ export interface SessionInfo {
   title: string;
   preview: string;
   run_state: string;
-  origin: string;
-  parent?: string;
   updated_at: number;
   pinned?: boolean;
   workdir?: string;
   workspace_id?: string;
   agent?: string;
-  creator_session?: string;
-  chain_depth?: number;
+  meta?: unknown;
   archived?: boolean;
   last_end?: TurnEnded;
   source?: string;
@@ -443,12 +432,9 @@ export interface SessionsChanged {
   pinned: boolean;
   deleted?: boolean;
   preview?: string;
-  parent?: string;
-  origin?: string;
   workdir?: string;
   agent?: string;
-  creator_session?: string;
-  chain_depth?: number;
+  meta?: unknown;
   archived?: boolean;
   last_end?: TurnEnded;
 }
@@ -493,11 +479,11 @@ export interface ListArgs {
   pinned?: boolean;
   workdir?: string;
   query?: string;
-  parent?: string;
   archived?: string;
   agent?: string;
   workspace_id?: string;
-  exclude_origins?: string[];
+  meta?: Record<string, string>;
+  exclude_meta?: string[];
 }
 
 export interface ListResult {
@@ -907,45 +893,6 @@ export interface FileInfo {
 export interface FilesResult {
   files: FileInfo[];
   truncated: boolean;
-}
-
-export interface SkillInfo {
-  name: string;
-  description: string;
-  source: string;
-  path: string;
-  model_invocable: boolean;
-  enabled: boolean;
-  disabled_scope?: string;
-  disabled_reason?: string;
-}
-
-export interface SkillsListResult {
-  skills: SkillInfo[];
-  workspace?: string;
-  warnings?: string[];
-}
-
-export interface SkillsSetEnabledArgs {
-  name: string;
-  enabled: boolean;
-  scope?: string;
-}
-
-export interface SkillsSetEnabledResult {
-  skill: SkillInfo;
-}
-
-export interface SkillsGetArgs {
-  name: string;
-  workspace?: string;
-}
-
-export interface SkillsGetResult {
-  skill: SkillInfo;
-  body: string;
-  truncated?: boolean;
-  size: number;
 }
 
 export interface MCPTool {

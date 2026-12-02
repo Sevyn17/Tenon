@@ -38,47 +38,6 @@ func (m *failModel) getCalls() int {
 	return m.calls
 }
 
-// TestTreePolicyGiveUpChild：缺省 give_up——子会话一轮失败，错误原样交回调用方，会话落库为 idle。
-func TestTreePolicyGiveUpChild(t *testing.T) {
-	ctx := context.Background()
-	r := newT2Rig(t, nil, &failModel{fail: -1}, 0, nil)
-	if _, err := r.h.Spawn(ctx, "p", "p/sub-1", "", r.h.New, "任务"); err == nil {
-		t.Fatal("give_up：子会话失败应把错误交回调用方")
-	}
-	l, err := r.db.Load(ctx, "p/sub-1", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if l.Meta.Origin != "subagent" || l.Meta.ParentID != "p" {
-		t.Fatalf("子会话行不对：%+v", l.Meta)
-	}
-	if l.RunState != "idle" {
-		t.Fatalf("失败的一轮应收尾为 idle，得到 %q", l.RunState)
-	}
-	if l.Snapshot.Header.Status != session.StatusIdle {
-		t.Fatalf("失败的一轮应回到 Idle，得到 %v", l.Snapshot.Header.Status)
-	}
-}
-
-// TestTreePolicyRestartChild：restart 策略——子会话第一次失败后从检查点重跑，第二次成功。
-func TestTreePolicyRestartChild(t *testing.T) {
-	ctx := context.Background()
-	m := &failModel{fail: 1}
-	r := newT2Rig(t, nil, m, 0, nil)
-	r.h.TreePolicy = "restart"
-	r.h.TreeRestarts = 1
-	text, err := r.h.Spawn(ctx, "p", "p/sub-1", "", r.h.New, "任务")
-	if err != nil {
-		t.Fatalf("restart：重跑后应成功，得到 %v（模型调用 %d 次）", err, m.getCalls())
-	}
-	if text != "ok" {
-		t.Fatalf("结果 = %q，期望 ok", text)
-	}
-	if got := m.getCalls(); got != 2 {
-		t.Fatalf("模型应被调 2 次（失败 1 次 + 重跑 1 次），得到 %d", got)
-	}
-}
-
 // TestInterruptPublishesAndKeepsSession：中断把回合收尾成 Cancelled，会话仍可继续收信。
 func TestInterruptPublishesAndKeepsSession(t *testing.T) {
 	m := &scriptedModel{gate: make(chan struct{}), start: make(chan int, 8)}

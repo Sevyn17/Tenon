@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/Sevyn17/tenon/runtime/agent"
-	"github.com/Sevyn17/tenon/runtime/mail"
 	"github.com/Sevyn17/tenon/runtime/session"
 	"github.com/Sevyn17/tenon/runtime/store"
 	"github.com/Sevyn17/tenon/runtime/store/memstore"
@@ -107,43 +106,5 @@ func TestPlainSendStillClearsTrace(t *testing.T) {
 	}
 	if got := hd.Agent().TraceID(); got != "" {
 		t.Fatalf("普通 Send 的回合 trace 应为空，得 %q", got)
-	}
-}
-
-// L17 端到端：父会话经 spawn 派子会话，子会话的事件记在父 trace 下。
-func TestSpawnInheritsParentTrace(t *testing.T) {
-	ctx := context.Background()
-	h, db := newExplainRig(t, &scriptedModel{})
-
-	phd := mustOpen(t, h, "parent")
-	if err := h.deliverQueued(ctx, mail.Envelope{Trace: "tr-parent",
-		From: mail.Address{Kind: mail.AddrHuman, ID: "u1"},
-		To:   mail.Address{Kind: mail.AddrSession, ID: "parent"},
-		Kind: mail.KindRequest, Body: "起个子任务"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := phd.Wait(); err != nil {
-		t.Fatal(err)
-	}
-	if got := phd.Agent().TraceID(); got != "tr-parent" {
-		t.Fatalf("父回合 trace 应为 tr-parent，得 %q", got)
-	}
-
-	if _, err := h.Spawn(ctx, "parent", "parent/sub-1", "", h.New, "子任务"); err != nil {
-		t.Fatal(err)
-	}
-
-	evs, err := db.TraceEvents(ctx, "tr-parent")
-	if err != nil {
-		t.Fatal(err)
-	}
-	seenChild := false
-	for _, ev := range evs {
-		if ev.Session == "parent/sub-1" {
-			seenChild = true
-		}
-	}
-	if !seenChild {
-		t.Fatalf("父 trace 下应有子会话事件，实际事件：%+v", evs)
 	}
 }

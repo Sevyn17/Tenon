@@ -21,11 +21,11 @@ func TestBindAndRead(t *testing.T) {
 		t.Fatal("未绑定时不该有使用配置")
 	}
 
-	c.Bind(Session{ID: "s1", Definition: "support", Hash: "abc", Creator: "u42", Parent: "p0", Key: "ticket-1"},
+	c.Bind(Session{ID: "s1", Definition: "support", Hash: "abc", Creator: "u42", Key: "ticket-1"},
 		json.RawMessage(`{"user":"u42","shop":"s9"}`), json.RawMessage(`{"memory":{"store":"memlib"}}`))
 
 	s := c.Session()
-	if s.Definition != "support" || s.Hash != "abc" || s.Creator != "u42" || s.Parent != "p0" || s.Key != "ticket-1" {
+	if s.Definition != "support" || s.Hash != "abc" || s.Creator != "u42" || s.Key != "ticket-1" {
 		t.Fatalf("Session = %+v", s)
 	}
 	if m := c.Meta(); m["user"] != "u42" || m["shop"] != "s9" {
@@ -45,19 +45,10 @@ func TestBindAndRead(t *testing.T) {
 	}
 }
 
-// 子会话标记由构造方决定，Bind 不会把它覆盖掉（存储里没有这一列）。
-func TestBindKeepsChild(t *testing.T) {
-	c := New(Options{SessionID: "sub-1", Child: true})
-	c.Bind(Session{ID: "sub-1"}, nil, nil)
-	if !c.Child() {
-		t.Fatal("Bind 丢掉了 Child")
-	}
-}
-
 // 零值安全：组件拿不到上下文（装配期、老路径）时读到的都是空值，不该 panic。
 func TestNilSafe(t *testing.T) {
 	var c *Ctx
-	if c.Tenant() != "" || c.SessionID() != "" || c.Child() || c.Workdir() != "" || c.Meta() != nil {
+	if c.Tenant() != "" || c.SessionID() != "" || c.Workdir() != "" || c.Meta() != nil {
 		t.Fatal("nil Ctx 应读到空值")
 	}
 	if _, ok := c.Use("x"); ok {

@@ -64,10 +64,6 @@ type Agent struct {
 	// Workdir Open 新建会话时记的工作目录（原样保存；空 = 没有工作目录）。
 	Workdir string
 
-	// Origin 会话来源（store.SessionMeta.Origin）：空 = 顶层会话，非空 = 派生（subagent / member / fork / side）。
-	// 所属树策略按它判断「子会话一轮失败」该怎么处理（02 2.2）。
-	Origin string
-
 	// Epoch 会话写租约纪元（02 2.2 fencing）：非零时每次 checkpoint 都带它，过期纪元的写入被存储拒绝。
 	Epoch int64
 

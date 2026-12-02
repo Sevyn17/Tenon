@@ -48,30 +48,7 @@ func (h *Host) Deliver(ctx context.Context, env mail.Envelope) error {
 	if env.From.Kind == mail.AddrComponent && env.Origin != mail.OriginExternal {
 		env.Origin = mail.OriginAgent // 组件不能自称 human
 	}
-	env.SessionOrigin = h.sessionOrigin(env)
 	return h.deliver(ctx, env)
-}
-
-// sessionOrigin 入口处裁定信封请求的会话 origin（mail.Envelope.SessionOrigin）：只认本机组件发、
-// 非 external 来源、且在 Host.SessionOrigins 白名单里的值；其余一律清空（不报错，按普通 agent 会话建）。
-func (h *Host) sessionOrigin(env mail.Envelope) string {
-	if env.SessionOrigin == "" || env.From.Kind != mail.AddrComponent || env.Origin == mail.OriginExternal {
-		return ""
-	}
-	for _, o := range h.SessionOrigins {
-		if o == env.SessionOrigin {
-			return o
-		}
-	}
-	return ""
-}
-
-// newSessionOrigin 按定义投递新建会话时会话行的 origin：入口裁定过的 SessionOrigin，否则 agent。
-func newSessionOrigin(env mail.Envelope) string {
-	if env.SessionOrigin != "" {
-		return env.SessionOrigin
-	}
-	return "agent"
 }
 
 // DeliverRemote 入站远端信封的投递入口（T6a，08 8.3 / 8.5）。
@@ -88,7 +65,6 @@ func (h *Host) DeliverRemote(ctx context.Context, env mail.Envelope) error {
 		return fmt.Errorf("%w: 远端不能用 human 身份投递", ErrNotAllowed)
 	}
 	env.Origin = mail.OriginExternal
-	env.SessionOrigin = "" // 远端不能指定会话 origin
 	if env.From.Kind == mail.AddrComponent {
 		// 对端声称的组件身份只作转发方记录，不当作本机组件（联系名单不认）。
 		if env.Via == "" {
@@ -112,7 +88,6 @@ func (h *Host) deliverQueued(ctx context.Context, env mail.Envelope) error {
 	if env.Hop < 0 {
 		env.Hop = 0
 	}
-	env.SessionOrigin = "" // 会话发的信不能指定会话 origin
 	return h.deliver(ctx, env)
 }
 
@@ -249,8 +224,7 @@ func (h *Host) deliverResolved(ctx context.Context, env mail.Envelope) error {
 			creator = env.From.ID
 		}
 		probe := env
-		_, err = h.CreateWith(ctx, CreateOptions{ID: id, Def: def, Creator: creator, Key: env.Key,
-			Origin: newSessionOrigin(env), Envelope: &probe})
+		_, err = h.CreateWith(ctx, CreateOptions{ID: id, Def: def, Creator: creator, Key: env.Key, Envelope: &probe})
 		if errors.Is(err, store.ErrConflict) && attempt == 0 {
 			continue // 并发同建：再解析一次，查回另一路建好的会话
 		}
@@ -268,9 +242,9 @@ type CreateOptions struct {
 	Def     string // 定义名（配置经 sessioncfg.Resolver）；空 = 无定义会话
 	Creator string // 创建者（人）；空 = 不限本机 human 投递
 	Key     string // 会话键；空 = 不带
-	// Origin 会话行 origin：过渡字段，随会话行 origin 在 K6 删，新代码不要依赖它。空 = agent。
-	Origin  string
 	BizMeta json.RawMessage
+	// Workdir 新会话的工作目录（docs/89 §3.3，create 不继承：调用方显式给）；空 = 宿主的工作目录。
+	Workdir string
 	// Envelope 非空时，建会话前按这封信（收件人改成新会话）过会话打开守卫、投递守卫与联系检查，被拒不留下空会话。
 	Envelope *mail.Envelope
 }
@@ -285,12 +259,11 @@ func (h *Host) CreateWith(ctx context.Context, o CreateOptions) (Handle, error) 
 	} else if ok {
 		return Handle{}, fmt.Errorf("%w: 会话 %s 已存在", store.ErrConflict, o.ID)
 	}
-	origin := o.Origin
-	if origin == "" {
-		origin = "agent"
+	meta := store.SessionMeta{ID: o.ID, AgentID: o.Def, Creator: o.Creator, SessionKey: o.Key,
+		Meta: o.BizMeta, Workdir: o.Workdir}
+	if meta.Workdir == "" {
+		meta.Workdir = h.Workspace
 	}
-	meta := store.SessionMeta{ID: o.ID, AgentID: o.Def, Creator: o.Creator, SessionKey: o.Key, Origin: origin,
-		Meta: o.BizMeta, Workdir: h.Workspace}
 	if o.Envelope != nil {
 		env := *o.Envelope
 		if v, why := h.evalGuard(ctx, component.GuardRequest{Point: component.GuardSessionOpen, Envelope: &env, Agent: o.Def}); v == component.Deny {
@@ -346,9 +319,8 @@ func (h *Host) deliverSession(ctx context.Context, env mail.Envelope) error {
 		h.guardDenied(env, id, reason)
 		return fmt.Errorf("%w: %s", ErrNotAllowed, reason)
 	}
-	// 创建链（Mortise docs/76 C2）：派出方给自己派出的会话投信、被派会话回投创建者，沿创建链放行。
-	allowContact := verdict == component.Allow || h.chainContact(ctx, env, l.Meta, id)
-	if err := guardContact(env, l.Meta, allowContact); err != nil {
+	// 会话之间的关系（父子等）归产品：要放行会话间直投，由产品登记 Deliver 判定给 Allow（docs/89 §会话关系）。
+	if err := guardContact(env, l.Meta, verdict == component.Allow); err != nil {
 		h.guardDenied(env, id, err.Error())
 		return err
 	}
@@ -456,13 +428,11 @@ func (h *Host) control(ctx context.Context, id string, env mail.Envelope) error 
 	return nil
 }
 
-// controlAllowed control 信封只允许会话创建者、父会话、内核与登记组件（08 8.2 / P7）。
+// controlAllowed control 信封只允许会话创建者（人）与登记组件（08 8.2 / P7）；会话之间的停止由产品经组件或 Host 命令做。
 func controlAllowed(from mail.Address, meta store.SessionMeta) bool {
 	switch from.Kind {
 	case mail.AddrHuman:
 		return meta.Creator != "" && from.ID == meta.Creator
-	case mail.AddrSession:
-		return meta.ParentID != "" && from.ID == meta.ParentID
 	case mail.AddrComponent:
 		return true // 组件经 Mailer 登记名单校验（T3 分片二收紧）
 	default:

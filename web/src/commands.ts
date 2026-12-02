@@ -44,9 +44,6 @@ export const COMMANDS = [
   "packages.remove",
   "packages.setEnabled",
   "workspace.files",
-  "skills.list",
-  "skills.setEnabled",
-  "skills.get",
   "mcp.list",
   "mcp.test",
   "mcp.save",
@@ -111,9 +108,6 @@ export interface CoreCommandMap {
   "packages.remove": [W.PackagesRemoveArgs, W.PackagesEditResult];
   "packages.setEnabled": [W.PackagesSetEnabledArgs, W.PackagesEditResult];
   "workspace.files": [W.FilesArgs, W.FilesResult];
-  "skills.list": [W.Empty, W.SkillsListResult];
-  "skills.setEnabled": [W.SkillsSetEnabledArgs, W.SkillsSetEnabledResult];
-  "skills.get": [W.SkillsGetArgs, W.SkillsGetResult];
   "mcp.list": [W.Empty, W.MCPListResult];
   "mcp.test": [W.MCPTestArgs, W.MCPTestResult];
   "mcp.save": [W.MCPSaveArgs, W.MCPEditResult];

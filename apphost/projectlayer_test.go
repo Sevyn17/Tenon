@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/Sevyn17/tenon/modules/context/skills"
 	"github.com/Sevyn17/tenon/modules/extend/hooks"
 	"github.com/Sevyn17/tenon/modules/security/permission"
 	"github.com/Sevyn17/tenon/modules/tools/mcp"
@@ -56,7 +55,7 @@ func TestProjectLayerIgnored(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	uput("profile.toml", "[[plugin]]\nname = \"mcp\"\nenabled = true\n[[plugin]]\nname = \"hooks\"\nenabled = true\n[[plugin]]\nname = \"skills\"\nenabled = true\n")
+	uput("profile.toml", "[[plugin]]\nname = \"mcp\"\nenabled = true\n[[plugin]]\nname = \"hooks\"\nenabled = true\n")
 	uput("mcp.toml", "[[server]]\nname = \"usr\"\nurl = \"http://127.0.0.1:1/mcp\"\n")
 	uput("hooks.toml", "[[hook]]\nevent = \"stop\"\ncommand = \"user-hook\"\n")
 	uput(filepath.Join("modes", "usermode.toml"), "base = \"ask\"\n")
@@ -120,18 +119,5 @@ func TestProjectLayerIgnored(t *testing.T) {
 	if _, ok := ps.Registry().Get("usermode"); !ok {
 		t.Fatal("对照：用户级 modes/ 应加载")
 	}
-	sv, ok := rt.Rt.Asm.Value(skills.ServiceName)
-	if !ok {
-		t.Fatal("缺 skills 服务")
-	}
-	userSkill := false
-	for _, s := range sv.(*skills.Skills).List() {
-		if s.Name == "projskill" || s.Name == "agentskill" {
-			t.Fatalf("项目技能不应加载：%s", s.Name)
-		}
-		userSkill = userSkill || s.Name == "userskill"
-	}
-	if !userSkill {
-		t.Fatal("对照：用户级技能应加载")
-	}
+	// 技能已迁到 Mortise 技能中心（docs/89 K6），项目技能不加载由 Mortise client/modules/skills 的测试覆盖。
 }

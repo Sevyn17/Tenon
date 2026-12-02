@@ -50,7 +50,7 @@ type Wired struct {
 }
 
 // Wire 收集点位、建会话构造器，并把它和 [kernel] 的宿主参数接到 Host 上（Guards、AfterTurn、
-// SleepAfter、Limit、TreePolicy、工件回收、New / Child）。不启动后台循环（见 Background）。
+// SleepAfter、Limit、工件回收、New）。不启动后台循环（见 Background）。
 func Wire(o WireOptions) (*Wired, error) {
 	col, err := Collect(o.Asm)
 	if err != nil {
@@ -102,7 +102,6 @@ func Wire(o WireOptions) (*Wired, error) {
 		h.SleepAfter = o.SleepAfter
 	}
 	h.Limit = k.Concurrency
-	h.TreePolicy, h.TreeRestarts = k.TreePolicy, k.TreeRestarts
 	h.MaxHop = k.MaxHop
 	// 工件文件回收（审查 P1-41）：没有引用、超过宽限期未触碰的文件删掉；由 Background 里的存储清理循环调用。
 	var blobGC func(context.Context) (int, error)
@@ -118,30 +117,22 @@ func Wire(o WireOptions) (*Wired, error) {
 			}
 			return pol
 		},
-		Tools:          col.Tools,
-		Inits:          col.Inits,
-		ToolCallMW:     o.Asm.ToolCallTransforms(),
-		Blocks:         col.Blocks, // 系统提示词由 prompt 组件提供
-		Items:          col.Items,
-		Kernel:         &k,
-		Compactor:      col.Compactor, // 自动压缩与超限后的强制压缩（审查 P0-1）
-		ContextMW:      ctxMiddleware(o.Asm),
-		ModelMW:        modelMiddleware(o.Asm),
-		Definitions:    o.Definitions,
-		Statuses:       col.Statuses,
-		Hooks:          o.Hooks,
-		PointGuards:    pointGuards(o.Asm),
-		PendingCreator: h.PendingCreator,
+		Tools:       col.Tools,
+		Inits:       col.Inits,
+		ToolCallMW:  o.Asm.ToolCallTransforms(),
+		Blocks:      col.Blocks, // 系统提示词由 prompt 组件提供
+		Items:       col.Items,
+		Kernel:      &k,
+		Compactor:   col.Compactor, // 自动压缩与超限后的强制压缩（审查 P0-1）
+		ContextMW:   ctxMiddleware(o.Asm),
+		ModelMW:     modelMiddleware(o.Asm),
+		Definitions: o.Definitions,
+		Statuses:    col.Statuses,
+		Hooks:       o.Hooks,
+		PointGuards: pointGuards(o.Asm),
 	}
-	// 顶层会话带委派 / 领导工具；子会话与工作组成员按 child 构造（深度 1）。
-	h.New = func(id, def string) (*agent.Agent, *session.Config, error) { return rb.Build(id, def, false) }
-	// 子会话的按次覆盖（K5）：新建时取 SpawnWith 登记的那份；取不到（重开）时 Builder 从会话行读回。
-	h.Child = func(id, def string) (*agent.Agent, *session.Config, error) {
-		if o, ok := h.SpawnOptionsFor(id); ok {
-			return rb.BuildWith(id, def, true, &o)
-		}
-		return rb.Build(id, def, true)
-	}
+	// 会话一律独立构造（docs/89 §会话关系）：能用哪些工具只由配置白名单决定。
+	h.New = func(id, def string) (*agent.Agent, *session.Config, error) { return rb.Build(id, def) }
 	return &Wired{Builder: rb, host: h, db: o.DB, gc: blobGC, ready: col.Ready, retain: k.Retain}, nil
 }
 

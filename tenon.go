@@ -228,7 +228,7 @@ func WithSleepAfter(d time.Duration) Option {
 }
 
 // WithKernel 内核与宿主参数，键与 profile 的 [kernel] 节相同：max_steps、tool_timeout、confirm_deadline、
-// sleep_after、concurrency、tree_policy、tree_restarts、retain 等。未知键或非法值在 New 里报 ErrInvalid。
+// sleep_after、concurrency、retain 等。未知键或非法值在 New 里报 ErrInvalid。
 // 多次调用按键合并，后者覆盖前者（2026-11-04 审查 P1-51：原先 SDK 设不了并发上限、所属树策略与保留期）。
 func WithKernel(kv map[string]any) Option {
 	return func(c *config) error {

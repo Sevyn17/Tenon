@@ -13,6 +13,7 @@ import (
 
 	"github.com/Sevyn17/tenon/appapi/wire"
 	"github.com/Sevyn17/tenon/runtime/host"
+	"github.com/Sevyn17/tenon/runtime/store"
 )
 
 // memArt 测试用工件存储。
@@ -104,7 +105,7 @@ func TestV2CreateIdempotent(t *testing.T) {
 		t.Fatal(e)
 	}
 	snap := out.(wire.SessionSnapshot)
-	if snap.ID == "" || snap.RunState != wire.RunIdle || snap.Origin != "new" {
+	if snap.ID == "" || snap.RunState != wire.RunIdle {
 		t.Fatalf("快照：%+v", snap)
 	}
 	out2, e := call2(t, app, "session.create", `{"client_id":"k1"}`)
@@ -205,7 +206,7 @@ func TestV2HelloAndFork(t *testing.T) {
 	if e != nil || f2.(wire.SessionSnapshot).ID != f1.(wire.SessionSnapshot).ID {
 		t.Fatalf("同一 client_id 的 fork 重发应返回同一会话：%v %v", f2, e)
 	}
-	if f1.(wire.SessionSnapshot).Parent != "src" || f1.(wire.SessionSnapshot).Origin != "fork" {
+	if fi, ok := store.ForkOf(f1.(wire.SessionSnapshot).Meta); !ok || fi.From != "src" || fi.Kind != "fork" {
 		t.Fatalf("fork 快照：%+v", f1)
 	}
 	_, e = call2(t, app, "session.fork", `{"session":"src","to":"`+f1.(wire.SessionSnapshot).ID+`"}`)

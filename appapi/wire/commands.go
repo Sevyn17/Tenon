@@ -103,8 +103,6 @@ type ListArgs struct {
 	// Query 非空：只列标题或任一条用户消息（前 200 字）包含它的会话，不区分 ASCII 大小写，% _ \ 按字面匹配。
 	// 工作区、all、archived 照常生效；不能和 pinned 同用。
 	Query string `json:"query,omitempty"`
-	// Parent 非空：只列这个会话的直接子会话（不看工作区与 all：子会话跟随父会话的工作区）。不能和 pinned 同用。
-	Parent string `json:"parent,omitempty"`
 	// Archived 已归档的会话：""（缺省）= 排除，"only" = 只要已归档的，"include" = 都要。
 	// 缺省列表、置顶列表都排除已归档的。
 	Archived string `json:"archived,omitempty"`
@@ -113,9 +111,12 @@ type ListArgs struct {
 	// WorkspaceID 非空：只列属于这个工作区（WorkspaceID(workspace) 等于它）的会话，优先于 all_workspaces。
 	// 不是当前工作区时等同跨工作区读，只给 operator（Mortise docs/74 W4a）。找不到对应工作区时返回空列表。
 	WorkspaceID string `json:"workspace_id,omitempty"`
-	// ExcludeOrigins 非空：不列 origin 在其中的会话（如产品侧栏排除复盘类会话）。
+	// Meta 非空：只列业务键里每个点分路径（如 "collab.parent"）的值都等于给定值的会话（要能力 sessions.query）。
+	// 内核不认识任何键（Mortise docs/89 §会话关系）：父子等关系由产品写进业务键，按它过滤。
+	Meta map[string]string `json:"meta,omitempty"`
+	// ExcludeMeta 非空：不列业务键里任一路径有非空值的会话（如左栏排除子会话 collab.parent、复盘会话）。
 	// 置顶列表同样生效；要能力 sessions.query，不支持的服务端返回 unsupported。
-	ExcludeOrigins []string `json:"exclude_origins,omitempty"`
+	ExcludeMeta []string `json:"exclude_meta,omitempty"`
 }
 
 // sessions.list 的 archived 取值。
@@ -680,77 +681,6 @@ type FileInfo struct {
 type FilesResult struct {
 	Files     []FileInfo `json:"files"`
 	Truncated bool       `json:"truncated"` // 工作区文件太多，只看了前一部分
-}
-
-// 技能来源（SkillInfo.source；客户端改进 M11 配置T18）。插件包带的技能是 "package:<包名>"。
-const (
-	SkillSourceUser    = "user"
-	SkillSourcePackage = "package"
-)
-
-// 技能启停范围（SkillsSetEnabledArgs.scope、SkillInfo.disabled_scope）。
-const (
-	SkillScopeGlobal    = "global"
-	SkillScopeWorkspace = "workspace"
-)
-
-// SkillInfo 一个本地技能（skills.list，能力 skills）。
-type SkillInfo struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	// Source project（受信项目的 .<应用>/skills、.agents/skills）| user（用户级 <home>/skills）| package:<包名>。
-	Source string `json:"source"`
-	Path   string `json:"path"` // SKILL.md 或 <name>.md 的绝对路径
-	// ModelInvocable false = 技能声明了 disable-model-invocation，启用也不进模型的技能目录。
-	ModelInvocable bool `json:"model_invocable"`
-	Enabled        bool `json:"enabled"`
-	// DisabledScope 让它停用的记录范围（SkillScope*）；启用时为空。
-	DisabledScope string `json:"disabled_scope,omitempty"`
-	// DisabledReason 停用原因（给人看）；启用时为空。
-	DisabledReason string `json:"disabled_reason,omitempty"`
-}
-
-// SkillsListResult skills.list 的结果：当前工作区看得到的全部技能（含已停用的），按名排序。
-type SkillsListResult struct {
-	Skills []SkillInfo `json:"skills"`
-	// Workspace 工作区范围记录的键（与 hello 的 workspace 不一定同值：这里总是规范化的工作目录）；空 = 只能全局记录。
-	Workspace string `json:"workspace,omitempty"`
-	// Warnings 扫描时跳过的技能（格式不对、重名等）与启停记录读不出来的原因。
-	Warnings []string `json:"warnings,omitempty"`
-}
-
-// SkillsSetEnabledArgs skills.setEnabled：启用或停用一个技能。记录写在用户级（不进项目仓库），对之后新建的会话生效。
-type SkillsSetEnabledArgs struct {
-	Name    string `json:"name"`
-	Enabled bool   `json:"enabled"`
-	// Scope SkillScope*；空 = global。workspace 只影响当前工作区：与全局结果相同时删掉本工作区的覆盖。
-	Scope string `json:"scope,omitempty"`
-}
-
-// SkillsSetEnabledResult skills.setEnabled 的结果：改完后这个技能在当前工作区的有效状态。
-type SkillsSetEnabledResult struct {
-	Skill SkillInfo `json:"skill"`
-}
-
-// SkillBodyMax skills.get 返回正文的上限（字节）；超出按 UTF-8 边界截断并置 truncated。
-const SkillBodyMax = 64 << 10
-
-// SkillsGetArgs skills.get：读一个技能的 SKILL.md（或 <name>.md）正文，含已停用的技能。
-type SkillsGetArgs struct {
-	Name string `json:"name"`
-	// Workspace 可选：调用方以为的工作区键（skills.list 的 workspace）；给了且与当前不同返回 conflict。
-	Workspace string `json:"workspace,omitempty"`
-}
-
-// SkillsGetResult skills.get 的结果。
-type SkillsGetResult struct {
-	Skill SkillInfo `json:"skill"`
-	// Body 去掉 frontmatter 的正文（Markdown），最多 SkillBodyMax 字节。
-	Body string `json:"body"`
-	// Truncated 正文超过 SkillBodyMax 被截断。
-	Truncated bool `json:"truncated,omitempty"`
-	// Size 正文原始字节数（截断前）。
-	Size int `json:"size"`
 }
 
 // MCP 服务的实例范围（MCPServerInfo.scope、MCPServerDraft.scope）与启用记录范围（MCPSetEnabledArgs.scope、

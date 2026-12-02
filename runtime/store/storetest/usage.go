@@ -41,7 +41,7 @@ func testUsageSummary(t *testing.T, st store.Store) {
 	for _, m := range []store.SessionMeta{
 		{ID: "u1", AgentID: "main", Workdir: "w"},
 		{ID: "u2", AgentID: "main", Workdir: "w2"},
-		{ID: "u1/c", AgentID: "helper", ParentID: "u1", Origin: "subagent"},
+		{ID: "u1/c", AgentID: "helper"},
 		{ID: "u3", AgentID: "reviewer", Workdir: "w"},
 		{ID: "u4", Workdir: "w"}, // 未绑定定义
 		{ID: "u5", AgentID: "main", Workdir: "w"},
@@ -67,20 +67,20 @@ func testUsageSummary(t *testing.T, st store.Store) {
 	}
 	got := map[string]store.UsageRow{}
 	for _, r := range rows {
-		got[r.Agent+"/"+r.Scope] = r
+		got[r.Agent] = r
 	}
 	if len(got) != 3 {
-		t.Fatalf("应有 main/main、helper/child、reviewer/main 三行：%+v", rows)
+		t.Fatalf("应有 main、helper、reviewer 三行：%+v", rows)
 	}
-	m := got["main/main"]
+	m := got["main"]
 	if m.Sessions != 2 || m.Turns != 2 || m.Attempts != 2 || m.Input != 150 || m.Output != 15 || m.CacheRead != 2 || m.CacheWrite != 4 {
-		t.Fatalf("main/main = %+v", m)
+		t.Fatalf("main = %+v", m)
 	}
-	if c := got["helper/child"]; c.Sessions != 1 || c.Turns != 1 || c.Input != 7 {
-		t.Fatalf("helper/child = %+v", c)
+	if c := got["helper"]; c.Sessions != 1 || c.Turns != 1 || c.Input != 7 {
+		t.Fatalf("helper = %+v", c)
 	}
-	if r := got["reviewer/main"]; r.Sessions != 1 || r.Input != 3 {
-		t.Fatalf("reviewer/main = %+v", r)
+	if r := got["reviewer"]; r.Sessions != 1 || r.Input != 3 {
+		t.Fatalf("reviewer = %+v", r)
 	}
 	all, err := us.UsageSummary(ctx, "", []string{"main"})
 	if err != nil {

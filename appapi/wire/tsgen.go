@@ -33,7 +33,7 @@ var tsTypes = []any{
 	ModeItemDraft{}, ModeDraft{}, ModeSaveArgs{}, ModeSaveResult{}, ModeRemoveArgs{}, ModeRemoveResult{}, ModeSetDefaultArgs{}, ModeSetDefaultResult{},
 	ArtifactGetArgs{}, ArtifactGetResult{},
 	ArtifactPutArgs{}, ArtifactPutResult{}, TraceArgs{}, TraceResult{}, FilesArgs{}, FileInfo{}, FilesResult{},
-	SkillInfo{}, SkillsListResult{}, SkillsSetEnabledArgs{}, SkillsSetEnabledResult{}, SkillsGetArgs{}, SkillsGetResult{},
+
 	MCPTool{}, MCPServerInfo{}, MCPListResult{}, MCPServerDraft{}, MCPTestArgs{}, MCPTestResult{}, MCPSaveArgs{}, MCPRemoveArgs{}, MCPSetEnabledArgs{}, MCPEditResult{},
 	TrustMCPServer{}, TrustHook{},
 	ConfigField{}, PluginInfo{},
@@ -63,7 +63,6 @@ var tsConsts = []struct {
 		CodeUnsupported, CodeInternal}},
 	{"ConflictReasons", []string{ConflictExists, ConflictAnswered, ConflictStale, ConflictLeased}},
 	{"InvalidReasons", []string{InvalidOtherWorkspace}},
-	{"SkillScopes", []string{SkillScopeGlobal, SkillScopeWorkspace}},
 	{"MCPScopes", []string{MCPScopeGlobal, MCPScopeWorkspace}},
 	{"Risks", []string{RiskExec, RiskNetwork, RiskWrite, RiskConfig, RiskPrompt, RiskCommands}},
 	{"VersionCompares", []string{VersionNewer, VersionSame, VersionOlder, VersionUnknown}},

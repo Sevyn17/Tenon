@@ -42,7 +42,7 @@ func TestDefinitionToolsAndUsePermissionEnforced(t *testing.T) {
 	built.Builder.Definitions = sessioncfg.Chain(rt.Rt.Defs, defs)
 
 	// 1. tools 白名单：shell 不在可用集里。
-	a, _, err := built.Builder.Build("s-reader", "reader", false)
+	a, _, err := built.Builder.Build("s-reader", "reader")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestDefinitionToolsAndUsePermissionEnforced(t *testing.T) {
 	}
 
 	// 2. [use.permission] read-only：会话档位是 full，写文件仍按上限判定（read-only 下 write 为 deny）。
-	b, cfg, err := built.Builder.Build("s-capped", "capped", false)
+	b, cfg, err := built.Builder.Build("s-capped", "capped")
 	if err != nil {
 		t.Fatal(err)
 	}

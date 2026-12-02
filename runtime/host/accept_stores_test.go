@@ -125,7 +125,7 @@ func TestT3AcceptanceOnBothStores(t *testing.T) {
 			if _, err := db.FindSessionByKey(ctx, "worker", "u1", "k1"); err != nil {
 				t.Fatalf("⑤ 应建出会话：%v", err)
 			}
-			list, _ := db.ListSessions(ctx, 0, 100, false)
+			list, _ := db.ListSessions(ctx, 0, 100)
 			if n := len(list); n != 2 { // s1 + 一个 worker 会话
 				t.Fatalf("⑤ 同一 key 应只建一个会话，会话总数 %d（期望 2）", n)
 			}

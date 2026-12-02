@@ -36,7 +36,7 @@ func toolsBuilder(t *testing.T, defs sessioncfg.Resolver, ran *int) *Builder {
 func TestDefinitionToolsRestrictSession(t *testing.T) {
 	ran := 0
 	b := toolsBuilder(t, defWithTools(t, "reader", "read_file", "gr*"), &ran)
-	a, cfg, err := b.Build("s1", "reader", false)
+	a, cfg, err := b.Build("s1", "reader")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestDefinitionToolsRestrictSession(t *testing.T) {
 	// 不写 tools 的定义、无定义会话：不收窄（行为不变）。
 	b2 := toolsBuilder(t, defsSource(t, "plain"), &ran)
 	for _, def := range []string{"plain", ""} {
-		a2, _, err := b2.Build("s-"+def, def, false)
+		a2, _, err := b2.Build("s-"+def, def)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -76,7 +76,7 @@ func TestDefinitionToolsRestrictSession(t *testing.T) {
 func TestDefinitionToolsNoMatch(t *testing.T) {
 	ran := 0
 	b := toolsBuilder(t, defWithTools(t, "typo", "raed_file"), &ran)
-	if _, _, err := b.Build("s1", "typo", false); err == nil || !strings.Contains(err.Error(), "raed_file") {
+	if _, _, err := b.Build("s1", "typo"); err == nil || !strings.Contains(err.Error(), "raed_file") {
 		t.Fatalf("白名单项没匹配到任何工具应报错并列出该项，得 %v", err)
 	}
 }

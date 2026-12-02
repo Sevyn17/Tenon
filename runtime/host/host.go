@@ -33,8 +33,6 @@ var (
 	ErrClosed = errors.New("host: 会话已关闭")
 	// ErrStale 命令带的 IfCursor 与会话当前游标不符（protocol 2 乐观并发，06 10.4）。
 	ErrStale = errors.New("host: 会话游标已变化")
-	// ErrChainDepth 创建链已到最大深度（store.MaxChainDepth，Mortise docs/76 C1）：第二层会话不能再建会话。
-	ErrChainDepth = errors.New("host: 创建链已到最大深度，第二层会话不能再派出会话")
 )
 
 // Kind 命令种类（session-host D1 全集；op_id 去重推迟）。
@@ -112,8 +110,8 @@ const (
 
 // Origin 会话来源（plugin-manager L2）。
 type Origin struct {
-	Kind     string // new / fork / side / subagent / member
-	ParentID string
+	Kind     string // new / fork / side / agent
+	From     string // 分叉的来源会话 id（Kind = fork / side）；其余为空
 	ForkUpto int
 }
 
@@ -149,7 +147,6 @@ type Store interface {
 type Host struct {
 	DB    Store
 	New   Factory
-	Child Factory // 子智能体会话的构造（可空 = New）；通常去掉委派工具以限制深度
 	Hooks Hooks
 	Bus   *bus.Bus // 可空：易失事件（界面）
 	Queue int      // 外部队列容量，默认 64
@@ -158,9 +155,6 @@ type Host struct {
 	// 空 = 不区分工作区。
 	Workspace string
 
-	// SessionOrigins 组件发信可请求的会话 origin 白名单（mail.Envelope.SessionOrigin，如 review）。
-	// 空 = 一律不认，按 agent 建会话。内置 origin（new / fork / side / subagent / member / agent）不应放进来。
-	SessionOrigins []string
 	// defaultDef 新建顶层会话没给定义名时用的定义（Open 新建、Create 的 def 为空）；空 = 无定义会话。
 	// 只作用于新建：已有会话按会话行里记的定义名恢复，不受它影响。运行期可改（用户切换默认智能体），经 DefaultDef / SetDefaultDef 读写。
 	defaultDef atomic.Value // string
@@ -182,11 +176,6 @@ type Host struct {
 	// SleepAfter 空闲多久后休眠（0 = 不休眠）。休眠的会话释放进程内对象与写租约，
 	// 只剩存储里的几行；有新信件时任一节点抢到租约即可唤醒（02 2.2）。
 	SleepAfter time.Duration
-	// TreePolicy 所属树策略（02 2.2）：子会话一轮运行失败时 restart | give_up | escalate；
-	// 空/未知按 give_up（标记失败并告知父会话——当前实现是 actor 退出、错误原样交回调用方）。
-	TreePolicy string
-	// TreeRestarts restart 策略下的最大重跑次数（<=0 按 1）。
-	TreeRestarts int
 	// MaxHop 单封信封允许的最大跳数（08 8.4）；<=0 用内核缺省 MaxHop（8）。租户可调小（T4f）。
 	MaxHop int
 	// GuardDeliver / GuardSessionOpen 两个点位的判定区（04 4.3.2），装配期从 Assembly 取来。
@@ -210,11 +199,7 @@ type Host struct {
 	actors map[string]*actor
 	// addrs 产品登记的地址解析方（RegisterAddress，docs/89 §3.2）：地址类型 → 解析方。同受 mu 保护。
 	addrs map[string]AddressResolver
-	// spawnOpts 正在新建的子会话的按次覆盖（SpawnWith → SpawnOptionsFor，K5）。同受 mu 保护。
-	spawnOpts map[string]SpawnOptions
-	// pendingCreator 正在由 StartSession 新建的会话 → 派出方（docs/76 C2）。同受 mu 保护。
-	pendingCreator map[string]string
-	sem            chan struct{} // Limit 的许可池，首次使用时按 Limit 建
+	sem   chan struct{} // Limit 的许可池，首次使用时按 Limit 建
 
 	// 发件箱派发（08 9.6）：同一时刻只有一个派发者（读未发行 → 投递 → 标记之间不能交错，
 	// 否则同一条会投递多次）；回合结束只「踢一下」后台派发，不在 actor 协程里投递
@@ -310,15 +295,6 @@ func (h *Host) Open(ctx context.Context, id string) (Handle, error) {
 		return hd, nil
 	}
 	f := h.New
-	if h.Child != nil {
-		child, err := h.isChild(ctx, id)
-		if err != nil {
-			return Handle{}, err
-		}
-		if child {
-			f = h.Child
-		}
-	}
 	def := ""
 	if dd := h.DefaultDef(); dd != "" {
 		ok, err := h.DB.Exists(ctx, id)
@@ -384,7 +360,7 @@ func (h *Host) Create(ctx context.Context, id, def string, bizMeta json.RawMessa
 // newMeta 新建顶层会话的会话行字段：origin = new、当前工作区、智能体定义的 id 与版本。
 // Create 与 Open 新建会话共用（客户端改进 M6 协议T5：CLI 走 Open 建的会话此前不记工作区）。
 func (h *Host) newMeta(ag *agent.Agent, bizMeta json.RawMessage) store.SessionMeta {
-	meta := store.SessionMeta{Origin: "new", Meta: bizMeta, Workdir: h.Workspace}
+	meta := store.SessionMeta{Meta: bizMeta, Workdir: h.Workspace}
 	if ag.Cfg != nil {
 		meta.AgentID, meta.ConfigRef = ag.Cfg.Name, ag.CfgRef
 	}
@@ -403,19 +379,6 @@ func LoadHead(ctx context.Context, db interface {
 }, id string) (*store.Loaded, error) {
 	noEntries := math.MaxInt
 	return db.Load(ctx, id, &noEntries)
-}
-
-// isChild 会话是否是子会话（子智能体或工作组成员）；会话不存在返回 false。
-// 只要会话行：base 取到最大，不读任何条目。
-func (h *Host) isChild(ctx context.Context, id string) (bool, error) {
-	l, err := h.head(ctx, id)
-	if errors.Is(err, store.ErrNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return l.Meta.ParentID != "" && (l.Meta.Origin == "subagent" || l.Meta.Origin == "member"), nil
 }
 
 // open 打开会话；def 是要用的智能体定义名（空 = 无定义，恢复已有会话时从会话行取）；
@@ -616,9 +579,7 @@ type actor struct {
 	turnQueued map[string]bool
 	// claimed 已被 drainInbox 认领、正要开回合的排队项（M12 协议T20，queue.go）：之后的 Unqueue 失败。受 mu 保护。
 	claimed map[string]bool
-	// turnCorr / turnFrom 本轮由会话信封触发时，那封信的 corr 与发件会话 id（docs/76 C2 回投判定，K6 随 collab 迁出）。只在 actor 协程里读写。
-	turnCorr, turnFrom string
-	// usageTurn 已发过 usage 事件的回合号：同一回合重跑（TreePolicy=restart）不重复发（进程内去重）。
+	// usageTurn 已发过 usage 事件的回合号：同一回合不重复发（进程内去重）。
 	usageTurn uint32
 	// steered 本回合已受理的插话 client_id（protocol 2 steer 幂等：插话只在回合中有效，同回合重发只确认不重复插入）。只在 actor 协程里读写。
 	steered map[string]bool

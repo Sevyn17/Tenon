@@ -3,7 +3,7 @@
 // 连接级的 sessions.changed（易失）刷新列表里的一行（含删除）；重连后重新查第一页。
 //
 // Mortise 客户端改进 M7（spike-protocol 第 3、4 节，协议T11、T14）：
-// - 服务端报 sessions.changed.full 时每条 sessions.changed 都带全套字段（preview、last_end、parent、origin、
+// - 服务端报 sessions.changed.full 时每条 sessions.changed 都带全套字段（preview、last_end、meta、
 //   workdir、archived），列表里没有的会话按规则插入（mergeChanged）；旧服务端退回一次防抖 refresh()。
 // - 已归档的会话不在缺省列表里，左栏「已归档」打开后单独查（sessions.list {archived:"only"}）。
 // - 搜索、子会话走服务端（能力 sessions.query）；没有能力时由调用方本地过滤。
@@ -16,15 +16,15 @@ import type { Envelope, ListArgs, SessionInfo, SessionsChanged, TurnEnded, Updat
 
 /** 能力：每条 sessions.changed 都带全套字段（M7）。 */
 export const CAP_CHANGED_FULL = "sessions.changed.full";
-/** 能力：sessions.list 支持 query / parent / archived，session.update 支持 archived（M7）。 */
+/** 能力：sessions.list 支持 query / meta / archived，session.update 支持 archived（M7）。 */
 export const CAP_QUERY = "sessions.query";
 
 /** M7 加在会话行与 sessions.changed 上的字段（都可缺：旧服务端没有）。 */
 export interface SessionExtra {
   preview?: string;
   last_end?: TurnEnded;
-  parent?: string;
-  origin?: string;
+  /** 业务键（产品写的 JSON 对象；内核不认识任何键，关系如父子由产品写在这里，docs/89 §会话关系）。 */
+  meta?: unknown;
   /** 会话工作目录（原始路径，保留大小写）；空 = 没有工作目录。 */
   workdir?: string;
   archived?: boolean;
@@ -48,12 +48,26 @@ export function archivedOf(x: SessionInfo | SessionsChanged): boolean {
   return x.archived === true;
 }
 
-/**
- * 会话行是否算子会话（列表里折叠进「含子会话」、缩进显示）：带 parent 且不是用户主动分叉的。
- * origin=fork 的分叉会话虽然记了来源 parent，但在列表里算顶层（与服务端 store.TopLevel 一致）。
- */
-export function isChildRow(x: { parent?: string; origin?: string }): boolean {
-  return !!x.parent && x.origin !== "fork";
+/** 按点分路径取业务键里的值，转成字符串（字符串原样，数字与布尔转文本）；没有或为 null 返回 undefined。与服务端 store.MetaValue 同口径。 */
+export function metaValue(meta: unknown, path: string): string | undefined {
+  let cur: unknown = meta;
+  for (const k of path.split(".")) {
+    if (typeof cur !== "object" || cur === null || Array.isArray(cur)) return undefined;
+    cur = (cur as Record<string, unknown>)[k];
+  }
+  if (cur === undefined || cur === null) return undefined;
+  return typeof cur === "string" ? cur : typeof cur === "object" ? JSON.stringify(cur) : String(cur);
+}
+
+/** 业务键路径是否有非空值（不是 null、""、false），与服务端 exclude_meta 同口径。 */
+export function metaSet(meta: unknown, path: string): boolean {
+  const v = metaValue(meta, path);
+  return v !== undefined && v !== "" && v !== "false";
+}
+
+/** 会话行是否算子会话（列表里折叠进「含子会话」）：业务键 childMeta 路径有值。没给路径时一律不是。 */
+export function isChildRow(x: { meta?: unknown }, childMeta?: string): boolean {
+  return !!childMeta && metaSet(x.meta, childMeta);
 }
 
 /** 线上来的字符串字段：不是字符串就当没有。 */
@@ -89,8 +103,10 @@ export interface SessionsStoreOptions {
   query?: () => boolean;
   /** 旧服务端收到未知会话后补一次 refresh() 的防抖（毫秒，缺省 1000）。 */
   refreshDelay?: number;
-  /** 列表、置顶、已归档、搜索都不列这些 origin 的会话（sessions.list exclude_origins），sessions.changed 里这些 origin 的会话也不插入。 */
-  excludeOrigins?: string[];
+  /** 业务键里标记子会话的路径（如产品的 collab.parent，值为主会话 id）：缺省列表不列、children() 按它查。不给 = 没有子会话概念。 */
+  childMeta?: string;
+  /** 列表、置顶、已归档、搜索都不列这些业务键路径有值的会话（sessions.list exclude_meta），sessions.changed 里的也不插入。 */
+  excludeMeta?: string[];
 }
 
 export interface SessionsStore extends ReadStore<SessionsView> {
@@ -113,7 +129,7 @@ export interface SessionsStore extends ReadStore<SessionsView> {
   setArchived(id: string, archived: boolean): Promise<void>;
   /** 服务端搜索标题与用户消息（需要 sessions.query；没有能力时调用方本地过滤）。 */
   search(query: string, limit?: number): Promise<SessionRow[]>;
-  /** 某会话的直接子会话：有 sessions.query 时按 parent 查，否则取一批再本地过滤。失败抛错。 */
+  /** 某会话的直接子会话（业务键 childMeta == parent）：有 sessions.query 时服务端查，否则取一批再本地过滤。失败抛错。 */
   children(parent: string): Promise<SessionRow[]>;
   close(): void;
 }
@@ -122,7 +138,12 @@ export function createSessionsStore(conn: Connection, limit = 50, opts: Sessions
   const store = createStore<SessionsView>({ items: [], pinned: [], next: 0, loading: false, all: false });
   let gen = 0;
   let archGen = 0; // 已归档查询的代次
-  const ex: Pick<ListArgs, "exclude_origins"> = opts.excludeOrigins?.length ? { exclude_origins: opts.excludeOrigins } : {};
+  // 缺省列表排除：产品给的 excludeMeta，「不含子会话」时再加 childMeta。
+  const exMeta = (all: boolean): Pick<ListArgs, "exclude_meta"> => {
+    const xs = [...(opts.excludeMeta ?? []), ...(!all && opts.childMeta ? [opts.childMeta] : [])];
+    return xs.length ? { exclude_meta: xs } : {};
+  };
+  const ctxOf = (): ChangedContext => ({ full: !!opts.full?.(), childMeta: opts.childMeta });
 
   const page = async (cursor: number) => {
     const g = ++gen;
@@ -130,8 +151,8 @@ export function createSessionsStore(conn: Connection, limit = 50, opts: Sessions
     try {
       const all = store.get().all;
       const [r, p] = await Promise.all([
-        conn.call("sessions.list", { cursor, limit, all, ...ex }),
-        cursor === 0 ? conn.call("sessions.list", { pinned: true, limit: 200, all, ...ex }) : Promise.resolve(null),
+        conn.call("sessions.list", { cursor, limit, all, ...exMeta(all) }),
+        cursor === 0 ? conn.call("sessions.list", { pinned: true, limit: 200, all, ...exMeta(all) }) : Promise.resolve(null),
       ]);
       if (g !== gen) return;
       store.update((v) => {
@@ -150,7 +171,7 @@ export function createSessionsStore(conn: Connection, limit = 50, opts: Sessions
     const g = ++archGen;
     store.update((v) => ({ ...v, archived: { items: v.archived?.items ?? [], next: v.archived?.next ?? 0, loading: true } }));
     try {
-      const args: ListArgs = { archived: "only", cursor, limit, all: store.get().all, ...ex };
+      const args: ListArgs = { archived: "only", cursor, limit, all: store.get().all, ...exMeta(store.get().all) };
       const r = await conn.call("sessions.list", args);
       if (g !== archGen) return;
       const got: SessionRow[] = (r.items ?? []).map((x) => ({ ...x, archived: true }));
@@ -184,8 +205,8 @@ export function createSessionsStore(conn: Connection, limit = 50, opts: Sessions
     }
     if (ev.kind !== "sessions.changed") return;
     const d = ev.data as SessionsChanged;
-    if (d.origin && opts.excludeOrigins?.includes(d.origin)) return;
-    const ctx: ChangedContext = { full: !!opts.full?.() };
+    if (!d.deleted && opts.excludeMeta?.some((k) => metaSet(d.meta, k))) return;
+    const ctx = ctxOf();
     let refresh = false;
     store.update((v) => {
       const r = mergeChanged(v, ev.data as SessionsChanged, ctx);
@@ -215,7 +236,7 @@ export function createSessionsStore(conn: Connection, limit = 50, opts: Sessions
       });
     },
     remove(id) {
-      store.update((v) => dropTree(v, id));
+      store.update((v) => without(v, id));
     },
     find(id) {
       return findIn(store.get(), id);
@@ -238,7 +259,7 @@ export function createSessionsStore(conn: Connection, limit = 50, opts: Sessions
         // 恢复：从已归档里拿掉，回到哪一组（工作区 / 置顶）由下面的重查决定。
         if (!archived) return rest;
         const row: SessionRow = {
-          ...(known ?? { id, preview: "", origin: snap.origin, run_state: snap.run_state, updated_at: 0 }),
+          ...(known ?? { id, preview: "", run_state: snap.run_state, updated_at: 0 }),
           title: snap.title,
           pinned: undefined,
           archived: true,
@@ -248,19 +269,21 @@ export function createSessionsStore(conn: Connection, limit = 50, opts: Sessions
       if (!archived) await page(0);
     },
     async search(query, n = 50) {
-      const args: ListArgs = { query: query.trim(), limit: n, all: store.get().all, ...ex };
+      const args: ListArgs = { query: query.trim(), limit: n, all: store.get().all, ...exMeta(store.get().all) };
       const r = await conn.call("sessions.list", args);
       return r.items ?? [];
     },
     async children(parent) {
+      const key = opts.childMeta;
+      if (!key) return [];
       if (opts.query?.()) {
-        const args: ListArgs = { parent, all: true, limit: 200 };
+        const args: ListArgs = { meta: { [key]: parent }, all: true, limit: 200 };
         const r = await conn.call("sessions.list", args);
         return r.items ?? [];
       }
-      // 旧服务端不认 parent：取一批再过滤（只看得到最近 200 条里的）。
+      // 不支持查询的服务端：取一批再过滤（只看得到最近 200 条里的）。
       const r = await conn.call("sessions.list", { all: true, limit: 200 });
-      return (r.items ?? []).filter((x) => x.parent === parent || x.id.startsWith(parent + "/"));
+      return (r.items ?? []).filter((x) => metaValue(x.meta, key) === parent);
     },
     close() {
       off();
@@ -274,6 +297,8 @@ export function createSessionsStore(conn: Connection, limit = 50, opts: Sessions
 export interface ChangedContext {
   /** 服务端报了 sessions.changed.full：每条事件都带全套字段。 */
   full: boolean;
+  /** 业务键里标记子会话的路径（同 SessionsStoreOptions.childMeta）。 */
+  childMeta?: string;
 }
 
 /**
@@ -285,7 +310,7 @@ export interface ChangedContext {
  */
 export function mergeChanged(v: SessionsView, d: SessionsChanged, ctx: ChangedContext = { full: false }): { view: SessionsView; refresh: boolean } {
   const keep = (view: SessionsView) => ({ view, refresh: false });
-  if (d.deleted) return keep(dropTree(v, d.id));
+  if (d.deleted) return keep(without(v, d.id));
   const known = findIn(v, d.id);
   const archived = ctx.full && archivedOf(d);
 
@@ -299,7 +324,7 @@ export function mergeChanged(v: SessionsView, d: SessionsChanged, ctx: ChangedCo
     // 在「已归档」里且恢复了：拿掉，放回缺省列表（按插入规则）。
     if (ctx.full && v.archived?.items.some((x) => x.id === d.id)) {
       const rest = without(v, d.id);
-      return insertNew(rest, row);
+      return insertNew(rest, row, ctx);
     }
     if (v.archived?.items.some((x) => x.id === d.id)) return keep({ ...v, archived: { ...v.archived, items: replaceIn(v.archived.items, row) } });
     return keep(place({ ...v, items: v.items.filter((x) => x.id !== d.id), pinned: v.pinned.filter((x) => x.id !== d.id) }, row));
@@ -307,9 +332,8 @@ export function mergeChanged(v: SessionsView, d: SessionsChanged, ctx: ChangedCo
 
   if (!ctx.full) {
     // 旧服务端：只知道标题、状态与置顶。置顶的补进置顶区（置顶区不分页）；其余重查第一页。
-    // 子会话（id 带 "/"）在缺省列表里本来就不显示，不为它重查。
     if (d.pinned) return keep(place(v, newRow(d, false)));
-    return { view: v, refresh: v.all || !d.id.includes("/") };
+    return { view: v, refresh: true };
   }
 
   const row = newRow(d, true);
@@ -317,7 +341,7 @@ export function mergeChanged(v: SessionsView, d: SessionsChanged, ctx: ChangedCo
     if (!v.archived) return keep(v);
     return keep(fits(v.archived.items, v.archived.next, row) ? { ...v, archived: { ...v.archived, items: sortByUpdated([row, ...v.archived.items]) } } : v);
   }
-  return insertNew(v, row);
+  return insertNew(v, row, ctx);
 }
 
 /** sessions.changed 合进列表（只要结果视图；需要重查的情况由 store 处理）。 */
@@ -326,8 +350,8 @@ export function applyChanged(v: SessionsView, d: SessionsChanged, ctx?: ChangedC
 }
 
 /** 按插入规则放一行列表里原来没有的会话。 */
-function insertNew(v: SessionsView, row: SessionRow): { view: SessionsView; refresh: boolean } {
-  if (isChildRow(row) && !v.all) return { view: v, refresh: false };
+function insertNew(v: SessionsView, row: SessionRow, ctx: ChangedContext): { view: SessionsView; refresh: boolean } {
+  if (isChildRow(row, ctx.childMeta) && !v.all) return { view: v, refresh: false };
   if (row.pinned) return { view: place(v, row), refresh: false };
   // 改名、置顶这类事件 updated_at = 0：不知道排在哪，重查。
   if (!row.updated_at) return { view: v, refresh: true };
@@ -349,15 +373,13 @@ function newRow(d: SessionsChanged, full: boolean): SessionRow {
     title: d.title,
     preview: (full && str(d.preview)) || "",
     run_state: d.run_state,
-    origin: (full && str(d.origin)) || "new",
     updated_at: d.updated_at || 0,
     pinned: d.pinned || undefined,
   };
   if (!full) return row;
   // 全套字段：没出现 = 空串 / false / 没有（m7-framework 约定）。
-  const parent = str(d.parent);
   const end = lastEndOf(d);
-  if (parent) row.parent = parent;
+  if (d.meta !== undefined && d.meta !== null) row.meta = d.meta;
   row.workdir = str(d.workdir) ?? "";
   if (end) row.last_end = end;
   if (archivedOf(d)) row.archived = true;
@@ -374,17 +396,15 @@ function patch(known: SessionRow, d: SessionsChanged, full: boolean): SessionRow
     updated_at: d.updated_at || known.updated_at, // 改标题、置顶、归档时 updated_at = 0：不动原值
   };
   if (!full) return row;
-  // 全套字段：以事件为准，没出现 = 空串 / false / 没有。origin 对新服务端恒非空，缺了保留原值。
+  // 全套字段：以事件为准，没出现 = 空串 / false / 没有。
   row.preview = str(d.preview) ?? "";
   const end = lastEndOf(d);
   if (end) row.last_end = end;
   else delete row.last_end;
   if (archivedOf(d)) row.archived = true;
   else delete row.archived;
-  const parent = str(d.parent);
-  if (parent) row.parent = parent;
-  else delete row.parent;
-  row.origin = str(d.origin) || known.origin;
+  if (d.meta !== undefined && d.meta !== null) row.meta = d.meta;
+  else delete row.meta;
   row.workdir = str(d.workdir) ?? "";
   return row;
 }
@@ -404,14 +424,6 @@ function findIn(v: SessionsView, id: string): SessionRow | undefined {
 /** 从各组里拿掉一行（不连带子会话）。 */
 function without(v: SessionsView, id: string): SessionsView {
   const keep = (x: SessionRow) => x.id !== id;
-  const out: SessionsView = { ...v, items: v.items.filter(keep), pinned: v.pinned.filter(keep) };
-  if (v.archived) out.archived = { ...v.archived, items: v.archived.items.filter(keep) };
-  return out;
-}
-
-/** 删掉一行及它的子会话（id 以 "<id>/" 开头）。 */
-function dropTree(v: SessionsView, id: string): SessionsView {
-  const keep = (x: SessionRow) => x.id !== id && !x.id.startsWith(id + "/");
   const out: SessionsView = { ...v, items: v.items.filter(keep), pinned: v.pinned.filter(keep) };
   if (v.archived) out.archived = { ...v.archived, items: v.archived.items.filter(keep) };
   return out;

@@ -5,7 +5,6 @@ import type { Envelope, Interaction, SessionSnapshot } from "./wire.gen";
 
 const snap = (over: Partial<SessionSnapshot> = {}): SessionSnapshot => ({
   id: "s",
-  origin: "new",
   title: "",
   run_state: "idle",
   settings: { max_steps: 0 },

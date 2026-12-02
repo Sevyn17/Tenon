@@ -342,29 +342,6 @@ func (a *actor) suspend(ctx context.Context, reason string) error {
 	return nil
 }
 
-// cancelChildren 取消本会话直接派生、仍在运行的子会话（Rewind 的所属树处理，02 2.2）。
-// 过渡：父子关系仍在会话行 ParentID 上，collab 迁出（K6）时改由产品订阅 session.rewound / session.cancelled 处理并删掉这里。
-func (h *Host) cancelChildren(ctx context.Context, parent string) {
-	h.mu.Lock()
-	var open []*actor
-	for _, a := range h.actors {
-		if a.id != parent {
-			open = append(open, a)
-		}
-	}
-	h.mu.Unlock()
-	var kids []*actor
-	for _, a := range open {
-		if l, err := LoadHead(ctx, h.DB, a.id); err == nil && l.Meta.ParentID == parent {
-			kids = append(kids, a)
-		}
-	}
-	for _, a := range kids {
-		_ = Handle{a}.Do(Command{Kind: Cancel})
-		_ = Handle{a}.Post(Command{Kind: Close, Text: "parent_rewind"})
-	}
-}
-
 // idle 主循环只处理 Idle（H6）。返回 true 表示 actor 退出。
 func (a *actor) idle(ctx context.Context, c Command) (bool, error) {
 	core := a.ag.Core
@@ -399,9 +376,7 @@ func (a *actor) idle(ctx context.Context, c Command) (bool, error) {
 			if a.turnFailed(ctx, terr) {
 				return true, terr
 			}
-			if !a.child() { // 顶层会话：actor 留着，失败照样交回给 Resume 的调用方
-				return false, terr
-			}
+			return false, terr // actor 留着，失败照样交回给 Resume 的调用方
 		}
 		return false, nil
 	case Steer:
@@ -456,9 +431,8 @@ func (a *actor) idle(ctx context.Context, c Command) (bool, error) {
 		}
 		// Rewind 作废回退点之后签发的 corr（11 11.2、09 9.6）。
 		voided, _ := a.h.DB.VoidCorrAfter(ctx, a.id, c.To)
-		a.h.publish(a.id, "session.rewound", map[string]any{"to": c.To, "corr_voided": voided})
-		// 所属树（02 2.2）：回退点之后派生出的子会话取消（K6 迁出）。
-		a.h.cancelChildren(ctx, a.id)
+		// 只发事件：会话关系归产品，连带处理（如取消子会话）由产品订阅它来做（Mortise docs/89 K6）。
+		a.h.publish(a.id, EventRewound, map[string]any{"to": c.To, "corr_voided": voided})
 		return false, nil
 	case Suspend:
 		return false, a.suspend(ctx, c.Text)
@@ -599,11 +573,6 @@ func (a *actor) drainInbox(ctx context.Context) (stop bool, err error) {
 			content = nc
 		}
 		a.turnInputs = consume // 守卫放行后才记：被拒的输入不开回合
-		// 回投判定（docs/76 C2）：只记会话发来、带 corr 的请求；用户或组件触发的回合不回投。
-		a.turnCorr, a.turnFrom = "", ""
-		if env.From.Kind == mail.AddrSession && env.Corr != "" && env.Kind == mail.KindRequest {
-			a.turnCorr, a.turnFrom = env.Corr, env.From.ID
-		}
 		end, terr := a.turn(ctx, false, func(tctx context.Context) (session.EndReason, error) {
 			return a.ag.SendContent(tctx, content, m, consume)
 		})
@@ -611,12 +580,10 @@ func (a *actor) drainInbox(ctx context.Context) (stop bool, err error) {
 			terr = turnErr(end)
 		}
 		if terr != nil {
-			if !a.child() {
-				// 顶层会话失败后 actor 不退出、接着取下一批：本批输入必须随失败的提交消费掉，
-				// 否则 drive 在回合开始的检查点之前就出错（如 Core.Input 失败）时，同一批会被反复取出、
-				// 反复失败（自激循环）。已在 before_model 检查点消费过的重复登记无害。
-				a.ag.Consume(consume...)
-			}
+			// 失败后 actor 不退出、接着取下一批：本批输入必须随失败的提交消费掉，
+			// 否则 drive 在回合开始的检查点之前就出错（如 Core.Input 失败）时，同一批会被反复取出、
+			// 反复失败（自激循环）。已在 before_model 检查点消费过的重复登记无害。
+			a.ag.Consume(consume...)
 			if a.turnFailed(ctx, terr) {
 				return true, terr
 			}
@@ -761,13 +728,12 @@ func (a *actor) turn(ctx context.Context, resumed bool, f func(context.Context) 
 	if a.h.Hooks.AfterTurn != nil {
 		a.h.Hooks.AfterTurn(a.id, end)
 	}
-	a.replyToCreator(ctx, end) // 回投随下面的提交进发件箱（08 9.6）
 	a.publishTurnEnd(end)
 	if err := a.ag.Commit(ctx); err != nil { // span 与 after_turn 的修改落库（中间件改写的 last_end 也在这里落库）
 		return end, err
 	}
 	// 回合用量事件（docs/89 §11.2）：内核不记账，提交之后发 usage（读得到本回合条目），产品订阅后记账、超限调 cancel。
-	// 同一回合重跑（TreePolicy=restart）只发一次。
+	// 同一回合只发一次。
 	turn := a.ag.Core.TurnNumber()
 	if turn != a.usageTurn {
 		a.usageTurn = turn
@@ -881,62 +847,14 @@ func (a *actor) turnFailed(ctx context.Context, err error) bool {
 		a.exitErr = cerr
 		return true
 	}
-	if !a.child() {
-		if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrLeaseLost) {
-			a.exitErr = err // 别的写者已推进或接管：本 actor 不能再写，照旧退出
-			return true
-		}
-		// 顶层会话：actor 留着，下一条输入照常开回合（2026-11-21）。原先（T2a-3）在这里退出，
-		// 只为把错误交给 Handle.Wait；结果 401 之类的失败让会话随之关闭，客户端只能重开。
-		// 失败原因已经由上面的 last_end / turn_end 报出；错误另记在 failErr，交给之后的 Wait。
-		// 不会自激：失败的一轮已收尾成 Idle 并提交（重启后不再续跑），本轮输入已消费（drainInbox），
-		// 交还的插话只写成补报、不单独开回合；不像子会话的 restart 那样重跑。
-		a.failErr = err
-		return false
-	}
-	switch a.h.treePolicy() {
-	case "restart":
-		max := a.h.TreeRestarts
-		if max <= 0 {
-			max = 1
-		}
-		for i := 0; i < max; i++ {
-			end, rerr := a.turn(ctx, true, a.ag.Retry) // Retry 是续跑上次中断的回合，算恢复
-			if rerr == nil {
-				rerr = turnErr(end)
-			}
-			if rerr == nil {
-				return false
-			}
-			err = rerr
-		}
-		a.exitErr = err
-		return true
-	case "escalate":
-		a.h.publish(a.id, "session.escalated", map[string]any{"error": err.Error()})
-		a.exitErr = err
-		return true
-	default: // give_up：标记失败并告知父会话（同步子智能体的错误随句柄返回）
-		a.exitErr = err
+	if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrLeaseLost) {
+		a.exitErr = err // 别的写者已推进或接管：本 actor 不能再写，照旧退出
 		return true
 	}
-}
-
-// child 会话是否是所属树里的子会话（子智能体 / 工作组成员，与 isChild 同一判断）。
-// 顶层会话的 Origin 不是空串：新建记 new（M6），分叉记 fork / side，按定义投递建的记 agent，
-// 只看 Origin 是否为空会把它们都当成子会话。
-func (a *actor) child() bool {
-	return a.ag.Origin == "subagent" || a.ag.Origin == "member"
-}
-
-// treePolicy 所属树策略，缺省 give_up。
-func (h *Host) treePolicy() string {
-	switch h.TreePolicy {
-	case "restart", "escalate":
-		return h.TreePolicy
-	default:
-		return "give_up"
-	}
+	// actor 留着，下一条输入照常开回合（2026-11-21）：失败原因已经由上面的 last_end / turn_end 报出；
+	// 错误另记在 failErr，交给之后的 Wait。不会自激：失败的一轮已收尾成 Idle 并提交，本轮输入已消费（drainInbox）。
+	a.failErr = err
+	return false
 }
 
 // between 需求边界（回合内）：取出回合中到达的命令，插话 / 改向 / Idle 类配置在这里交给内核。

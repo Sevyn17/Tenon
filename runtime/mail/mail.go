@@ -108,22 +108,19 @@ func (o Origin) Trusted() bool { return o != OriginExternal }
 
 // Envelope 一封信封。内核字段由投递方写入，见 11 的信封表。
 type Envelope struct {
-	ID     string  `json:"id"`
-	From   Address `json:"from"`
-	Via    string  `json:"via,omitempty"` // 组件转发时的发送组件名（人仍是 from）
-	To     Address `json:"to"`
-	Kind   Kind    `json:"kind"`
-	Mode   Mode    `json:"mode"`
-	Key    string  `json:"key,omitempty"` // 会话键：地址解析钩子用它找会话，按信封新建的会话记下它
-	Corr   string  `json:"corr,omitempty"`
-	Trace  string  `json:"trace,omitempty"`
-	Hop    int     `json:"hop,omitempty"`
-	Origin Origin  `json:"origin"`
-	// SessionOrigin 按信封新建会话时请求写入会话行的 origin（如 review）。内核只在本机组件发、非 external
-	// 来源时保留，其余入口一律清空；是否采用由地址解析方决定。过渡字段，随会话行 origin 在 K6 删。
-	SessionOrigin string    `json:"session_origin,omitempty"`
-	Body          string    `json:"body"`
-	At            time.Time `json:"at,omitempty"`
+	ID     string    `json:"id"`
+	From   Address   `json:"from"`
+	Via    string    `json:"via,omitempty"` // 组件转发时的发送组件名（人仍是 from）
+	To     Address   `json:"to"`
+	Kind   Kind      `json:"kind"`
+	Mode   Mode      `json:"mode"`
+	Key    string    `json:"key,omitempty"` // 会话键：地址解析钩子用它找会话，按信封新建的会话记下它
+	Corr   string    `json:"corr,omitempty"`
+	Trace  string    `json:"trace,omitempty"`
+	Hop    int       `json:"hop,omitempty"`
+	Origin Origin    `json:"origin"`
+	Body   string    `json:"body"`
+	At     time.Time `json:"at,omitempty"`
 }
 
 // ErrInvalid 信封不合法。

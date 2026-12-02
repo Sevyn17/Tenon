@@ -48,7 +48,7 @@ func TestToolCallMiddlewareOrderAndAttrs(t *testing.T) {
 		}}
 	b := &Builder{DB: memstore.New(), Inits: []InitFunc{permInit()}, ToolCallMW: asm.ToolCallTransforms(),
 		Tools: []ToolSet{{Tools: func() []*toolhub.Tool { return []*toolhub.Tool{tool} }}}}
-	a, _, err := b.Build("s1", "", false)
+	a, _, err := b.Build("s1", "")
 	if err != nil {
 		t.Fatal(err)
 	}

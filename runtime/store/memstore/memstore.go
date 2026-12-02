@@ -226,9 +226,6 @@ func (s *Store) CreateSession(ctx context.Context, m store.SessionMeta, hdr sess
 		return err
 	}
 	defer s.mu.Unlock()
-	if m.Origin == "" {
-		m.Origin = "new"
-	}
 	if _, ok := s.sessions[m.ID]; ok { // 墓碑也占着 id（与 sqlite 主键一致）
 		return fmt.Errorf("%w: 会话 %s 已存在", store.ErrConflict, m.ID)
 	}
@@ -249,11 +246,6 @@ func (s *Store) CreateSession(ctx context.Context, m store.SessionMeta, hdr sess
 			return err
 		}
 	}
-	if m.Workdir == "" && m.ParentID != "" { // 子会话跟随父会话的工作目录（与 sqlite 一致）；父会话不存在就留空
-		if p, ok := s.sessions[m.ParentID]; ok {
-			m.Workdir = p.meta.Workdir
-		}
-	}
 	m.Meta, m.UseConfig = cloneRaw(m.Meta), cloneRaw(m.UseConfig)
 	x := &sess{meta: m, header: hb, shellHash: hash, nextSeq: 1, runState: "idle", status: "active",
 		updatedAt: s.now(), entries: map[int]entry{}, requests: map[string]request{}}
@@ -265,8 +257,10 @@ func (s *Store) CreateSession(ctx context.Context, m store.SessionMeta, hdr sess
 	x.logLen = len(entries)
 	var evs []bus.Envelope
 	// 分叉 / 旁支会话：forked 与建会话一起写（与 sqlite 一致，06 10.5 表一）。
-	if m.Origin == "fork" || m.Origin == "side" {
-		d, _ := json.Marshal(map[string]any{"from": m.ParentID, "upto": m.ForkUpto, "origin": m.Origin})
+	if from, ok := store.MetaValue(m.Meta, "fork.from"); ok {
+		upto, _ := store.MetaValue(m.Meta, "fork.upto")
+		kind, _ := store.MetaValue(m.Meta, "fork.kind")
+		d, _ := json.Marshal(map[string]any{"from": from, "upto": json.RawMessage(nonEmpty(upto, "0")), "origin": kind})
 		at := s.now()
 		x.events = append(x.events, evRow{cursor: int64(x.nextSeq), kind: store.EventForked, data: d, at: at})
 		evs = append(evs, bus.Envelope{V: bus.Version, Seq: int64(x.nextSeq), At: at, Session: m.ID, Kind: store.EventForked,
@@ -492,13 +486,12 @@ func (s *Store) UsageSummary(ctx context.Context, since string, agents []string)
 	for _, a := range agents {
 		want[a] = true
 	}
-	type key struct{ agent, scope string }
-	acc := map[key]*store.UsageRow{}
+	acc := map[string]*store.UsageRow{}
 	for _, x := range s.sessions {
 		if x.status == "deleted" || x.meta.AgentID == "" || (len(want) > 0 && !want[x.meta.AgentID]) {
 			continue
 		}
-		k := key{x.meta.AgentID, store.UsageScope(x.meta.ParentID, x.meta.Origin)}
+		k := x.meta.AgentID
 		used := false
 		for day, d := range x.usage {
 			if since != "" && day < since {
@@ -506,7 +499,7 @@ func (s *Store) UsageSummary(ctx context.Context, since string, agents []string)
 			}
 			r := acc[k]
 			if r == nil {
-				r = &store.UsageRow{Agent: k.agent, Scope: k.scope}
+				r = &store.UsageRow{Agent: k}
 				acc[k] = r
 			}
 			r.Add(d)
@@ -520,12 +513,7 @@ func (s *Store) UsageSummary(ctx context.Context, since string, agents []string)
 	for _, r := range acc {
 		out = append(out, *r)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Agent != out[j].Agent {
-			return out[i].Agent < out[j].Agent
-		}
-		return out[i].Scope < out[j].Scope
-	})
+	sort.Slice(out, func(i, j int) bool { return out[i].Agent < out[j].Agent })
 	return out, nil
 }
 
@@ -767,14 +755,14 @@ func (s *Store) DeleteSession(ctx context.Context, id string, cleaners []store.C
 }
 
 // ListSessions 按更新时间倒序列出未删除会话；before > 0 时只列 updated_at < before 的。
-func (s *Store) ListSessions(ctx context.Context, before int64, limit int, topOnly bool) ([]store.SessionInfo, error) {
-	return s.ListSessionsIn(ctx, "", before, limit, topOnly)
+func (s *Store) ListSessions(ctx context.Context, before int64, limit int) ([]store.SessionInfo, error) {
+	return s.ListSessionsIn(ctx, "", before, limit)
 }
 
 // ListSessionsIn 同 ListSessions，只列工作目录与 workdir 相同（WorkdirKey 比较）的会话（空 = 不过滤）。
-func (s *Store) ListSessionsIn(ctx context.Context, workdir string, before int64, limit int, topOnly bool) ([]store.SessionInfo, error) {
+func (s *Store) ListSessionsIn(ctx context.Context, workdir string, before int64, limit int) ([]store.SessionInfo, error) {
 	// 旧方法不看归档（与升级前一致），归档筛选只在 QuerySessions 里。
-	return s.query(store.SessionQuery{Workdir: workdir, Before: before, Limit: limit, TopOnly: topOnly},
+	return s.query(store.SessionQuery{Workdir: workdir, Before: before, Limit: limit},
 		store.ArchivedInclude)
 }
 
@@ -795,10 +783,8 @@ func (s *Store) query(q store.SessionQuery, archived store.ArchivedFilter) ([]st
 	}
 	var out []store.SessionInfo
 	for _, x := range s.sessions {
-		if x.status == "deleted" || (q.Before > 0 && x.updatedAt >= q.Before) || (q.TopOnly && !store.TopLevel(x.meta.ParentID, x.meta.Origin)) ||
-			(q.Parent != "" && x.meta.ParentID != q.Parent) || (q.Agent != "" && x.meta.AgentID != q.Agent) ||
-			(q.WorkspaceID != "" && store.WorkspaceID(x.meta.Workdir) != q.WorkspaceID) ||
-			(q.CreatorSession != "" && x.meta.CreatorSession != q.CreatorSession) || q.Excludes(x.meta.Origin) {
+		if x.status == "deleted" || (q.Before > 0 && x.updatedAt >= q.Before) || (q.Agent != "" && x.meta.AgentID != q.Agent) ||
+			(q.WorkspaceID != "" && store.WorkspaceID(x.meta.Workdir) != q.WorkspaceID) || !q.MatchMeta(x.meta.Meta) {
 			continue
 		}
 		if q.Workdir != "" && !store.SameWorkdir(x.meta.Workdir, q.Workdir) {
@@ -826,8 +812,7 @@ func (s *Store) query(q store.SessionQuery, archived store.ArchivedFilter) ([]st
 
 func (x *sess) info() store.SessionInfo {
 	i := store.SessionInfo{ID: x.meta.ID, Title: x.meta.Title, Preview: x.preview, RunState: x.runState,
-		Origin: x.meta.Origin, ParentID: x.meta.ParentID, Workdir: x.meta.Workdir, AgentID: x.meta.AgentID, UpdatedAt: x.updatedAt,
-		CreatorSession: x.meta.CreatorSession, ChainDepth: x.meta.ChainDepth, ChainRoot: x.meta.ChainRoot,
+		Workdir: x.meta.Workdir, AgentID: x.meta.AgentID, UpdatedAt: x.updatedAt,
 		LastEnd: copyLastEnd(x.lastEnd)}
 	if m := x.meta.Meta; len(m) > 0 && string(m) != "{}" {
 		i.Meta = cloneRaw(m)
@@ -1062,8 +1047,6 @@ func (s *Store) Export(ctx context.Context, sessionID string, w io.Writer) error
 	m := x.meta
 	if err := emit("session", map[string]any{
 		"id": m.ID, "agent_id": m.AgentID, "config_ref": m.ConfigRef, "creator": m.Creator,
-		"parent_id": m.ParentID, "origin": m.Origin, "fork_upto": m.ForkUpto,
-		"creator_session": m.CreatorSession, "chain_depth": m.ChainDepth, "chain_root": m.ChainRoot, "reply_mode": m.ReplyMode,
 		"status": x.status, "run_state": x.runState, "title": m.Title, "log_len": x.logLen,
 		"updated_at": x.updatedAt, "header": json.RawMessage(x.header), "config": json.RawMessage(cfg),
 	}); err != nil {
@@ -1304,4 +1287,12 @@ func (s *Store) ArchivedEntries(ctx context.Context, id string) ([]store.Archive
 		out = append(out, store.ArchivedEntry{Idx: a.idx, RewindSeq: a.rewindSeq, Entry: &ec})
 	}
 	return out, nil
+}
+
+// nonEmpty s 为空时返回 def。
+func nonEmpty(s, def string) string {
+	if s == "" {
+		return def
+	}
+	return s
 }

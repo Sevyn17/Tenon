@@ -9,7 +9,6 @@ const row = (id: string, updated_at: number, over: Partial<SessionInfo> = {}): S
   title: id,
   preview: "",
   run_state: "idle",
-  origin: "new",
   updated_at,
   ...over,
 });
@@ -36,9 +35,9 @@ describe("sessions.changed", () => {
     expect(v.items.map((x) => x.id)).toEqual(["a", "b", "c"]);
   });
 
-  it("删除：连同子会话一起移除", () => {
+  it("删除：只移除这一行（子会话由产品连带删除并各发一条 deleted，客户端不按 id 猜关系）", () => {
     const v = applyChanged(view([row("a", 20), row("a/sub", 15), row("ab", 10)]), { id: "a", run_state: "idle", title: "", updated_at: 0, pinned: false, deleted: true });
-    expect(v.items.map((x) => x.id)).toEqual(["ab"]);
+    expect(v.items.map((x) => x.id)).toEqual(["a/sub", "ab"]);
   });
 
   it("不在已加载页里且没置顶：忽略；置顶了：补进置顶区", () => {
@@ -53,7 +52,7 @@ describe("sessions.changed", () => {
 
 /** 带 M7 字段的 sessions.changed（wire.gen 重录前也能写）。 */
 const ch = (id: string, updated_at: number, over: Partial<SessionsChanged> & SessionExtra = {}): SessionsChanged => {
-  const d: SessionsChanged & SessionExtra = { id, run_state: "idle", title: id, updated_at, pinned: false, preview: "", origin: "new", workdir: "W", ...over };
+  const d: SessionsChanged & SessionExtra = { id, run_state: "idle", title: id, updated_at, pinned: false, preview: "", workdir: "W", ...over };
   return d;
 };
 /** 带 M7 字段的列表行。 */
@@ -61,7 +60,7 @@ const r7 = (id: string, updated_at: number, over: Partial<SessionInfo> & Session
   const x: SessionInfo & SessionExtra = { ...row(id, updated_at), workdir: "W", ...over };
   return x;
 };
-const FULL = { full: true };
+const FULL = { full: true, childMeta: "collab.parent" };
 
 describe("M7 sessions.changed 插入未知会话（服务端报 sessions.changed.full）", () => {
   it("当前工作区的新会话：带预览与结束原因插入，按更新时间排", () => {
@@ -74,22 +73,22 @@ describe("M7 sessions.changed 插入未知会话（服务端报 sessions.changed
   });
 
   it("子会话：缺省列表不插；开了「含子会话」才插", () => {
-    const d = ch("a/sub", 30, { parent: "a" });
+    const d = ch("a/sub", 30, { meta: { collab: { parent: "a" } } });
     const v0 = view([r7("a", 20)]);
     expect(mergeChanged(v0, d, FULL)).toEqual({ view: v0, refresh: false });
     expect(mergeChanged({ ...v0, all: true }, d, FULL).view.items.map((x) => x.id)).toEqual(["a/sub", "a"]);
   });
 
-  it("用户分叉的会话（origin=fork）带 parent 也算顶层：缺省列表就插", () => {
-    const d = ch("fork-1", 30, { parent: "a", origin: "fork" });
+  it("分叉的会话（业务键 fork）不是子会话：缺省列表就插；子会话只看 childMeta 指的业务键", () => {
+    const d = ch("fork-1", 30, { meta: { fork: { from: "a", upto: 2, kind: "fork" } } });
     const r = mergeChanged(view([r7("a", 20)]), d, FULL);
     expect(r.refresh).toBe(false);
     expect(r.view.items.map((x) => x.id)).toEqual(["fork-1", "a"]);
-    expect(isChildRow(r.view.items[0])).toBe(false);
-    expect(isChildRow({ parent: "a", origin: "subagent" })).toBe(true);
-    expect(isChildRow({ parent: "a", origin: "side" })).toBe(true);
-    expect(isChildRow({ parent: "a" })).toBe(true);
-    expect(isChildRow({})).toBe(false);
+    expect(isChildRow(r.view.items[0], "collab.parent")).toBe(false);
+    expect(isChildRow({ meta: { collab: { parent: "a" } } }, "collab.parent")).toBe(true);
+    expect(isChildRow({ meta: { collab: { parent: "a" } } })).toBe(false);
+    expect(isChildRow({ meta: { collab: { parent: "" } } }, "collab.parent")).toBe(false);
+    expect(isChildRow({}, "collab.parent")).toBe(false);
   });
 
   it("列表不限目录（docs/89 K2）：别的目录、没有目录的会话都插入，行带原样 workdir", () => {
@@ -143,19 +142,19 @@ describe("M7 sessions.changed 插入未知会话（服务端报 sessions.changed
     expect(v3.archived).toBeUndefined();
   });
 
-  it("删除：连同子会话，也从「已归档」里删", () => {
+  it("删除：也从「已归档」里删（只删这一行）", () => {
     const v0: SessionsView = { ...view([r7("a", 20)]), archived: { items: [r7("z", 5, { archived: true }), r7("z/s", 4)], next: 0, loading: false } };
     const v1 = applyChanged(v0, { id: "z", run_state: "idle", title: "", updated_at: 0, pinned: false, deleted: true }, FULL);
-    expect(v1.archived?.items).toEqual([]);
+    expect(v1.archived?.items.map((x) => x.id)).toEqual(["z/s"]);
     expect(v1.items.map((x) => x.id)).toEqual(["a"]);
   });
 });
 
 describe("M7 旧服务端兜底（没有 sessions.changed.full）", () => {
-  it("未知且没置顶：视图不变、要求重查；子会话 id 不重查；置顶的补进置顶区", () => {
+  it("未知且没置顶：视图不变、要求重查（不按 id 猜子会话）；置顶的补进置顶区", () => {
     const v0 = view([row("a", 20)]);
     expect(mergeChanged(v0, { id: "z", run_state: "running", title: "z", updated_at: 30, pinned: false })).toEqual({ view: v0, refresh: true });
-    expect(mergeChanged(v0, { id: "a/sub", run_state: "running", title: "", updated_at: 30, pinned: false }).refresh).toBe(false);
+    expect(mergeChanged(v0, { id: "a/sub", run_state: "running", title: "", updated_at: 30, pinned: false }).refresh).toBe(true);
     expect(mergeChanged(v0, { id: "p", run_state: "idle", title: "p", updated_at: 0, pinned: true }).view.pinned.map((x) => x.id)).toEqual(["p"]);
   });
 
@@ -220,7 +219,7 @@ describe("M7 store：防抖重查、已归档、搜索、子会话", () => {
 
   it("已归档：openArchived 查 {archived:only}，行带 archived；setArchived(false) 恢复后重查缺省列表", async () => {
     const f = conn7((cmd, a) => {
-      if (cmd === "session.update") return { id: a.session, origin: "new", title: "z", run_state: "idle", archived: a.archived };
+      if (cmd === "session.update") return { id: a.session, title: "z", run_state: "idle", archived: a.archived };
       if (a.archived === "only") return { items: [row("z", 5)], next: 0 };
       return a.pinned ? empty : { items: [row("a", 20)], next: 0 };
     });
@@ -242,7 +241,7 @@ describe("M7 store：防抖重查、已归档、搜索、子会话", () => {
     const f = conn7((cmd, a) => {
       if (cmd === "session.update") {
         if (fail) throw new Error("unsupported");
-        return { id: a.session, origin: "new", title: "a", run_state: "idle", archived: true };
+        return { id: a.session, title: "a", run_state: "idle", archived: true };
       }
       return a.archived === "only" ? empty : a.pinned ? empty : { items: [row("a", 20), row("b", 10)], next: 0 };
     });
@@ -284,19 +283,20 @@ describe("M7 store：防抖重查、已归档、搜索、子会话", () => {
     expect(f.lists()[0].args).toEqual({ query: "正文词", limit: 50, all: false });
   });
 
-  it("children：有能力时按 parent 查；没有能力时取 200 条再过滤；失败抛出", async () => {
-    const f = conn7((_c, a) => (a.parent ? { items: [row("p/1", 2, { parent: "p" })], next: 0 } : { items: [row("p/1", 2, { parent: "p" }), row("q", 1), row("p/2", 1)], next: 0 }));
+  it("children：按 childMeta 业务键查；没有能力时取 200 条再过滤（只看业务键，不看 id）；没配 childMeta 为空；失败抛出", async () => {
+    const f = conn7((_c, a) => (a.meta ? { items: [row("p/1", 2, { meta: { collab: { parent: "p" } } })], next: 0 } : { items: [row("p/1", 2, { meta: { collab: { parent: "p" } } }), row("q", 1), row("p/2", 1), row("x", 1, { meta: { collab: { parent: "p" } } })], next: 0 }));
     let can = true;
-    const s = createSessionsStore(f.conn, 50, { query: () => can });
+    const s = createSessionsStore(f.conn, 50, { query: () => can, childMeta: "collab.parent" });
     expect((await s.children("p")).map((x) => x.id)).toEqual(["p/1"]);
-    expect(f.lists()[0].args).toEqual({ parent: "p", all: true, limit: 200 });
+    expect(f.lists()[0].args).toEqual({ meta: { "collab.parent": "p" }, all: true, limit: 200 });
     can = false;
-    expect((await s.children("p")).map((x) => x.id)).toEqual(["p/1", "p/2"]);
+    expect((await s.children("p")).map((x) => x.id)).toEqual(["p/1", "x"]);
     expect(f.lists()[1].args).toEqual({ all: true, limit: 200 });
+    expect(await createSessionsStore(f.conn).children("p")).toEqual([]);
     const bad = conn7(() => {
       throw new Error("down");
     });
-    await expect(createSessionsStore(bad.conn).children("p")).rejects.toThrow("down");
+    await expect(createSessionsStore(bad.conn, 50, { childMeta: "collab.parent" }).children("p")).rejects.toThrow("down");
   });
 });
 

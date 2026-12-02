@@ -51,3 +51,7 @@ func (a *actor) turnUsage(turn uint32) Usage {
 
 // EventCancelled 会话收到取消命令（Command Cancel）后发的事件：内核只取消本会话，连带取消由产品订阅后自己做。
 const EventCancelled = "session.cancelled"
+
+// EventRewound 会话回退（Command Rewind）提交后发的事件，data 带 to（截到的下标）与 corr_voided。
+// 内核只截本会话的对话；回退连带的处理（如取消回退点之后派出的会话）由产品订阅后自己做。
+const EventRewound = "session.rewound"

@@ -86,7 +86,7 @@ func registerCommands(m map[string]handler) {
 }
 
 // 握手、会话、档位、工件、插件、工作区等基础命令（实现在本文件）。其余模块的命令在各自文件的 init 里登记：
-// interact.go、queue.go、mode_edit.go、packages.go、skills.go、mcp.go。
+// interact.go、queue.go、mode_edit.go、packages.go、mcp.go。
 func init() {
 	registerCommands(map[string]handler{
 		"hello":               bind((*App).Hello),
@@ -297,10 +297,6 @@ func (v *App) capabilities() []string {
 	if v.queueOK() {
 		out = append(out, CapSendQueue)
 	}
-	// skills（M11 配置T18）：skills.list / skills.setEnabled。开了 skills 插件才报。
-	if o.Skills != nil {
-		out = append(out, "skills")
-	}
 	// mcp（M11 配置T14）：mcp.list / test / save / remove / setEnabled。开了 mcp 插件才报（save / remove 是否可用看 editable）。
 	if o.MCP != nil {
 		out = append(out, CapMCP)
@@ -346,12 +342,13 @@ func (v *App) SessionsList(ctx context.Context, in wire.ListArgs) (wire.ListResu
 		return wire.ListResult{}, invalid("query exceeds %d bytes", MaxQuery)
 	}
 	qs, canQuery := v.o.DB.(store.SessionQueryStore)
-	if (query != "" || in.Parent != "" || in.Archived != "" || in.Agent != "" || wsID != "" || len(in.ExcludeOrigins) > 0) && !canQuery {
-		return wire.ListResult{}, Errorf(wire.CodeUnsupported, "store does not support search, parent, archive, agent or origin filters")
+	if (query != "" || len(in.Meta) > 0 || in.Archived != "" || in.Agent != "" || wsID != "" || len(in.ExcludeMeta) > 0) && !canQuery {
+		return wire.ListResult{}, Errorf(wire.CodeUnsupported, "store does not support search, meta, archive or agent filters")
 	}
-	if in.Pinned && (query != "" || in.Parent != "") {
-		return wire.ListResult{}, invalid("pinned cannot be combined with query or parent")
+	if in.Pinned && query != "" {
+		return wire.ListResult{}, invalid("pinned cannot be combined with query")
 	}
+	mq := store.SessionQuery{Meta: in.Meta, ExcludeMeta: in.ExcludeMeta}
 	inWS := func(s store.SessionInfo) bool {
 		return (ws == "" || store.SameWorkdir(s.Workdir, ws)) && (wsID == "" || wire.WorkspaceID(s.Workdir) == wsID)
 	}
@@ -366,9 +363,7 @@ func (v *App) SessionsList(ctx context.Context, in wire.ListArgs) (wire.ListResu
 		}
 		out := wire.ListResult{Items: []wire.SessionInfo{}}
 		for _, s := range items {
-			if (in.All || store.TopLevel(s.ParentID, s.Origin)) && inWS(s) && keepArchived(archived, s.Meta) &&
-				(in.Agent == "" || s.AgentID == in.Agent) &&
-				!(store.SessionQuery{ExcludeOrigins: in.ExcludeOrigins}).Excludes(s.Origin) {
+			if inWS(s) && keepArchived(archived, s.Meta) && (in.Agent == "" || s.AgentID == in.Agent) && mq.MatchMeta(s.Meta) {
 				out.Items = append(out.Items, wireInfo(s))
 			}
 		}
@@ -377,15 +372,11 @@ func (v *App) SessionsList(ctx context.Context, in wire.ListArgs) (wire.ListResu
 	var items []store.SessionInfo
 	switch {
 	case canQuery:
-		q := store.SessionQuery{Workdir: ws, Before: in.Cursor, Limit: limit, TopOnly: !in.All,
-			Parent: in.Parent, Text: query, Archived: archived, Agent: in.Agent, WorkspaceID: wsID,
-			ExcludeOrigins: in.ExcludeOrigins}
-		if in.Parent != "" { // 子会话跟随父会话的工作区，按 parent 列时不再按工作区、顶层过滤
-			q.Workdir, q.WorkspaceID, q.TopOnly = "", "", false
-		}
+		q := store.SessionQuery{Workdir: ws, Before: in.Cursor, Limit: limit, Text: query, Archived: archived,
+			Agent: in.Agent, WorkspaceID: wsID, Meta: in.Meta, ExcludeMeta: in.ExcludeMeta}
 		items, err = qs.QuerySessions(ctx, q)
 	default:
-		items, err = v.o.DB.ListSessionsIn(ctx, ws, in.Cursor, limit, !in.All)
+		items, err = v.o.DB.ListSessionsIn(ctx, ws, in.Cursor, limit)
 	}
 	if err != nil {
 		return wire.ListResult{}, err
@@ -422,8 +413,16 @@ func sourceOf(meta json.RawMessage) (source, ref string) {
 func wireInfo(s store.SessionInfo) wire.SessionInfo {
 	src, ref := sourceOf(s.Meta)
 	return wire.SessionInfo{ID: s.ID, Title: s.Title, Preview: s.Preview, RunState: wireRun(s.RunState),
-		Origin: s.Origin, Parent: s.ParentID, UpdatedAt: s.UpdatedAt, Pinned: pinnedOf(s.Meta), Workdir: s.Workdir, WorkspaceID: wire.WorkspaceID(s.Workdir), Agent: s.AgentID, CreatorSession: s.CreatorSession, ChainDepth: s.ChainDepth,
-		Archived: store.ArchivedOf(s.Meta), LastEnd: WireLastEnd(s.LastEnd), Source: src, Ref: ref}
+		UpdatedAt: s.UpdatedAt, Pinned: pinnedOf(s.Meta), Workdir: s.Workdir, WorkspaceID: wire.WorkspaceID(s.Workdir), Agent: s.AgentID,
+		Archived: store.ArchivedOf(s.Meta), LastEnd: WireLastEnd(s.LastEnd), Source: src, Ref: ref, Meta: wireMeta(s.Meta)}
+}
+
+// wireMeta 会话业务键原样给客户端（空对象不给）；产品写的关系（如 collab.parent、fork）由界面自己解释。
+func wireMeta(m json.RawMessage) json.RawMessage {
+	if len(m) == 0 || string(m) == "{}" || string(m) == "null" {
+		return nil
+	}
+	return append(json.RawMessage(nil), m...)
 }
 
 // MaxQuery sessions.list {query} 的上限（字节）。用户消息只比较前 200 字，再长也搜不到。
@@ -751,67 +750,29 @@ func feedbackOf(meta json.RawMessage) map[string]wire.Feedback {
 // EventDeleted 会话删除后的易失总线事件：连接据此发 sessions.changed {deleted}，订阅了它的连接收到 session.closed {reason: deleted}。
 const EventDeleted = "session_deleted"
 
-// Delete 删除会话及其子会话（id 以 "<session>/" 开头的子智能体、工作组成员）；分叉出去的会话是独立会话，不删。
+// Delete 删除一个会话（docs/89 §会话关系：会话平铺，内核不级联；子会话等关系由产品订阅删除事件自己处理）。
 // 有进行中的回合返回 not_idle（先 session.cancel）。重发：已删除返回 not_found。
 func (v *App) Delete(ctx context.Context, in wire.SessionArgs) (wire.Empty, error) {
 	if err := v.exists(ctx, in.Session); err != nil {
 		return wire.Empty{}, err
 	}
-	if strings.Contains(in.Session, "/") {
-		return wire.Empty{}, invalid("child sessions are deleted with their top-level session")
-	}
-	ids, err := v.tree(ctx, in.Session)
-	if err != nil {
-		return wire.Empty{}, err
-	}
-	// 顶层会话有进行中的回合：先 session.cancel。子会话（含异步派出、Mortise docs/76 C2 D5）随创建者删除级联停止：
-	// 取消它们正在跑的回合再删；独立会话（不以 "<session>/" 开头）不受影响。
-	if hd, ok := v.o.Host.Get(in.Session); ok && hd.InTurn() {
-		return wire.Empty{}, fmt.Errorf("%w: session %s has a turn in progress", session.ErrNotIdle, in.Session)
-	}
-	for _, id := range ids[1:] {
-		if hd, ok := v.o.Host.Get(id); ok && hd.InTurn() {
-			_ = hd.Do(host.Command{Kind: host.Cancel})
+	id := in.Session
+	if hd, ok := v.o.Host.Get(id); ok {
+		if hd.InTurn() {
+			return wire.Empty{}, fmt.Errorf("%w: session %s has a turn in progress", session.ErrNotIdle, id)
 		}
-	}
-	// 子会话先删：顶层删到一半失败时，重试还能找到剩下的子会话。
-	for i := len(ids) - 1; i >= 0; i-- {
-		id := ids[i]
-		if hd, ok := v.o.Host.Get(id); ok {
-			if err := hd.Do(host.Command{Kind: host.Close, Text: "deleted"}); err != nil && !errors.Is(err, host.ErrClosed) {
-				return wire.Empty{}, err
-			}
-			<-hd.Done()
-		}
-		if err := v.o.DB.DeleteSession(ctx, id, v.o.Cleaners); err != nil && !errors.Is(err, store.ErrNotFound) {
+		if err := hd.Do(host.Command{Kind: host.Close, Text: "deleted"}); err != nil && !errors.Is(err, host.ErrClosed) {
 			return wire.Empty{}, err
 		}
-		v.streams.Delete(id)
-		v.lives.Delete(id)
-		v.o.Bus.Publish(bus.Envelope{Session: id, Kind: EventDeleted})
+		<-hd.Done()
 	}
+	if err := v.o.DB.DeleteSession(ctx, id, v.o.Cleaners); err != nil && !errors.Is(err, store.ErrNotFound) {
+		return wire.Empty{}, err
+	}
+	v.streams.Delete(id)
+	v.lives.Delete(id)
+	v.o.Bus.Publish(bus.Envelope{Session: id, Kind: EventDeleted})
 	return wire.Empty{}, nil
-}
-
-// tree 顶层会话与它的子会话 id（顶层在前）。
-func (v *App) tree(ctx context.Context, top string) ([]string, error) {
-	out := []string{top}
-	var before int64
-	for {
-		page, err := v.o.DB.ListSessions(ctx, before, 500, false)
-		if err != nil {
-			return nil, err
-		}
-		for _, s := range page {
-			if strings.HasPrefix(s.ID, top+"/") {
-				out = append(out, s.ID)
-			}
-		}
-		if len(page) < 500 {
-			return out, nil
-		}
-		before = page[len(page)-1].UpdatedAt
-	}
 }
 
 // wireRun 会话行的 run_state（idle / running / suspended）→ 线上只有 idle / running。
@@ -969,8 +930,8 @@ func (v *App) snapshot(ctx context.Context, id string) (wire.SessionSnapshot, er
 		lastEnd = WireLastEnd(l.LastEnd)
 	}
 	src, ref := sourceOf(l.Meta.Meta)
-	return wire.SessionSnapshot{ID: id, Parent: l.Meta.ParentID, Origin: l.Meta.Origin, Title: l.Meta.Title, Pinned: pinnedOf(l.Meta.Meta),
-		Source: src, Ref: ref, Agent: l.Meta.AgentID, CreatorSession: l.Meta.CreatorSession, ChainDepth: l.Meta.ChainDepth,
+	return wire.SessionSnapshot{ID: id, Title: l.Meta.Title, Pinned: pinnedOf(l.Meta.Meta), Meta: wireMeta(l.Meta.Meta),
+		Source: src, Ref: ref, Agent: l.Meta.AgentID,
 		Archived: store.ArchivedOf(l.Meta.Meta), RunState: WireRunState(h.Status), Mode: v.committedMode(id, modeHdr), Settings: settingsOf(h),
 		Log: wire.LogPos{Base: h.CompactionBase, Len: h.LogLen}, Interactions: v.openInteractions(ctx, id), Cursor: l.Cursor,
 		Live: v.live(id, h), LastEnd: lastEnd, Queued: v.queuedOf(ctx, id)}, nil
@@ -1381,7 +1342,10 @@ func (v *App) Fork(ctx context.Context, in wire.ForkArgs) (wire.SessionSnapshot,
 			return wire.SessionSnapshot{}, err
 		}
 		if in.ClientID != "" {
-			if l, e := host.LoadHead(ctx, v.o.DB, to); e == nil && l.Meta.ParentID == in.Session {
+			if l, e := host.LoadHead(ctx, v.o.DB, to); e == nil {
+				if f, ok := store.ForkOf(l.Meta.Meta); !ok || f.From != in.Session {
+					return wire.SessionSnapshot{}, conflict(wire.ConflictExists, "session %s already exists", to)
+				}
 				return v.snapshot(ctx, to)
 			}
 		}
@@ -1634,7 +1598,7 @@ func (v *App) runningSessions(ctx context.Context) (int, error) {
 func (v *App) runningIDs(ctx context.Context) ([]string, error) {
 	var out []string
 	for before := int64(0); ; {
-		rows, err := v.o.DB.ListSessionsIn(ctx, v.o.Host.Workspace, before, 200, false)
+		rows, err := v.o.DB.ListSessionsIn(ctx, v.o.Host.Workspace, before, 200)
 		if err != nil {
 			return nil, err
 		}

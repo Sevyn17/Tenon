@@ -30,7 +30,6 @@ func (h *Host) ForkIf(ctx context.Context, src, dst string, upto int, origin str
 		return Handle{}, fmt.Errorf("host: fork 的 origin 只能是 fork / side，得到 %q", origin)
 	}
 	// 先查来源工作区再建行（Mortise docs/63 W-4）：跨工作区分叉若到 open 才拒，会留下孤儿会话行。
-	// 新会话的工作区由存储按 ParentID 继承来源会话。
 	if err := h.checkWorkspace(ctx, src); err != nil {
 		return Handle{}, err
 	}
@@ -70,13 +69,19 @@ func (h *Host) ForkIf(ctx context.Context, src, dst string, upto int, origin str
 	}
 	hdr.LastEntryID = last
 	hdr.PendingModelRequestID = ""
-	m := store.SessionMeta{ID: dst, ParentID: src, Origin: origin, ForkUpto: hdr.LogLen, AgentID: l.Meta.AgentID,
+	// 来源写进业务键 fork {from, upto, kind}（docs/89 §会话关系）：内核不认关系，分叉出的会话与别的会话一样平铺。
+	// 工作目录显式复制来源会话的（create 不继承）。
+	bm, err := store.MergeMeta(l.Meta.Meta, map[string]any{store.MetaFork: store.ForkInfo{From: src, Upto: hdr.LogLen, Kind: origin}})
+	if err != nil {
+		return Handle{}, err
+	}
+	m := store.SessionMeta{ID: dst, AgentID: l.Meta.AgentID, Workdir: l.Meta.Workdir,
 		ConfigRef: l.Meta.ConfigRef, Creator: l.Meta.Creator, Title: l.Meta.Title,
-		Meta: l.Meta.Meta, UseConfig: l.Meta.UseConfig} // 会话键不复制：分叉是新会话，键唯一
+		Meta: bm, UseConfig: l.Meta.UseConfig} // 会话键不复制：分叉是新会话，键唯一
 	if err := h.DB.CreateSession(ctx, m, hdr, entries); err != nil {
 		return Handle{}, err
 	}
-	if err := h.created(ctx, dst, Origin{Kind: origin, ParentID: src, ForkUpto: hdr.LogLen}); err != nil {
+	if err := h.created(ctx, dst, Origin{Kind: origin, ForkUpto: hdr.LogLen}); err != nil {
 		return Handle{}, err
 	}
 	hd, err := h.open(ctx, dst, l.Meta.AgentID, h.New, nil)

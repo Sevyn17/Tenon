@@ -19,7 +19,7 @@ func TestBuilderCarriesStatuses(t *testing.T) {
 		Inits:    []InitFunc{permInit()},
 		Statuses: regs,
 	}
-	a, _, err := b.Build("s1", "", false)
+	a, _, err := b.Build("s1", "")
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}

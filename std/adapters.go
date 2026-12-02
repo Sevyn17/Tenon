@@ -1,6 +1,6 @@
 package std
 
-// 依赖具体标准模块的协议适配（Mortise docs/62 §3.2、K6）：权限档位、技能、MCP、工作区文件列表。
+// 依赖具体标准模块的协议适配（Mortise docs/62 §3.2、K6）：权限档位、MCP、工作区文件列表。
 // 原来写在 adapters.Fill 里，根包因此间接链接这些模块；现在在本包 init 里经 adapters.Register 登记，
 // 只有导入 tenon/std 的应用才有这些能力。
 
@@ -10,7 +10,6 @@ import (
 	"github.com/Sevyn17/tenon/adapters"
 	"github.com/Sevyn17/tenon/appapi"
 	"github.com/Sevyn17/tenon/appapi/wire"
-	"github.com/Sevyn17/tenon/modules/context/skills"
 	"github.com/Sevyn17/tenon/modules/security/permission"
 	"github.com/Sevyn17/tenon/modules/tools/fs"
 	"github.com/Sevyn17/tenon/modules/tools/mcp"
@@ -29,13 +28,6 @@ func Adapters(o *appapi.Options, p adapters.Parts) error {
 	}
 	if p.Asm == nil {
 		return nil
-	}
-	if o.Skills == nil { // 本地技能（客户端改进 M11 配置T18）：skills.list / skills.setEnabled
-		if v, ok := p.Asm.Value(skills.ServiceName); ok {
-			if s, ok := v.(*skills.Skills); ok && s != nil {
-				o.Skills = Skills{S: s}
-			}
-		}
 	}
 	if o.MCP == nil { // MCP 管理页（客户端改进 M11 配置T14）：mcp.list / test / setEnabled
 		if v, ok := p.Asm.Value(mcp.Service); ok {

@@ -329,10 +329,6 @@ type Assembly struct {
 	collections []collectionReg
 	// collMigrations 集合迁移登记，按 After 拓扑排序后跑。
 	collMigrations []collectionMigration
-	// resources 组件登记的资源类型（04 4.7，T4c）。键是地址类型名。
-	resources map[string]ResourceType
-	// matchers 订阅匹配器（04 4.7，T4c）。内置三个在组件 Setup 之前登记，组件同名登记拒绝。
-	matchers map[string]matcherReg
 	// packages 已加载插件包的摘要（T4d，explain 用）；应用在装配后经 SetPackages 填。
 	packages []PackageInfo
 }
@@ -351,9 +347,8 @@ func Assemble(spec Spec) (*Assembly, error) {
 	a := &Assembly{metas: map[string]Meta{}, configs: map[string]any{}, sources: map[string]map[string]string{},
 		values: map[string]any{}, fromDef: map[string]bool{}, injected: map[string]bool{}, items: map[string][]Item{},
 		mandatory: map[string]bool{}, plugins: map[string]Component{}, scopes: map[string]*Scope{},
-		agentConfigs: map[string]any{}, resources: map[string]ResourceType{}, matchers: map[string]matcherReg{},
-		middleware: map[string][]mwReg{}, guardsByPoint: map[string][]guardReg{}}
-	a.installBuiltinMatchers()
+		agentConfigs: map[string]any{},
+		middleware:   map[string][]mwReg{}, guardsByPoint: map[string][]guardReg{}}
 	enabled := map[string]Entry{}
 	for _, e := range spec.Plugins {
 		enabled[e.Name] = e

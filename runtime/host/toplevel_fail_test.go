@@ -143,18 +143,3 @@ func TestTopLevelFailureDoesNotLoop(t *testing.T) {
 	}
 	alive(t, hd2)
 }
-
-// 子会话（origin=subagent）失败：错误随 Spawn 交回，actor 照旧退出（give_up 行为不变）。
-func TestChildFailureStillExits(t *testing.T) {
-	ctx := context.Background()
-	m := &authModel{fail: -1}
-	r := newT2Rig(t, nil, m, 0, nil)
-	_, err := r.h.Spawn(ctx, "p", "p/sub-1", "", r.h.New, "任务")
-	if err == nil || !strings.Contains(err.Error(), "AUTH") {
-		t.Fatalf("子会话失败应交回 AUTH 错误：%v", err)
-	}
-	waitFor(t, func() bool { _, ok := r.h.Get("p/sub-1"); return !ok })
-	if got := m.n(); got != 1 {
-		t.Fatalf("give_up 不应重跑：模型调用 %d 次", got)
-	}
-}

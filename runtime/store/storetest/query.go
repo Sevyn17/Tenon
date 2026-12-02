@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"testing"
 	"time"
@@ -24,13 +25,13 @@ func testPreview(t *testing.T, db store.Store) {
 	if l, err := db.Load(ctx, "s", nil); err != nil || l.Preview != "第一版" {
 		t.Fatalf("空预览不应覆盖：%+v %v", l, err)
 	}
-	if ls, err := db.ListSessions(ctx, 0, 10, false); err != nil || len(ls) != 1 || ls[0].Preview != "第一版" {
+	if ls, err := db.ListSessions(ctx, 0, 10); err != nil || len(ls) != 1 || ls[0].Preview != "第一版" {
 		t.Fatalf("列表预览：%+v %v", ls, err)
 	}
 }
 
 // testSessionQuery 可选的 SessionQueryStore（客户端改进 M7 协议T12）：文本命中标题与任一条用户消息、% _ 按字面、
-// 按 parent、归档三种取值、分页游标、工作区。
+// 按业务键、归档三种取值、分页游标、工作区。
 func testSessionQuery(t *testing.T, st store.Store) {
 	ctx := context.Background()
 	qs, ok := st.(store.SessionQueryStore)
@@ -56,6 +57,9 @@ func testSessionQuery(t *testing.T, st store.Store) {
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
+	// 子会话关系由产品写在业务键里（docs/89 §会话关系）：这里用 collab.parent 演示按业务键过滤。
+	child := json.RawMessage(`{"collab":{"parent":"p"}}`)
+	top := []string{"collab.parent"}
 	mk(store.SessionMeta{ID: "t1", Title: "Alpha 计划", Workdir: "w", AgentID: "main"}, "随便聊聊")
 	mk(store.SessionMeta{ID: "m2", Workdir: "w", AgentID: "coder"}, "第一条", "第二条里有找到我")
 	mk(store.SessionMeta{ID: "pct", Workdir: "w"}, "完成 100% 了")
@@ -65,8 +69,8 @@ func testSessionQuery(t *testing.T, st store.Store) {
 	mk(store.SessionMeta{ID: "third", Workdir: "w3"}, "alpha 第三个工作区")
 	mk(store.SessionMeta{ID: "arch", Title: "alpha 已归档", Workdir: "w"})
 	mk(store.SessionMeta{ID: "p", Workdir: "w"})
-	mk(store.SessionMeta{ID: "p/c1", ParentID: "p", Origin: "subagent", AgentID: "main"}, "子任务 alpha")
-	mk(store.SessionMeta{ID: "p/c2", ParentID: "p", Origin: "subagent"})
+	mk(store.SessionMeta{ID: "p/c1", Workdir: "w", Meta: child, AgentID: "main"}, "子任务 alpha")
+	mk(store.SessionMeta{ID: "p/c2", Workdir: "w", Meta: child})
 	if err := ms.UpdateSessionMeta(ctx, "arch", nil, map[string]any{store.MetaArchived: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -96,32 +100,32 @@ func testSessionQuery(t *testing.T, st store.Store) {
 		}
 	}
 
-	want("标题命中，ASCII 不分大小写；排除已归档、别的工作区、子会话", store.SessionQuery{Workdir: "w", TopOnly: true, Text: "ALPHA"}, "t1")
+	want("标题命中，ASCII 不分大小写；排除已归档、别的工作区、子会话", store.SessionQuery{Workdir: "w", ExcludeMeta: top, Text: "ALPHA"}, "t1")
 	want("第二条用户消息命中", store.SessionQuery{Workdir: "w", Text: "找到我"}, "m2")
 	want("% 按字面", store.SessionQuery{Workdir: "w", Text: "%"}, "pct")
 	want("0% 按字面", store.SessionQuery{Workdir: "w", Text: "0%"}, "pct")
 	want("_ 按字面", store.SessionQuery{Workdir: "w", Text: "_"}, "und")
 	want(`\ 按字面`, store.SessionQuery{Workdir: "w", Text: `\`})
-	want("不分工作区", store.SessionQuery{TopOnly: true, Text: "alpha"}, "t1", "other", "third")
-	want("parent 的直接子会话", store.SessionQuery{Parent: "p"}, "p/c1", "p/c2")
-	want("parent 与文本", store.SessionQuery{Parent: "p", Text: "alpha"}, "p/c1")
+	want("不分工作区", store.SessionQuery{ExcludeMeta: top, Text: "alpha"}, "t1", "other", "third")
+	want("parent 的直接子会话", store.SessionQuery{Meta: map[string]string{"collab.parent": "p"}}, "p/c1", "p/c2")
+	want("parent 与文本", store.SessionQuery{Meta: map[string]string{"collab.parent": "p"}, Text: "alpha"}, "p/c1")
 	// 按定义名（docs/72 B1）：与工作区、顶层、parent 叠加；行上带 AgentID。
 	want("按定义名", store.SessionQuery{Agent: "main"}, "t1", "p/c1")
-	want("按定义名只要顶层", store.SessionQuery{Agent: "main", TopOnly: true}, "t1")
-	want("按定义名与 parent", store.SessionQuery{Agent: "main", Parent: "p"}, "p/c1")
+	want("按定义名只要顶层", store.SessionQuery{Agent: "main", ExcludeMeta: top}, "t1")
+	want("按定义名与 parent", store.SessionQuery{Agent: "main", Meta: map[string]string{"collab.parent": "p"}}, "p/c1")
 	want("按定义名与工作区", store.SessionQuery{Agent: "coder", Workdir: "w2"})
 	if ls := list(store.SessionQuery{Agent: "coder"}); len(ls) != 1 || ls[0].AgentID != "coder" {
 		t.Errorf("行应带 AgentID：%+v", ls)
 	}
 	// 按工作区稳定 id（Mortise docs/74 W4a）：与 Workspace 等价，可与定义名叠加。
-	want("按工作区 id", store.SessionQuery{WorkspaceID: store.WorkspaceID("w2"), TopOnly: true}, "other")
-	want("按工作区 id 与定义名", store.SessionQuery{WorkspaceID: store.WorkspaceID("w"), Agent: "main", TopOnly: true}, "t1")
+	want("按工作区 id", store.SessionQuery{WorkspaceID: store.WorkspaceID("w2"), ExcludeMeta: top}, "other")
+	want("按工作区 id 与定义名", store.SessionQuery{WorkspaceID: store.WorkspaceID("w"), Agent: "main", ExcludeMeta: top}, "t1")
 	want("按不存在的工作区 id", store.SessionQuery{WorkspaceID: store.WorkspaceID("nope")})
 
 	// 归档三种取值。
-	want("只看已归档", store.SessionQuery{Workdir: "w", TopOnly: true, Archived: store.ArchivedOnly}, "arch")
-	excl := ids(store.SessionQuery{Workdir: "w", TopOnly: true})
-	incl := ids(store.SessionQuery{Workdir: "w", TopOnly: true, Archived: store.ArchivedInclude})
+	want("只看已归档", store.SessionQuery{Workdir: "w", ExcludeMeta: top, Archived: store.ArchivedOnly}, "arch")
+	excl := ids(store.SessionQuery{Workdir: "w", ExcludeMeta: top})
+	incl := ids(store.SessionQuery{Workdir: "w", ExcludeMeta: top, Archived: store.ArchivedInclude})
 	if slices.Contains(excl, "arch") || !slices.Contains(incl, "arch") || len(incl) != len(excl)+1 {
 		t.Errorf("缺省排除已归档、include 都要：%v / %v", excl, incl)
 	}
@@ -129,23 +133,23 @@ func testSessionQuery(t *testing.T, st store.Store) {
 		t.Errorf("已归档的行带 archived 业务键：%+v", ls)
 	}
 	// 旧方法不看归档（与升级前一致；appapi 在存储实现了 SessionQueryStore 时改走 QuerySessions）。
-	if ls, _ := st.ListSessionsIn(ctx, "w", 0, 50, true); !slices.ContainsFunc(ls, func(x store.SessionInfo) bool { return x.ID == "arch" }) {
+	if ls, _ := st.ListSessionsIn(ctx, "w", 0, 50); !slices.ContainsFunc(ls, func(x store.SessionInfo) bool { return x.ID == "arch" }) {
 		t.Errorf("ListSessionsIn 不应按归档过滤：%+v", ls)
 	}
 	// 恢复后回到缺省列表。
 	if err := ms.UpdateSessionMeta(ctx, "arch", nil, map[string]any{store.MetaArchived: nil}); err != nil {
 		t.Fatal(err)
 	}
-	if got := ids(store.SessionQuery{Workdir: "w", TopOnly: true}); !slices.Contains(got, "arch") {
+	if got := ids(store.SessionQuery{Workdir: "w", ExcludeMeta: top}); !slices.Contains(got, "arch") {
 		t.Errorf("恢复后缺省列表应有 arch：%v", got)
 	}
 
 	// 分页：按 updated_at 倒序，游标是上一页最后一行的 updated_at，拼起来等于一次取全。
-	all := list(store.SessionQuery{Workdir: "w", TopOnly: true, Limit: 50})
+	all := list(store.SessionQuery{Workdir: "w", ExcludeMeta: top, Limit: 50})
 	var paged []store.SessionInfo
 	var before int64
 	for range 20 {
-		pg := list(store.SessionQuery{Workdir: "w", TopOnly: true, Limit: 2, Before: before})
+		pg := list(store.SessionQuery{Workdir: "w", ExcludeMeta: top, Limit: 2, Before: before})
 		paged = append(paged, pg...)
 		if len(pg) < 2 {
 			break
@@ -165,8 +169,8 @@ func testSessionQuery(t *testing.T, st store.Store) {
 		}
 	}
 	// 分页同样适用于文本搜索。
-	if pg := list(store.SessionQuery{TopOnly: true, Text: "alpha", Limit: 2}); len(pg) != 2 ||
-		len(list(store.SessionQuery{TopOnly: true, Text: "alpha", Limit: 2, Before: pg[1].UpdatedAt})) != 2 {
+	if pg := list(store.SessionQuery{ExcludeMeta: top, Text: "alpha", Limit: 2}); len(pg) != 2 ||
+		len(list(store.SessionQuery{ExcludeMeta: top, Text: "alpha", Limit: 2, Before: pg[1].UpdatedAt})) != 2 {
 		t.Errorf("文本搜索分页：%v", infoIDs(pg))
 	}
 }

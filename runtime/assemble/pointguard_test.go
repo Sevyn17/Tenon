@@ -84,7 +84,7 @@ func TestPointGuardsReachHub(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := &Builder{DB: memstore.New(), Inits: []InitFunc{permInit()}, PointGuards: pointGuards(asm)}
-	a, _, err := b.Build("s1", "", false)
+	a, _, err := b.Build("s1", "")
 	if err != nil {
 		t.Fatal(err)
 	}

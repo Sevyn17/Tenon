@@ -8,7 +8,6 @@ import (
 	_ "github.com/Sevyn17/tenon/modules/context/instructions"
 	_ "github.com/Sevyn17/tenon/modules/context/prompt"
 	_ "github.com/Sevyn17/tenon/modules/context/redact"
-	_ "github.com/Sevyn17/tenon/modules/context/skills"
 	_ "github.com/Sevyn17/tenon/modules/model/adapter-anthropic"
 	_ "github.com/Sevyn17/tenon/modules/model/adapter-openai-chat"
 	_ "github.com/Sevyn17/tenon/modules/model/adapter-openai-responses"
@@ -18,5 +17,5 @@ import (
 // testMinimal 同 std.Minimal()。
 func testMinimal() Option {
 	return WithComponents("models", "adapter-anthropic", "adapter-openai-chat", "adapter-openai-responses",
-		"instructions", "prompt", "redact", "skills", "compact-basic")
+		"instructions", "prompt", "redact", "compact-basic")
 }

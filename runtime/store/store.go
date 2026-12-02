@@ -88,9 +88,9 @@ type SessionStore interface {
 	// DeleteSession 置墓碑 → 依次调用 cleaners → 清理全部数据。回调失败墓碑保留、可重试。
 	DeleteSession(ctx context.Context, id string, cleaners []Cleaner) error
 	// ListSessions 按更新时间倒序列出未删除会话。
-	ListSessions(ctx context.Context, before int64, limit int, topOnly bool) ([]SessionInfo, error)
+	ListSessions(ctx context.Context, before int64, limit int) ([]SessionInfo, error)
 	// ListSessionsIn 同 ListSessions，只列工作目录与 workdir 相同（按 WorkdirKey 比较）的会话；workdir 为空 = 不过滤（等于 ListSessions）。
-	ListSessionsIn(ctx context.Context, workdir string, before int64, limit int, topOnly bool) ([]SessionInfo, error)
+	ListSessionsIn(ctx context.Context, workdir string, before int64, limit int) ([]SessionInfo, error)
 	// FindSessionByKey 按会话键（定义、创建者、key）查会话 id（13 13.3 B19）。
 	// 唯一约束不看状态：墓碑占着键也会返回；调用方自行判断已关闭。不存在返回 ErrNotFound。
 	FindSessionByKey(ctx context.Context, agentID, creator, key string) (string, error)
@@ -365,23 +365,12 @@ type SessionMeta struct {
 	ID        string
 	AgentID   string
 	ConfigRef string // 配置引用：Resolver 给的 ref 原样存（docs/89 §1.2），内核不解析；空 = 无配置会话
-	Creator   string // 创建者（用户 id；空 = 本机）。注意与 CreatorSession 区分：这里是人，那里是会话
-	ParentID  string // 子会话归属（随父会话、折叠在父会话下）；投递规则不看它，看 CreatorSession
-	// CreatorSession 建这个会话的会话 id（Mortise docs/76 C1）；空 = 由用户、系统或定时任务发起。子会话与独立会话都记。
-	CreatorSession string
-	// ChainDepth 创建链深度：1 = 第一层（CreatorSession 为空），2 = 第二层；0 视同 1（旧数据）。建会话时算好存下。
-	ChainDepth int
-	// ChainRoot 创建链根会话 id（第一层会话等于自身；空 = 自身，旧数据）。
-	ChainRoot string
-	// ReplyMode 被派会话的回投方式（Mortise docs/76 C2）：wait / notify / notify_wake / none；空 = 不回投（非派出会话）。
-	// 建会话时写，之后不变。只有由创建者那封带 corr 的信触发的回合结束时才按它回投。
-	ReplyMode  string
-	Origin     string // new / fork / side / subagent / member
-	ForkUpto   int
+	Creator   string // 创建者（用户 id；空 = 本机）
+	// 会话彼此独立、平铺（docs/89 §会话关系）：父子、分叉来源等关系由产品写进业务键 Meta，内核不认。
 	Title      string
 	SessionKey string // 会话键；空 = 不带 key（不参与唯一约束）
 	// Workdir 会话的工作目录（Mortise docs/89 §3.3）：原样保存应用给的绝对路径（保留大小写），显示用它；
-	// 可以为空（没有工作目录）。比较、过滤一律用 WorkdirKey 规范化后的键。子会话（ParentID 非空）没给时跟随父会话。
+	// 可以为空（没有工作目录）。比较、过滤一律用 WorkdirKey 规范化后的键。create 不继承：调用方显式给。
 	Workdir   string
 	Meta      json.RawMessage // 应用写入的业务键（JSON 对象）；空 = {}
 	UseConfig json.RawMessage // 创建时算好的使用配置（JSON 对象）；空 = {}
@@ -558,7 +547,7 @@ const (
 	EventInteractionResolved = "interaction_resolved" // data: {id, session, outcome, by}
 	// 会话生命周期（06 10.5 表一：由易失改为持久）。forked 由 CreateSession 在建分叉会话的同一事务里写；
 	// closed 由宿主在关闭会话的检查点里写。
-	EventForked = "forked" // data: {from, upto, origin}
+	EventForked = "forked" // data: {from, upto, kind}（同 ForkInfo）
 	EventClosed = "closed" // data: {reason}
 	// meta 由 SessionMetaStore.UpdateSessionMeta 写：改后的标题与完整业务键。
 	EventMeta = "meta" // data: {title, meta}
@@ -576,39 +565,35 @@ type SessionInfo struct {
 	Title    string `json:"title"`
 	Preview  string `json:"preview"`
 	RunState string `json:"run_state"`
-	Origin   string `json:"origin"`
-	ParentID string `json:"parent"`
 	Workdir  string `json:"workdir,omitempty"` // 原始路径（SessionMeta.Workdir）
 	// AgentID 会话绑定的定义名（SessionMeta.AgentID）；空 = 未绑定定义。
-	AgentID string `json:"agent,omitempty"`
-	// CreatorSession / ChainDepth / ChainRoot 同 SessionMeta（创建链，docs/76 C1）。
-	CreatorSession string `json:"creator_session,omitempty"`
-	ChainDepth     int    `json:"chain_depth,omitempty"`
-	ChainRoot      string `json:"chain_root,omitempty"`
-	UpdatedAt      int64  `json:"updated_at"`
+	AgentID   string `json:"agent,omitempty"`
+	UpdatedAt int64  `json:"updated_at"`
 	// Meta 应用写入的业务键（JSON 对象）。
 	Meta json.RawMessage `json:"meta,omitempty"`
 	// LastEnd 最近一个回合的结束原因（同 Loaded.LastEnd）；nil = 没有记录。
 	LastEnd *LastEnd `json:"last_end,omitempty"`
 }
 
-// MaxChainDepth 创建链最大深度（docs/69 §5、76：写死两层）。与信封跳数上限 MaxHop 独立：hop 管消息转发次数，深度管会话创建层数。
-const MaxChainDepth = 2
+// MetaFork 分叉出的会话业务键：来源（ForkInfo）。内核不认关系，分叉来源只记在业务键里（docs/89 §会话关系）。
+const MetaFork = "fork"
 
-// Depth 规范化的创建链深度：0（旧数据或未记）视同 1。
-func (m SessionMeta) Depth() int {
-	if m.ChainDepth <= 0 {
-		return 1
-	}
-	return m.ChainDepth
+// ForkInfo 分叉来源：来源会话、分叉点（条目下标）、种类（fork / side）。
+type ForkInfo struct {
+	From string `json:"from"`
+	Upto int    `json:"upto"`
+	Kind string `json:"kind"`
 }
 
-// Root 创建链根：ChainRoot 为空时是自身。
-func (m SessionMeta) Root() string {
-	if m.ChainRoot == "" {
-		return m.ID
+// ForkOf 从业务键读分叉来源；不是分叉出的会话返回 false。
+func ForkOf(meta json.RawMessage) (ForkInfo, bool) {
+	var m struct {
+		Fork *ForkInfo `json:"fork"`
 	}
-	return m.ChainRoot
+	if json.Unmarshal(meta, &m) != nil || m.Fork == nil || m.Fork.From == "" {
+		return ForkInfo{}, false
+	}
+	return *m.Fork, true
 }
 
 // MergeMeta 把 set 合并进业务键 JSON 对象（值为 nil 删除该键），返回新对象。原对象不合法时按空对象处理。
@@ -703,21 +688,7 @@ func (s *Stats) AddSpan(kind, status, attrs string) {
 //
 // 按「会话 × 本地日期」累加 span 用量：检查点提交时，新写入的 attempt / turn span 计入它开始那天。
 // 同一 span id 再次提交（覆盖更新）不重复计。会话删除时它的汇总行一起删掉，所以已删除会话不计。
-// 智能体名与主 / 子会话在查询时取会话行（子会话按自己的定义名计；复盘会话的定义是 reviewer，计在 reviewer 名下）。
-
-// UsageScopeMain / UsageScopeChild 主会话（store.TopLevel）与子会话。
-const (
-	UsageScopeMain  = "main"
-	UsageScopeChild = "child"
-)
-
-// UsageScope 会话行对应的用量范围。
-func UsageScope(parentID, origin string) string {
-	if TopLevel(parentID, origin) {
-		return UsageScopeMain
-	}
-	return UsageScopeChild
-}
+// 智能体名在查询时取会话行（复盘会话的定义是 reviewer，计在 reviewer 名下）。
 
 // UsageDay span 开始时间所在的本地日期（YYYY-MM-DD），汇总按它分天。
 func UsageDay(t time.Time) string { return t.Local().Format("2006-01-02") }
@@ -738,10 +709,9 @@ func UsageDelta(sp Span) (d UsageRow, ok bool) {
 	return d, false
 }
 
-// UsageRow 一个智能体在一个范围（main / child）上的用量合计。Sessions 是窗口内有用量的不同会话数。
+// UsageRow 一个智能体的用量合计。Sessions 是窗口内有用量的不同会话数。
 type UsageRow struct {
 	Agent      string `json:"agent"`
-	Scope      string `json:"scope"`
 	Sessions   int    `json:"sessions"`
 	Turns      int    `json:"turns"`
 	Attempts   int    `json:"attempts"`
@@ -751,7 +721,7 @@ type UsageRow struct {
 	CacheWrite uint64 `json:"cache_write"`
 }
 
-// Add 把 d 的计数加进 r（不动 Agent / Scope / Sessions）。
+// Add 把 d 的计数加进 r（不动 Agent / Sessions）。
 func (r *UsageRow) Add(d UsageRow) {
 	r.Turns += d.Turns
 	r.Attempts += d.Attempts
@@ -763,8 +733,8 @@ func (r *UsageRow) Add(d UsageRow) {
 
 // UsageSummarizer 可选：按智能体汇总用量（Mortise docs/74 W1b）。
 type UsageSummarizer interface {
-	// UsageSummary since（YYYY-MM-DD，含当天；空 = 全部）以来，按（定义名，范围）合计。agents 非空时只要这些定义；
-	// 未绑定定义的会话不计。结果按 Agent、Scope 排序。
+	// UsageSummary since（YYYY-MM-DD，含当天；空 = 全部）以来，按定义名合计。agents 非空时只要这些定义；
+	// 未绑定定义的会话不计。结果按 Agent 排序。
 	UsageSummary(ctx context.Context, since string, agents []string) ([]UsageRow, error)
 }
 

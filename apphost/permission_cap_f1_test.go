@@ -47,7 +47,7 @@ func TestPermissionCapNeverLoosens(t *testing.T) {
 	write := func(id, def string) string {
 		t.Helper()
 		n++
-		a, cfg, err := built.Builder.Build(id, def, false)
+		a, cfg, err := built.Builder.Build(id, def)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -46,7 +46,7 @@ func TestCollectCarriesCompactorToSessions(t *testing.T) {
 		t.Fatal("Collect 应取出 service:compactor")
 	}
 	b := &Builder{DB: memstore.New(), Inits: []InitFunc{permInit()}, Compactor: col.Compactor}
-	a, _, err := b.Build("s1", "", false)
+	a, _, err := b.Build("s1", "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -380,11 +380,11 @@ func TestDeliverAgentCreatesAndReusesKey(t *testing.T) {
 	}
 	send("k1") // 同键复用
 	hd.Wait()
-	if list, _ := db.ListSessions(ctx, 0, 50, false); len(list) != 1 {
+	if list, _ := db.ListSessions(ctx, 0, 50); len(list) != 1 {
 		t.Fatalf("同键应该只有 1 个会话，得到 %d", len(list))
 	}
 	send("") // 不带 key：新建
-	if list, _ := db.ListSessions(ctx, 0, 50, false); len(list) != 2 {
+	if list, _ := db.ListSessions(ctx, 0, 50); len(list) != 2 {
 		t.Fatalf("不带 key 应该新建会话，得到 %d", len(list))
 	}
 	for _, d := range defs {
@@ -500,7 +500,7 @@ func TestConcurrentAgentKeyOneSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("应建出会话：%v", err)
 	}
-	list, err := r.db.ListSessions(ctx, 0, 10, false)
+	list, err := r.db.ListSessions(ctx, 0, 10)
 	if err != nil {
 		t.Fatal(err)
 	}

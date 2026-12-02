@@ -36,7 +36,7 @@ func TestDefinitionPromptJoinsSystem(t *testing.T) {
 	}
 	defs := sessioncfg.Static{"support": {Name: "support", Prompt: "你是售后客服，只回答订单问题。"}}
 	b := &assemble.Builder{DB: memstore.New(), Blocks: col.Blocks, Inits: []assemble.InitFunc{authInit}, Definitions: defs}
-	_, cfg, err := b.Build("s1", "support", false)
+	_, cfg, err := b.Build("s1", "support")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func TestDefinitionPromptJoinsSystem(t *testing.T) {
 		cfg.System[1].Text != "你是售后客服，只回答订单问题。" || cfg.System[1].Source != "agent-def:support" {
 		t.Fatalf("系统段应为 基础提示词 + 定义 prompt：%+v", blocks(cfg.System))
 	}
-	_, cfg2, err := b.Build("s2", "", false)
+	_, cfg2, err := b.Build("s2", "")
 	if err != nil {
 		t.Fatal(err)
 	}

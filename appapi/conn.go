@@ -45,9 +45,7 @@ var viewerCommands = map[string]bool{
 	"hello": true, "sessions.list": true, "session.get": true, "session.entries": true, "session.stats": true,
 	"session.subscribe": true, "session.unsubscribe": true, "mode.list": true, "mode.get": true, "mode.show": true,
 	"artifact.get": true, "trace.explain": true, "interactions.list": true, "plugins.list": true, "packages.list": true, "workspace.files": true, "models.list": true, "feedback.list": true, "session.followups": true,
-	"skills.list": true, // skills.setEnabled 写启停记录，只给 operator
-	"skills.get":  true, // 只读正文，与 skills.list 同权限
-	"mcp.list":    true, // mcp.test 起进程，save / remove / setEnabled 写用户级文件并重建，只给 operator
+	"mcp.list": true, // mcp.test 起进程，save / remove / setEnabled 写用户级文件并重建，只给 operator
 	// packages.list 在上面；packages.preview 读服务端本机任意路径、install / remove / setEnabled 改用户级插件包目录并重建，只给 operator
 }
 
@@ -531,8 +529,8 @@ func (c *Conn) watchSessions(sub *bus.Sub) {
 			// 带齐列表一行要的字段（客户端改进 M7 协议T10，能力 sessions.changed.full）：客户端拿到列表里还没有的 id
 			// 能据 parent / workspace / archived 判断该不该插入，不用再查一次列表。
 			row = wire.SessionsChanged{ID: e.Session, RunState: wireRun(l.RunState), Title: l.Meta.Title,
-				Pinned: pinnedOf(l.Meta.Meta), UpdatedAt: e.At, Preview: l.Preview, Parent: l.Meta.ParentID,
-				Origin: l.Meta.Origin, Workdir: l.Meta.Workdir, Agent: l.Meta.AgentID, CreatorSession: l.Meta.CreatorSession, ChainDepth: l.Meta.ChainDepth, Archived: store.ArchivedOf(l.Meta.Meta),
+				Pinned: pinnedOf(l.Meta.Meta), UpdatedAt: e.At, Preview: l.Preview, Meta: wireMeta(l.Meta.Meta),
+				Workdir: l.Meta.Workdir, Agent: l.Meta.AgentID, Archived: store.ArchivedOf(l.Meta.Meta),
 				LastEnd: WireLastEnd(l.LastEnd)}
 			if e.Kind == store.EventRunState {
 				s, _ := dataMap(e.Data)["run_state"].(string)

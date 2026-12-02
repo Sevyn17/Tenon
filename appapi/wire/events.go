@@ -1,5 +1,7 @@
 package wire
 
+import "encoding/json"
+
 // 事件（10.5）：命名统一为「领域.动作」，动作用过去式。持久事件带 cursor、写进事件表；易失事件不带。
 
 // Envelope 事件信封。Data 是下面某个载荷类型。
@@ -270,19 +272,16 @@ type CursorRef struct {
 // 缺省就是空 / false / 没有（last_end 不给 = 没有记录或已被回退清掉），客户端据此插入列表里还没有的会话；
 // 没有这项能力的旧服务端不带，客户端不能把「没给」当成空。
 type SessionsChanged struct {
-	ID             string     `json:"id"`
-	RunState       string     `json:"run_state"`
-	Title          string     `json:"title"`
-	UpdatedAt      int64      `json:"updated_at"`
-	Pinned         bool       `json:"pinned"`
-	Deleted        bool       `json:"deleted,omitempty"`
-	Preview        string     `json:"preview,omitempty"`
-	Parent         string     `json:"parent,omitempty"`
-	Origin         string     `json:"origin,omitempty"`
-	Workdir        string     `json:"workdir,omitempty"`         // 同 SessionInfo.workdir（原始路径）
-	Agent          string     `json:"agent,omitempty"`           // 同 SessionInfo.agent
-	CreatorSession string     `json:"creator_session,omitempty"` // 同 SessionInfo.creator_session
-	ChainDepth     int        `json:"chain_depth,omitempty"`     // 同 SessionInfo.chain_depth
-	Archived       bool       `json:"archived,omitempty"`
-	LastEnd        *TurnEnded `json:"last_end,omitempty"` // 同 SessionInfo.last_end：运行中也给（上一回合的）
+	ID        string          `json:"id"`
+	RunState  string          `json:"run_state"`
+	Title     string          `json:"title"`
+	UpdatedAt int64           `json:"updated_at"`
+	Pinned    bool            `json:"pinned"`
+	Deleted   bool            `json:"deleted,omitempty"`
+	Preview   string          `json:"preview,omitempty"`
+	Workdir   string          `json:"workdir,omitempty"` // 同 SessionInfo.workdir（原始路径）
+	Agent     string          `json:"agent,omitempty"`   // 同 SessionInfo.agent
+	Meta      json.RawMessage `json:"meta,omitempty"`    // 同 SessionInfo.meta
+	Archived  bool            `json:"archived,omitempty"`
+	LastEnd   *TurnEnded      `json:"last_end,omitempty"` // 同 SessionInfo.last_end：运行中也给（上一回合的）
 }

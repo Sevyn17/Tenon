@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -22,12 +23,12 @@ func TestOpenNewRecordsWorkspaceAndOrigin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l.Meta.Workdir != "wa" || l.Meta.Origin != "new" {
-		t.Fatalf("Open 新建的会话应带 workspace=wa、origin=new：%+v", l.Meta)
+	if l.Meta.Workdir != "wa" {
+		t.Fatalf("Open 新建的会话应带 workspace=wa：%+v", l.Meta)
 	}
 	// 按工作区列会话（sessions.list 缺省走这条）能看到它。
-	ls, err := r.db.ListSessionsIn(ctx, "wa", 0, 50, true)
-	if err != nil || len(ls) != 1 || ls[0].ID != "cli-1" || ls[0].Origin != "new" {
+	ls, err := r.db.ListSessionsIn(ctx, "wa", 0, 50)
+	if err != nil || len(ls) != 1 || ls[0].ID != "cli-1" {
 		t.Fatalf("工作区 wa 的列表应含 cli-1：%+v %v", ls, err)
 	}
 
@@ -46,7 +47,7 @@ func TestOpenExistingKeepsMeta(t *testing.T) {
 	r.h.Workspace = "wa"
 	c := session.New(&session.Config{Model: "m", Policy: session.DefaultPolicy()})
 	// 存储对空 origin 缺省填 new；这里给 fork 以便看出字段没被 Open 的新建字段覆盖。
-	if err := r.db.CreateSession(ctx, store.SessionMeta{Workdir: "wa", ID: "old", Origin: "fork", Title: "旧"}, c.Snapshot().Header, nil); err != nil {
+	if err := r.db.CreateSession(ctx, store.SessionMeta{Workdir: "wa", ID: "old", Title: "旧"}, c.Snapshot().Header, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.h.Open(ctx, "old"); err != nil {
@@ -56,7 +57,7 @@ func TestOpenExistingKeepsMeta(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l.Meta.Workdir != "wa" || l.Meta.Origin != "fork" || l.Meta.Title != "旧" {
+	if l.Meta.Workdir != "wa" || l.Meta.Title != "旧" {
 		t.Fatalf("旧会话的会话行不应被改写：%+v", l.Meta)
 	}
 }
@@ -89,7 +90,13 @@ func TestForkChecksWorkspaceBeforeCreate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l.Meta.Workdir != "wa" || l.Meta.ParentID != "src" {
+	if l.Meta.Workdir != "wa" || !forkedFrom(l.Meta.Meta, "src") {
 		t.Fatalf("分叉应继承来源工作区 wa：%+v", l.Meta)
 	}
+}
+
+// forkedFrom 业务键 fork.from 是否为 src。
+func forkedFrom(meta json.RawMessage, src string) bool {
+	f, ok := store.ForkOf(meta)
+	return ok && f.From == src
 }

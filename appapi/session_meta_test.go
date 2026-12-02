@@ -79,14 +79,15 @@ func TestV2UpdateTitlePin(t *testing.T) {
 	wantCode(t, e, wire.CodeNotFound, "")
 }
 
-// session.delete：删除顶层与子会话；订阅方收到 session.closed {deleted}，列表收到 sessions.changed {deleted}；重删 not_found。
+// session.delete：只删这一个会话（内核不认父子关系，连带删除由产品订阅事件做，docs/89 §会话关系）；
+// 订阅方收到 session.closed {deleted}，列表收到 sessions.changed {deleted}；别的会话与分叉不受影响；重删 not_found。
 func TestV2Delete(t *testing.T) {
 	app := newApp(t)
 	if _, e := call2(t, app, "session.create", `{"session":"d"}`); e != nil {
 		t.Fatal(e)
 	}
 	sendWait(t, app, "d", "hi", "c1")
-	if _, err := app.Host().Spawn(context.Background(), "d", "d/sub", "", app.Host().New, "子任务"); err != nil {
+	if _, err := app.Host().Create(context.Background(), "d-other", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, e := call2(t, app, "session.fork", `{"session":"d","to":"d-fork"}`); e != nil {
@@ -98,10 +99,6 @@ func TestV2Delete(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitKind(t, c, wire.EvSynced)
-
-	if _, e := call2(t, app, "session.delete", `{"session":"d/sub"}`); e == nil || e.Code != wire.CodeInvalid {
-		t.Fatalf("单删子会话应 invalid：%+v", e)
-	}
 	if _, e := call2(t, app, "session.delete", `{"session":"d"}`); e != nil {
 		t.Fatal(e)
 	}
@@ -117,24 +114,21 @@ func TestV2Delete(t *testing.T) {
 			}
 		}
 	}
-	note(got) // 连接级事件可能先于 session.closed 到达
-	for len(deleted) < 2 {
+	note(got)
+	for !deleted["d"] {
 		note(waitKind(t, c, wire.EvSessionsChanged))
 	}
-	if !deleted["d"] || !deleted["d/sub"] {
-		t.Fatalf("sessions.changed deleted：%v", deleted)
+	_, e := call2(t, app, "session.get", `{"session":"d"}`)
+	wantCode(t, e, wire.CodeNotFound, "")
+	if _, ok := app.Host().Get("d"); ok {
+		t.Fatal("d 应已关闭")
 	}
-	for _, id := range []string{"d", "d/sub"} {
-		_, e := call2(t, app, "session.get", `{"session":"`+id+`"}`)
-		wantCode(t, e, wire.CodeNotFound, "")
-		if _, ok := app.Host().Get(id); ok {
-			t.Fatalf("%s 应已关闭", id)
+	for _, id := range []string{"d-other", "d-fork"} {
+		if _, e := call2(t, app, "session.get", `{"session":"`+id+`"}`); e != nil {
+			t.Fatalf("%s 不应删：%v", id, e)
 		}
 	}
-	if _, e := call2(t, app, "session.get", `{"session":"d-fork"}`); e != nil {
-		t.Fatalf("分叉出去的会话不应删：%v", e)
-	}
-	_, e := call2(t, app, "session.delete", `{"session":"d"}`)
+	_, e = call2(t, app, "session.delete", `{"session":"d"}`)
 	wantCode(t, e, wire.CodeNotFound, "")
 }
 

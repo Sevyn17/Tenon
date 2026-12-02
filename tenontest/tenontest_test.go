@@ -56,7 +56,7 @@ func askWithTool(t *testing.T, b tenontest.Backend) {
 		),
 		tenon.With(&echo{}),
 	)
-	reply, err := app.Ask(context.Background(), "subagent", "hi", nil)
+	reply, err := app.Ask(context.Background(), "", "hi", nil)
 	if err != nil {
 		t.Fatalf("Ask: %v", err)
 	}
@@ -78,7 +78,7 @@ func TestAskPlainReply(t *testing.T) {
 
 func askPlainReply(t *testing.T, b tenontest.Backend) {
 	app := tenontest.NewOn(t, b.Open(t), tenontest.Model(tenontest.Reply("你好！")))
-	reply, err := app.Ask(context.Background(), "subagent", "你好", nil)
+	reply, err := app.Ask(context.Background(), "", "你好", nil)
 	if err != nil {
 		t.Fatalf("Ask: %v", err)
 	}

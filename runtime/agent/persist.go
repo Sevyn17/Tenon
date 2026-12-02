@@ -28,7 +28,7 @@ func (a *Agent) Open(ctx context.Context, cfg *session.Config) (bool, error) {
 	return a.OpenAs(ctx, cfg, store.SessionMeta{ID: a.SessionID, Workdir: a.Workdir})
 }
 
-// OpenAs 同 Open；新建时用给定的会话行字段（子智能体：ParentID + Origin=subagent）。
+// OpenAs 同 Open；新建时用给定的会话行字段（业务键、工作目录、定义名等）。
 func (a *Agent) OpenAs(ctx context.Context, cfg *session.Config, meta store.SessionMeta) (bool, error) {
 	if a.Store == nil || a.SessionID == "" {
 		return false, errors.New("agent: 未配置存储或会话 id")
@@ -37,7 +37,6 @@ func (a *Agent) OpenAs(ctx context.Context, cfg *session.Config, meta store.Sess
 	if errors.Is(err, store.ErrNotFound) {
 		a.Core = session.New(cfg)
 		meta.ID = a.SessionID
-		a.Origin = meta.Origin
 		if err := a.fillUseConfig(&meta); err != nil {
 			return false, err
 		}
@@ -58,7 +57,6 @@ func (a *Agent) OpenAs(ctx context.Context, cfg *session.Config, meta store.Sess
 		return false, err
 	}
 	a.Core = c
-	a.Origin = l.Meta.Origin
 	a.bindCtx(l.Meta)
 	a.buf.committed = l.Snapshot.Header.LogLen
 	run := l.RunState

@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -64,14 +63,12 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 		{"Interactions", testInteractions},
 		{"SessionMetaUpdate", testSessionMetaUpdate},
 		{"Workdir", testWorkdir},
-		{"TopLevelFork", testTopLevelFork},
 		{"Preview", testPreview},
 		{"SessionQuery", testSessionQuery},
 		{"TurnRange", testTurnRange},
 		{"EntryLocate", testEntryLocate},
 		{"EntrySearch", testEntrySearch},
 		{"UsageSummary", testUsageSummary},
-		{"Chain", testChain},
 		{"CollectionRoundTrip", testCollectionRoundTrip},
 		{"CollectionConflict", testCollectionConflict},
 		{"CollectionQueryPage", testCollectionQueryPage},
@@ -84,24 +81,23 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 	}
 }
 
-// testWorkdir 会话的工作目录（Mortise docs/89 §3.3）：原样保存（保留大小写）、可以为空、子会话跟随父会话、
+// testWorkdir 会话的工作目录（Mortise docs/89 §3.3）：原样保存（保留大小写）、可以为空、create 不继承、
 // ListSessionsIn 按规范化键过滤（Windows 下不分大小写；空 = 全部）。
 func testWorkdir(t *testing.T, db store.Store) {
 	ctx := context.Background()
 	dirA := filepath.Join(string(filepath.Separator)+"Proj", "MixedCase")
 	create(t, db, store.SessionMeta{ID: "a1", Workdir: dirA}, newCore())
-	create(t, db, store.SessionMeta{ID: "a1/sub", ParentID: "a1", Origin: "subagent"}, newCore())
+	create(t, db, store.SessionMeta{ID: "a1/sub", Meta: json.RawMessage(`{"collab":{"parent":"a1"}}`)}, newCore())
 	create(t, db, store.SessionMeta{ID: "b1", Workdir: "wb"}, newCore())
 	create(t, db, store.SessionMeta{ID: "none"}, newCore()) // 没有工作目录也能建
-	create(t, db, store.SessionMeta{ID: "orphan/sub", ParentID: "orphan", Origin: "subagent"}, newCore())
-	for id, want := range map[string]string{"a1": dirA, "a1/sub": dirA, "b1": "wb", "none": "", "orphan/sub": ""} {
+	for id, want := range map[string]string{"a1": dirA, "a1/sub": "", "b1": "wb", "none": ""} {
 		l, err := db.Load(ctx, id, nil)
 		if err != nil || l.Meta.Workdir != want {
-			t.Fatalf("%s 的工作目录应原样为 %q：%+v %v", id, want, l, err)
+			t.Fatalf("%s 的工作目录应原样为 %q（不继承）：%+v %v", id, want, l, err)
 		}
 	}
-	ids := func(dir string, top bool) map[string]string {
-		ls, err := db.ListSessionsIn(ctx, dir, 0, 50, top)
+	ids := func(dir string) map[string]string {
+		ls, err := db.ListSessionsIn(ctx, dir, 0, 50)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -111,87 +107,29 @@ func testWorkdir(t *testing.T, db store.Store) {
 		}
 		return m
 	}
-	if m := ids(dirA, false); len(m) != 2 || m["a1"] != dirA || m["a1/sub"] != dirA {
+	if m := ids(dirA); len(m) != 1 || m["a1"] != dirA {
 		t.Fatalf("按目录：%v", m)
 	}
-	if m := ids(dirA+string(filepath.Separator), true); len(m) != 1 || m["a1"] != dirA {
+	if m := ids(dirA + string(filepath.Separator)); len(m) != 1 || m["a1"] != dirA {
 		t.Fatalf("尾部分隔符不同应算同一目录：%v", m)
 	}
 	if filepath.Separator == '\\' {
-		if m := ids(strings.ToLower(dirA), true); len(m) != 1 || m["a1"] != dirA {
+		if m := ids(strings.ToLower(dirA)); len(m) != 1 || m["a1"] != dirA {
 			t.Fatalf("Windows 下大小写不同应算同一目录，列表显示原值：%v", m)
 		}
 	}
-	if m := ids("wb", true); len(m) != 1 || m["b1"] != "wb" {
+	if m := ids("wb"); len(m) != 1 || m["b1"] != "wb" {
 		t.Fatalf("wb：%v", m)
 	}
-	if m := ids("", true); len(m) != 3 || m["none"] != "" {
-		t.Fatalf("不过滤应列全部顶层会话（含无目录的）：%v", m)
+	if m := ids(""); len(m) != 4 || m["none"] != "" {
+		t.Fatalf("不过滤应列全部会话（含无目录的）：%v", m)
 	}
 	if qs, ok := db.(store.SessionQueryStore); ok {
-		ls, err := qs.QuerySessions(ctx, store.SessionQuery{WorkspaceID: store.WorkspaceID(strings.ToUpper(dirA)), TopOnly: true})
+		ls, err := qs.QuerySessions(ctx, store.SessionQuery{WorkspaceID: store.WorkspaceID(strings.ToUpper(dirA))})
 		if filepath.Separator == '\\' && (err != nil || len(ls) != 1 || ls[0].ID != "a1") {
 			t.Fatalf("按工作区 id（大小写不同）：%+v %v", ls, err)
 		}
 	}
-}
-
-// testTopLevelFork 用户分叉的会话（origin=fork，带 parent）在顶层列表里算顶层；subagent / member / side 仍是子会话。
-// 两条列表路径（ListSessionsIn、QuerySessions）一致。
-func testTopLevelFork(t *testing.T, db store.Store) {
-	ctx := context.Background()
-	create(t, db, store.SessionMeta{ID: "p", Workdir: "w"}, newCore())
-	create(t, db, store.SessionMeta{ID: "p/fork", ParentID: "p", Origin: store.OriginFork}, newCore())
-	create(t, db, store.SessionMeta{ID: "p/sub", ParentID: "p", Origin: "subagent"}, newCore())
-	create(t, db, store.SessionMeta{ID: "p/mem", ParentID: "p", Origin: "member"}, newCore())
-	create(t, db, store.SessionMeta{ID: "p/side", ParentID: "p", Origin: "side"}, newCore())
-	create(t, db, store.SessionMeta{ID: "u", Workdir: "w2"}, newCore())
-	create(t, db, store.SessionMeta{ID: "u/fork", ParentID: "u", Origin: store.OriginFork}, newCore())
-	create(t, db, store.SessionMeta{ID: "u/sub", ParentID: "u", Origin: "subagent"}, newCore())
-	set := func(ls []store.SessionInfo, err error) []string {
-		t.Helper()
-		if err != nil {
-			t.Fatal(err)
-		}
-		var out []string
-		for _, x := range ls {
-			out = append(out, x.ID)
-		}
-		slices.Sort(out)
-		return out
-	}
-	eq := func(name string, got []string, w ...string) {
-		t.Helper()
-		slices.Sort(w)
-		if !slices.Equal(got, w) {
-			t.Errorf("%s：%v，应为 %v", name, got, w)
-		}
-	}
-	eq("ListSessionsIn 顶层", set(db.ListSessionsIn(ctx, "w", 0, 50, true)), "p", "p/fork")
-	eq("ListSessionsIn 全部", set(db.ListSessionsIn(ctx, "w", 0, 50, false)), "p", "p/fork", "p/sub", "p/mem", "p/side")
-	eq("ListSessionsIn 不分工作区顶层", set(db.ListSessionsIn(ctx, "", 0, 50, true)), "p", "p/fork", "u", "u/fork")
-	for _, x := range []struct{ parent, origin string }{{"", ""}, {"p", "fork"}, {"p", "subagent"}, {"p", "member"}, {"p", "side"}} {
-		if got, w := store.TopLevel(x.parent, x.origin), x.parent == "" || x.origin == "fork"; got != w {
-			t.Errorf("TopLevel(%q, %q) = %v", x.parent, x.origin, got)
-		}
-	}
-	eq("ListSessionsIn w2 顶层", set(db.ListSessionsIn(ctx, "w2", 0, 50, true)), "u", "u/fork")
-	qs, ok := db.(store.SessionQueryStore)
-	if !ok {
-		return
-	}
-	eq("QuerySessions 顶层", set(qs.QuerySessions(ctx, store.SessionQuery{Workdir: "w", TopOnly: true})), "p", "p/fork")
-	eq("QuerySessions w2 顶层", set(qs.QuerySessions(ctx, store.SessionQuery{Workdir: "w2", TopOnly: true})), "u", "u/fork")
-	eq("QuerySessions 按 parent 仍含分叉", set(qs.QuerySessions(ctx, store.SessionQuery{Parent: "p"})), "p/fork", "p/sub", "p/mem", "p/side")
-	ms, ok := db.(store.SessionMetaStore)
-	if !ok {
-		return
-	}
-	if err := ms.UpdateSessionMeta(ctx, "p/fork", nil, map[string]any{store.MetaArchived: true}); err != nil {
-		t.Fatal(err)
-	}
-	eq("QuerySessions 顶层排除已归档的分叉", set(qs.QuerySessions(ctx, store.SessionQuery{Workdir: "w", TopOnly: true})), "p")
-	eq("QuerySessions 只看已归档含分叉", set(qs.QuerySessions(ctx, store.SessionQuery{Workdir: "w", TopOnly: true, Archived: store.ArchivedOnly})), "p/fork")
 }
 
 // —— 辅助 ——//
@@ -254,8 +192,8 @@ func testRoundTrip(t *testing.T, db store.Store) {
 	if l.Snapshot.Header.Config == nil || l.Snapshot.Header.Config.System[0].Source != "agent" {
 		t.Fatalf("外壳未还原: %+v", l.Snapshot.Header.Config)
 	}
-	if len(l.Snapshot.Entries) != 2 || l.RunState != "running" || l.Meta.Origin != "new" {
-		t.Fatalf("条目 %d run=%q origin=%q", len(l.Snapshot.Entries), l.RunState, l.Meta.Origin)
+	if len(l.Snapshot.Entries) != 2 || l.RunState != "running" {
+		t.Fatalf("条目 %d run=%q", len(l.Snapshot.Entries), l.RunState)
 	}
 	if _, err := session.Restore(l.Snapshot); err != nil {
 		t.Fatalf("Restore: %v", err)
@@ -300,7 +238,7 @@ func testRoundTrip(t *testing.T, db store.Store) {
 	if err := db.CreateSession(ctx, store.SessionMeta{Workdir: "w", ID: "s1"}, c.Snapshot().Header, nil); err == nil {
 		t.Fatal("重复 id 应报错")
 	}
-	ls, _ := db.ListSessions(ctx, 0, 10, false)
+	ls, _ := db.ListSessions(ctx, 0, 10)
 	if len(ls) != 1 || ls[0].Preview != "你好" {
 		t.Fatalf("预览: %+v", ls)
 	}
@@ -425,7 +363,7 @@ func testLastEnd(t *testing.T, db store.Store) {
 		if !sameLastEnd(l.LastEnd, want) {
 			t.Fatalf("%s：Load 的 LastEnd = %+v，期望 %+v", why, l.LastEnd, want)
 		}
-		ls, err := db.ListSessions(ctx, 0, 50, false)
+		ls, err := db.ListSessions(ctx, 0, 50)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -514,21 +452,20 @@ func testReplayAndList(t *testing.T, db store.Store) {
 	db.OnCommit(nil)
 
 	time.Sleep(2 * time.Millisecond)
-	if err := db.CreateSession(ctx, store.SessionMeta{ID: "s1/sub-1", ParentID: "s1", Origin: "subagent"}, newCore().Snapshot().Header, nil); err != nil {
+	if err := db.CreateSession(ctx, store.SessionMeta{ID: "s1/sub-1", Meta: json.RawMessage(`{"collab":{"parent":"s1"}}`)}, newCore().Snapshot().Header, nil); err != nil {
 		t.Fatal(err)
 	}
-	all, err := db.ListSessions(ctx, 0, 10, false)
+	all, err := db.ListSessions(ctx, 0, 10)
 	if err != nil || len(all) != 2 || all[0].ID != "s1/sub-1" {
 		t.Fatalf("列表（新的在前）%+v %v", all, err)
 	}
-	if page, _ := db.ListSessions(ctx, all[0].UpdatedAt, 10, false); len(page) != 1 || page[0].ID != "s1" {
+	if page, _ := db.ListSessions(ctx, all[0].UpdatedAt, 10); len(page) != 1 || page[0].ID != "s1" {
 		t.Fatalf("分页 %+v", page)
 	}
-	top, err := db.ListSessions(ctx, 0, 10, true)
-	if err != nil || len(top) != 1 || top[0].ID != "s1" || top[0].Title != "一" || top[0].RunState != "running" {
-		t.Fatalf("顶层列表 %+v %v", top, err)
+	if top := all[1]; top.ID != "s1" || top.Title != "一" || top.RunState != "running" {
+		t.Fatalf("列表行 %+v", top)
 	}
-	if lim, _ := db.ListSessions(ctx, 0, 1, false); len(lim) != 1 {
+	if lim, _ := db.ListSessions(ctx, 0, 1); len(lim) != 1 {
 		t.Fatalf("limit %+v", lim)
 	}
 	if _, _, err := db.Replay(ctx, "none", 0); err == nil {
@@ -857,7 +794,7 @@ func testDelete(t *testing.T, db store.Store) {
 	if ok, _ := db.Exists(ctx, "s1"); ok {
 		t.Fatal("墓碑会话 Exists 应为 false")
 	}
-	if ls, _ := db.ListSessions(ctx, 0, 10, false); len(ls) != 0 {
+	if ls, _ := db.ListSessions(ctx, 0, 10); len(ls) != 0 {
 		t.Fatalf("墓碑会话不应列出: %+v", ls)
 	}
 	var called []string
@@ -901,7 +838,6 @@ func testDelete(t *testing.T, db store.Store) {
 func testMetaRoundTrip(t *testing.T, db store.Store) {
 	ctx := context.Background()
 	m := store.SessionMeta{Workdir: "w", ID: "s1", AgentID: "a", ConfigRef: "abc", Creator: "local", SessionKey: "k1", Title: "t",
-		ParentID: "p", Origin: "fork", ForkUpto: 3,
 		Meta: json.RawMessage(`{"order":"42"}`), UseConfig: json.RawMessage(`{"permission":{"mode":"ask"}}`)}
 	if err := db.CreateSession(ctx, m, newCore().Snapshot().Header, nil); err != nil {
 		t.Fatal(err)
@@ -912,7 +848,7 @@ func testMetaRoundTrip(t *testing.T, db store.Store) {
 	}
 	got := l.Meta
 	if got.ID != "s1" || got.AgentID != "a" || got.ConfigRef != "abc" || got.Creator != "local" || got.SessionKey != "k1" ||
-		got.Title != "t" || got.ParentID != "p" || got.Origin != "fork" || got.ForkUpto != 3 ||
+		got.Title != "t" ||
 		string(got.Meta) != `{"order":"42"}` || string(got.UseConfig) != `{"permission":{"mode":"ask"}}` {
 		t.Fatalf("Meta 往返: %+v", got)
 	}
@@ -1803,7 +1739,7 @@ func testEventsCursorExpired(t *testing.T, db store.Store) {
 func testInteractions(t *testing.T, db store.Store) {
 	ctx := context.Background()
 	create(t, db, store.SessionMeta{Workdir: "w", ID: "r"}, newCore())
-	create(t, db, store.SessionMeta{ID: "r/c", ParentID: "r", Origin: "subagent"}, newCore())
+	create(t, db, store.SessionMeta{ID: "r/c"}, newCore())
 	kinds := func(sid string) []string {
 		t.Helper()
 		evs, _, err := db.Replay(ctx, sid, 0)
@@ -1869,7 +1805,7 @@ func testSessionMetaUpdate(t *testing.T, st store.Store) {
 	create(t, st, store.SessionMeta{Workdir: "w", ID: "s1", Title: "旧", Meta: json.RawMessage(`{"client_id":"c"}`)}, c)
 	time.Sleep(2 * time.Millisecond)
 	create(t, st, store.SessionMeta{Workdir: "w", ID: "s2"}, newCore())
-	before, _ := st.ListSessions(ctx, 0, 10, false)
+	before, _ := st.ListSessions(ctx, 0, 10)
 	var got []bus.Envelope
 	st.OnCommit(func(e bus.Envelope) { got = append(got, e) })
 	title := "新标题"
@@ -1893,7 +1829,7 @@ func testSessionMetaUpdate(t *testing.T, st store.Store) {
 	if len(evs) != 1 || evs[0].Kind != store.EventMeta {
 		t.Fatalf("回放 %+v", evs)
 	}
-	after, _ := st.ListSessions(ctx, 0, 10, false)
+	after, _ := st.ListSessions(ctx, 0, 10)
 	if len(after) != 2 || after[0].ID != before[0].ID || after[1].UpdatedAt != before[1].UpdatedAt {
 		t.Fatalf("改元数据不应改变列表顺序: %+v → %+v", before, after)
 	}

@@ -21,12 +21,10 @@ type Kernel struct {
 	Thresholds      toolhub.Thresholds
 
 	// 宿主参数（不影响会话内容，02 2.2 / 2.4）：0 / 空 = 内核缺省。
-	SleepAfter   time.Duration // 空闲多久后休眠（0 = 不休眠）；>0 时同时启动兜底扫描
-	Concurrency  int           // 同时推理的会话数上限（0 = 不限）
-	TreePolicy   string        // 子会话一轮失败时：give_up（缺省）/ restart / escalate
-	TreeRestarts int           // restart 策略下的最多重跑次数（0 = 1）
-	Retain       time.Duration // 观测与记账行的保留期（0 = 7 天）
-	MaxHop       int           // 单封信封最大跳数（0 = 内核缺省 8；租户可调小，08 8.4 / T4f）
+	SleepAfter  time.Duration // 空闲多久后休眠（0 = 不休眠）；>0 时同时启动兜底扫描
+	Concurrency int           // 同时推理的会话数上限（0 = 不限）
+	Retain      time.Duration // 观测与记账行的保留期（0 = 7 天）
+	MaxHop      int           // 单封信封最大跳数（0 = 内核缺省 8；租户可调小，08 8.4 / T4f）
 }
 
 // DefaultKernel 内核缺省值。
@@ -69,18 +67,6 @@ func ParseKernel(m map[string]any) (Kernel, error) {
 			err = setDurOrZero(v, &k.SleepAfter)
 		case "concurrency":
 			err = setUint(v, func(n uint64) { k.Concurrency = int(n) }, 1<<16)
-		case "tree_policy":
-			s, ok := v.(string)
-			switch {
-			case !ok:
-				err = fmt.Errorf("应为字符串，得到 %v", v)
-			case s == "give_up" || s == "restart" || s == "escalate":
-				k.TreePolicy = s
-			default:
-				err = fmt.Errorf("只能是 give_up / restart / escalate，得到 %q", s)
-			}
-		case "tree_restarts":
-			err = setUint(v, func(n uint64) { k.TreeRestarts = int(n) }, 100)
 		case "retain":
 			err = setDur(v, &k.Retain)
 		case "max_hop":

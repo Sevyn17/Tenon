@@ -136,7 +136,6 @@ describe("wailsTransport生命周期与恢复快照", () => {
     let gets = 0;
     let snapshot: SessionSnapshot = {
       id: "s",
-      origin: "new",
       title: "",
       run_state: "running",
       settings: { max_steps: 0 },
