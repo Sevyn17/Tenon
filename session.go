@@ -211,8 +211,9 @@ func (s *Session) turn(ctx context.Context, text string, sink func(Event) bool) 
 		env := mail.Envelope{ID: s.first, From: from, To: mail.Address{Kind: mail.AddrSession, ID: s.id},
 			Kind: mail.KindRequest, Origin: mail.OriginHuman, Body: text}
 		probe := env
+		// 门面建的会话用 WithWorkdir 作工作目录（docs/89 §3.3：内核不继承，SDK 显式给）。
 		if _, err := a.host.CreateWith(ctx, host.CreateOptions{ID: s.id, Def: s.agent, Creator: s.user,
-			BizMeta: s.meta, Envelope: &probe}); err != nil && !errors.Is(err, store.ErrConflict) {
+			BizMeta: s.meta, Workdir: a.workdir, Envelope: &probe}); err != nil && !errors.Is(err, store.ErrConflict) {
 			if errors.Is(err, sessioncfg.ErrNotFound) {
 				return nil, fmt.Errorf("%w: 定义 %s", ErrNotFound, s.agent)
 			}
