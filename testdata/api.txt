@@ -263,7 +263,6 @@ github.com/Sevyn17/tenon/apphost: func RecentWorkspaces(path string) []string
 github.com/Sevyn17/tenon/apphost: type Runtime struct{App *github.com/Sevyn17/tenon.App; Rt *Assembled; Profile *github.com/Sevyn17/tenon/runtime/component.Profile; Root string; Bus *github.com/Sevyn17/tenon/runtime/bus.Bus; Host *github.com/Sevyn17/tenon/runtime/host.Host; UI github.com/Sevyn17/tenon/runtime/assemble.UI; Notes []string; Contrib Contrib; ExtraProfile string; BaseProfile string}
 github.com/Sevyn17/tenon/apphost: method (Runtime) BuildApp() (*Built, error)
 github.com/Sevyn17/tenon/apphost: method (Runtime) Close()
-github.com/Sevyn17/tenon/apphost: const ServiceStartDir untyped string
 github.com/Sevyn17/tenon/apphost: func SetPaths(p Paths)
 github.com/Sevyn17/tenon/apphost: func Start(o StartOptions) (*Runtime, error)
 github.com/Sevyn17/tenon/apphost: type StartOptions struct{Flags Flags; UI github.com/Sevyn17/tenon/runtime/assemble.UI; SleepAfter time.Duration; App AppOptions}

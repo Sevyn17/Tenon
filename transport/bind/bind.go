@@ -45,7 +45,7 @@ func NewService(api *appapi.App, emit func(name string, data any)) *Service {
 	return &Service{api: api, emit: emit}
 }
 
-// SwapAPI 换上新的应用接口层（切工作区、workspace.reload 后调用）：关掉旧连接，事件转发在新连接上重启；前端随后重新 hello。
+// SwapAPI 换上新的应用接口层（workspace.reload 重建运行时后调用）：关掉旧连接，事件转发在新连接上重启；前端随后重新 hello。
 //
 // 换 api 与丢弃旧连接在同一把锁里做（D-11）：原先先 StopEvents、解锁、再设 s.api，中间进来的 Call 会用旧的、
 // 已关闭的 App 新建连接并存下，之后一直连在旧运行时上，只能重启进程。

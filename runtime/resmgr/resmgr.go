@@ -112,13 +112,13 @@ func (d Def) key(o Owner) (Key, error) {
 	if k.Tenant == "" {
 		k.Tenant = LocalTenant
 	}
-	switch sc {
-	case ScopeWorkspace, ScopeSession:
+	if sc == ScopeWorkspace {
 		if o.Workspace == "" {
 			return Key{}, fmt.Errorf("resmgr: %s/%s 按%s分配，但取用方没有工作区", d.Kind, d.ID, sc)
 		}
 		k.Workspace = o.Workspace
 	}
+	// 会话范围只按会话分（会话 id 全局唯一，与会话目录无关：Mortise docs/89 K11）。
 	if sc == ScopeSession {
 		if o.Session == "" {
 			return Key{}, fmt.Errorf("resmgr: %s/%s 按会话分配，但取用方没有会话", d.Kind, d.ID)

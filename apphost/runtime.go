@@ -169,8 +169,6 @@ func start(o StartOptions, pre *loaded) (*Runtime, error) {
 	opts := []tenon.Option{
 		// 启动目录：只作 hello.workdir 与新会话的缺省建议（客户端用），组件不再按它执行（docs/89 K9）。
 		tenon.WithProfile(p), tenon.WithWorkdir(root),
-		// 过渡，K11 改按会话目录：产品组件（终端、定时任务、浏览器、记忆库等）在 K11 前仍取启动目录。
-		tenon.WithService(ServiceStartDir, root),
 		// 部署期配置从文件读（18 方案）：只有用户级 <home>。
 		tenon.WithLayeredConfig(configfile.New(Home())),
 		tenon.WithSleepAfter(o.SleepAfter),

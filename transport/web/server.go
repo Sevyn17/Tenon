@@ -107,8 +107,8 @@ func (s *Server) API() *appapi.App {
 	return s.api
 }
 
-// SwapAPI 换上新的应用接口层并关掉现有连接（切工作区后调用）：客户端的连接断开，重连时连到新的 App，
-// hello 报新的 workdir。
+// SwapAPI 换上新的应用接口层并关掉现有连接（workspace.reload 重建运行时后调用）：客户端的连接断开，
+// 重连时连到新的 App 并重新 hello。
 func (s *Server) SwapAPI(api *appapi.App) {
 	s.mu.Lock()
 	s.api = api

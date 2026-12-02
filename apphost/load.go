@@ -109,7 +109,3 @@ func LoadProfiles(base, extra string, layers ...Layer) (*component.Profile, []st
 	}
 	return p, notes, nil
 }
-
-// ServiceStartDir 进程启动目录（string，绝对路径）。过渡，K11 改按会话目录：内核组件已一律按会话取目录（callctx），
-// 只给还没改造的产品组件兜底；K11 结束时本键应删除、全仓 grep 为零（Mortise docs/89 K9 报告）。
-const ServiceStartDir = "service:apphost.start_dir"
