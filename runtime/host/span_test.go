@@ -50,6 +50,30 @@ func TestSpanHierarchy(t *testing.T) {
 		t.Fatalf("span 数量不符: %v", count)
 	}
 	want := map[string]string{"turn": "", "step": "turn", "attempt": "step", "tool": "step"}
+	// 每条 span 记所属回合（Mortise docs/86 G12）：turn span 在回合开始前开，也要记成第 1 回合。
+	for _, sp := range db.SpansForTest("s") {
+		if sp.Turn != 1 {
+			t.Fatalf("%s span 的回合应为 1，得 %d", sp.Kind, sp.Turn)
+		}
+	}
+	if err := hd.Do(Command{Kind: Send, Text: "again"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := hd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	second := 0
+	for _, sp := range db.SpansForTest("s") {
+		if _, old := kind[sp.ID]; !old {
+			second++
+			if sp.Turn != 2 {
+				t.Fatalf("第二回合的 %s span 回合应为 2，得 %d", sp.Kind, sp.Turn)
+			}
+		}
+	}
+	if second == 0 {
+		t.Fatal("第二回合没有新 span")
+	}
 	for id, k := range kind {
 		pk := ""
 		if parent[id] != "" {

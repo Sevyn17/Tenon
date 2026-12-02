@@ -769,6 +769,33 @@ export interface TraceResult {
   text: string;
 }
 
+export interface TraceListArgs {
+  session: string;
+  turn?: number;
+  kinds?: string[];
+  cursor?: string;
+  limit?: number;
+}
+
+export interface TraceSpan {
+  id: string;
+  parent?: string;
+  kind: string;
+  name?: string;
+  status?: string;
+  start: number;
+  end: number;
+  turn: number;
+  attrs?: unknown;
+  entry?: string;
+  call_entry?: string;
+}
+
+export interface TraceListResult {
+  spans: TraceSpan[];
+  cursor?: string;
+}
+
 export interface FilesArgs {
   query?: string;
   limit?: number;

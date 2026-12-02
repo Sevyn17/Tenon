@@ -69,6 +69,7 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 		{"EntryLocate", testEntryLocate},
 		{"EntrySearch", testEntrySearch},
 		{"UsageSummary", testUsageSummary},
+		{"Spans", testSpans},
 		{"CollectionRoundTrip", testCollectionRoundTrip},
 		{"CollectionConflict", testCollectionConflict},
 		{"CollectionQueryPage", testCollectionQueryPage},

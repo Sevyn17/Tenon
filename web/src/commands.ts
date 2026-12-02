@@ -41,6 +41,7 @@ export const COMMANDS = [
   "artifact.get",
   "artifact.put",
   "trace.explain",
+  "trace.list",
 ] as const;
 
 export type Command = (typeof COMMANDS)[number];
@@ -90,6 +91,7 @@ export interface CoreCommandMap {
   "artifact.get": [W.ArtifactGetArgs, W.ArtifactGetResult];
   "artifact.put": [W.ArtifactPutArgs, W.ArtifactPutResult];
   "trace.explain": [W.TraceArgs, W.TraceResult];
+  "trace.list": [W.TraceListArgs, W.TraceListResult];
 }
 
 // 编译期核对：COMMANDS 与 CoreCommandMap 的键一一对应（产品合并进 CommandMap 的命令不在核对范围）。

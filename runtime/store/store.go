@@ -393,6 +393,34 @@ type Span struct {
 	ID, Parent, Kind, Name, Status string
 	Start, End                     time.Time
 	Attrs                          json.RawMessage
+	// Turn 所属回合（Mortise docs/86 G12，按回合读 span）：由写入方填，0 = 不知道（旧数据由存储迁移时按父子关系回填）。
+	// 同 id 再次提交时不改。
+	Turn uint32
+}
+
+// SpanQuery 按会话读 span 的条件（SpanReader）。结果按 (Start 毫秒, ID) 升序。
+type SpanQuery struct {
+	Session string
+	Turn    uint32   // 非零：只要这个回合的
+	Kinds   []string // 非空：只要这些种类
+	// After 翻页游标：只要排在 (AfterStart 毫秒, AfterID) 之后的。AfterID 为空 = 从头读。
+	AfterStart int64
+	AfterID    string
+	Limit      int // <= 0 不限
+}
+
+// SpanReader 可选：按会话、按回合分页读 span（Mortise docs/86 G12，trace.list）。不加进 Store：
+// 没实现的存储 trace.list 返回 unsupported。会话不存在返回空。
+type SpanReader interface {
+	Spans(ctx context.Context, q SpanQuery) ([]Span, error)
+}
+
+// SpanAfter 排序键 (start 毫秒, id) 是否在游标 (afterStart, afterID) 之后；afterID 为空 = 没有游标。两个实现共用。
+func SpanAfter(start int64, id string, afterStart int64, afterID string) bool {
+	if afterID == "" {
+		return true
+	}
+	return start > afterStart || (start == afterStart && id > afterID)
 }
 
 // Checkpoint 一次停顿要原子提交的全部内容。

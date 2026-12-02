@@ -504,6 +504,40 @@ type TraceResult struct {
 	Text string `json:"text"`
 }
 
+// TraceListArgs trace.list（Mortise docs/86 G12）：按会话、按回合分页列 span（要能力 trace.list）。
+// Cursor 是上一页结果的 cursor（不透明）；Limit 缺省 500，最多 2000。Kinds 非空时只列这些种类（turn / step / attempt / tool / compact）。
+type TraceListArgs struct {
+	Session string   `json:"session"`
+	Turn    *uint32  `json:"turn,omitempty"`
+	Kinds   []string `json:"kinds,omitempty"`
+	Cursor  string   `json:"cursor,omitempty"`
+	Limit   int      `json:"limit,omitempty"`
+}
+
+// TraceSpan 一条 span：start / end 为 Unix 毫秒（end = 0 表示没有结束记录）。
+// 父子：step 挂 turn，attempt / tool / compact 挂 step，run_code 的子调用（call_id 为 "<父>#<n>"）挂父调用。
+// Entry 只对 tool span：attrs.call_id 对应的 tool_result 条目 id（找不到时省略，如子调用、回合被回退）；
+// CallEntry 是发出这次调用的 assistant 条目 id（完整参数在它的 tool_calls 里）。
+type TraceSpan struct {
+	ID        string          `json:"id"`
+	Parent    string          `json:"parent,omitempty"`
+	Kind      string          `json:"kind"`
+	Name      string          `json:"name,omitempty"`
+	Status    string          `json:"status,omitempty"`
+	Start     int64           `json:"start"`
+	End       int64           `json:"end"`
+	Turn      uint32          `json:"turn"`
+	Attrs     json.RawMessage `json:"attrs,omitempty"`
+	Entry     string          `json:"entry,omitempty"`
+	CallEntry string          `json:"call_entry,omitempty"`
+}
+
+// TraceListResult trace.list 的结果：按 (start, id) 升序；cursor 非空表示还有下一页。
+type TraceListResult struct {
+	Spans  []TraceSpan `json:"spans"`
+	Cursor string      `json:"cursor,omitempty"`
+}
+
 // Empty 没有结果内容的命令用它占位。
 type Empty struct{}
 

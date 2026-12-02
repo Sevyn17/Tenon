@@ -476,7 +476,10 @@ github.com/Sevyn17/tenon/appapi/wire: type ToolProgress struct{CallID string; Te
 github.com/Sevyn17/tenon/appapi/wire: type ToolRunning struct{CallID string; Args any}
 github.com/Sevyn17/tenon/appapi/wire: type ToolStarted struct{CallID string; Name string; EntryID string}
 github.com/Sevyn17/tenon/appapi/wire: type TraceArgs struct{Trace string}
+github.com/Sevyn17/tenon/appapi/wire: type TraceListArgs struct{Session string; Turn *uint32; Kinds []string; Cursor string; Limit int}
+github.com/Sevyn17/tenon/appapi/wire: type TraceListResult struct{Spans []TraceSpan; Cursor string}
 github.com/Sevyn17/tenon/appapi/wire: type TraceResult struct{Text string}
+github.com/Sevyn17/tenon/appapi/wire: type TraceSpan struct{ID string; Parent string; Kind string; Name string; Status string; Start int64; End int64; Turn uint32; Attrs encoding/json.RawMessage; Entry string; CallEntry string}
 github.com/Sevyn17/tenon/appapi/wire: type TurnEnded struct{Turn uint32; Kind string; Code string; Message string; At int64}
 github.com/Sevyn17/tenon/appapi/wire: type TurnRejected struct{Inputs []string; Reason string}
 github.com/Sevyn17/tenon/appapi/wire: type TurnStarted struct{Turn uint32; Inputs []string}

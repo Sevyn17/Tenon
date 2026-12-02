@@ -31,7 +31,7 @@ var tsTypes = []any{
 	RespondArgs{}, RespondResult{}, InteractionsResult{}, ModeInfo{}, ModeListResult{}, ModeSetArgs{},
 	ModeSetResult{},
 	ArtifactGetArgs{}, ArtifactGetResult{},
-	ArtifactPutArgs{}, ArtifactPutResult{}, TraceArgs{}, TraceResult{}, FilesArgs{}, FileInfo{}, FilesResult{},
+	ArtifactPutArgs{}, ArtifactPutResult{}, TraceArgs{}, TraceResult{}, TraceListArgs{}, TraceSpan{}, TraceListResult{}, FilesArgs{}, FileInfo{}, FilesResult{},
 	ConfigField{}, PluginInfo{},
 	PluginPending{}, ProfileScope{}, PluginsListResult{}, PluginsSetArgs{}, PluginsSetResult{},
 	Empty{}, Error{},

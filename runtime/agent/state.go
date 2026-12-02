@@ -90,11 +90,12 @@ type toolSpans struct {
 	mu     sync.Mutex
 	spans  []store.Span
 	stepID string
+	turn   uint32 // 当前 step 的回合（工具 span 从工具 goroutine 回调，不能读 Core）
 }
 
-func (t *toolSpans) setStep(id string) {
+func (t *toolSpans) setStep(id string, turn uint32) {
 	t.mu.Lock()
-	t.stepID = id
+	t.stepID, t.turn = id, turn
 	t.mu.Unlock()
 }
 
@@ -104,12 +105,15 @@ func (t *toolSpans) step() string {
 	return t.stepID
 }
 
-// add 追加一条工具 span；parent 为空时挂在当前 step 下。
+// add 追加一条工具 span；parent 为空时挂在当前 step 下，回合没给时记当前 step 的回合。
 func (t *toolSpans) add(sp store.Span) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if sp.Parent == "" {
 		sp.Parent = t.stepID
+	}
+	if sp.Turn == 0 {
+		sp.Turn = t.turn
 	}
 	t.spans = append(t.spans, sp)
 }

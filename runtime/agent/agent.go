@@ -188,7 +188,7 @@ func (a *Agent) drive(ctx context.Context, need *session.Need) (session.EndReaso
 // beginStep / endStep：一个 step = 一次模型调用 + 它产生的工具调用（M4.7）。
 func (a *Agent) beginStep(n uint32) {
 	a.step = a.startSpan("step", "", a.TurnSpanID).Set("step", n)
-	a.tools.setStep(a.step.s.ID)
+	a.tools.setStep(a.step.s.ID, a.step.s.Turn)
 }
 
 func (a *Agent) endStep(status string) {

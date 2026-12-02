@@ -22,8 +22,17 @@ type span struct {
 // startSpan 开一个 span；parent 为空表示顶层。
 func (a *Agent) startSpan(kind, name, parent string) *span {
 	id, _ := uuid.NewV7()
-	return &span{a: a, s: store.Span{ID: id.String(), Parent: parent, Kind: kind, Name: name, Start: a.clock()},
+	return &span{a: a, s: store.Span{ID: id.String(), Parent: parent, Kind: kind, Name: name, Start: a.clock(), Turn: a.spanTurn()},
 		attrs: map[string]any{}}
+}
+
+// spanTurn 新 span 所属回合（Mortise docs/86 G12）：开 span 时取。turn span 在回合开始前开，那时内核空闲，
+// TurnNumber 给的正是将要用的回合号；回合中给进行中的回合号。只在会话自己的 goroutine 里调。
+func (a *Agent) spanTurn() uint32 {
+	if a.Core == nil {
+		return 0
+	}
+	return a.Core.TurnNumber()
 }
 
 // Set 记一个属性（只放元数据与引用，不放正文）。

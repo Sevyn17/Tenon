@@ -278,6 +278,10 @@ func (v *App) capabilities() []string {
 	if v.queueOK() {
 		out = append(out, CapSendQueue)
 	}
+	// trace.list（Mortise docs/86 G12）：按会话、按回合分页列 span。存储实现了 SpanReader 才报。
+	if v.traceListOK() {
+		out = append(out, CapTraceList)
+	}
 	// 产品扩展的能力（docs/61 3.2，ext.go）：照常并进来，不重复。
 	if v.ext != nil {
 		for _, c := range v.ext.caps {

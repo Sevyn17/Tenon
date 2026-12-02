@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -929,7 +930,44 @@ var (
 	_ store.SessionMetaStore = (*Store)(nil)
 )
 
-// SpansForTest 返回某会话已写入的 span（测试用：Span 只写不读，没有正式读接口）。
+var _ store.SpanReader = (*Store)(nil)
+
+// Spans 按会话、回合、种类分页读 span（store.SpanReader，与 sqlite 同语义：按 (开始毫秒, id) 升序）。
+func (s *Store) Spans(ctx context.Context, q store.SpanQuery) ([]store.Span, error) {
+	if err := s.lock(); err != nil {
+		return nil, err
+	}
+	defer s.mu.Unlock()
+	x := s.sessions[q.Session]
+	out := []store.Span{}
+	if x == nil || x.status == "deleted" {
+		return out, nil
+	}
+	for _, r := range x.spans {
+		sp := r.s
+		if q.Turn != 0 && sp.Turn != q.Turn {
+			continue
+		}
+		if len(q.Kinds) > 0 && !slices.Contains(q.Kinds, sp.Kind) {
+			continue
+		}
+		if !store.SpanAfter(sp.Start.UnixMilli(), sp.ID, q.AfterStart, q.AfterID) {
+			continue
+		}
+		sp.Attrs = cloneRaw(sp.Attrs)
+		out = append(out, sp)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i].Start.UnixMilli(), out[j].Start.UnixMilli()
+		return a < b || (a == b && out[i].ID < out[j].ID)
+	})
+	if q.Limit > 0 && len(out) > q.Limit {
+		out = out[:q.Limit]
+	}
+	return out, nil
+}
+
+// SpansForTest 返回某会话已写入的 span（测试用）。
 func (s *Store) SpansForTest(sessionID string) []store.Span {
 	if err := s.lock(); err != nil {
 		return nil
