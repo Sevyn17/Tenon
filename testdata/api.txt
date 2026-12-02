@@ -142,7 +142,6 @@ github.com/Sevyn17/tenon: func WithModelCatalog(path string) Option
 github.com/Sevyn17/tenon: func WithModels(hub *ModelHub, model string) Option
 github.com/Sevyn17/tenon: func WithOpenAI(baseURL string, model string, key KeyRef) Option
 github.com/Sevyn17/tenon: func WithOpenAIResponses(baseURL string, model string, key KeyRef) Option
-github.com/Sevyn17/tenon: func WithPackages(ps []*github.com/Sevyn17/tenon/runtime/pkgs.Package) Option
 github.com/Sevyn17/tenon: func WithProfile(p *github.com/Sevyn17/tenon/runtime/component.Profile) Option
 github.com/Sevyn17/tenon: func WithProtocolOptions(f func(*github.com/Sevyn17/tenon/appapi.Options)) Option
 github.com/Sevyn17/tenon: func WithProtocolUI() Option
@@ -216,65 +215,53 @@ github.com/Sevyn17/tenon/adapters: method (ModelList) Check(id string) error
 github.com/Sevyn17/tenon/adapters: method (ModelList) List() github.com/Sevyn17/tenon/appapi/wire.ModelsListResult
 github.com/Sevyn17/tenon/adapters: type Parts struct{Asm *github.com/Sevyn17/tenon/runtime/component.Assembly; Models *github.com/Sevyn17/tenon/runtime/assemble.Models; Blobs github.com/Sevyn17/tenon/runtime/toolhub.Artifacts; Workdir string}
 github.com/Sevyn17/tenon/adapters: func Register(f Adapter)
-github.com/Sevyn17/tenon/adapters: func TitlerFrom(m *github.com/Sevyn17/tenon/runtime/assemble.Models) func(ctx context.Context, model string, input string) (string, error)
 github.com/Sevyn17/tenon/std: func Adapters(o *github.com/Sevyn17/tenon/appapi.Options, p github.com/Sevyn17/tenon/adapters.Parts) error
 github.com/Sevyn17/tenon/std: func Default() github.com/Sevyn17/tenon.Option
 github.com/Sevyn17/tenon/std: func DefaultNames() []string
-github.com/Sevyn17/tenon/std: func DraftServer(d github.com/Sevyn17/tenon/appapi/wire.MCPServerDraft) (github.com/Sevyn17/tenon/modules/tools/mcp.Server, error)
 github.com/Sevyn17/tenon/std: func Files(root string) github.com/Sevyn17/tenon/appapi.Files
-github.com/Sevyn17/tenon/std: type MCP struct{S *github.com/Sevyn17/tenon/modules/tools/mcp.ServiceAPI}
-github.com/Sevyn17/tenon/std: method (MCP) List(context.Context) (github.com/Sevyn17/tenon/appapi/wire.MCPListResult, error)
-github.com/Sevyn17/tenon/std: method (MCP) SetEnabled(_ context.Context, name string, enabled bool, scope string) error
-github.com/Sevyn17/tenon/std: method (MCP) Test(ctx context.Context, d github.com/Sevyn17/tenon/appapi/wire.MCPServerDraft) ([]github.com/Sevyn17/tenon/appapi/wire.MCPTool, error)
 github.com/Sevyn17/tenon/std: const MaxScanFiles untyped int
 github.com/Sevyn17/tenon/std: func Minimal() github.com/Sevyn17/tenon.Option
 github.com/Sevyn17/tenon/std: func MinimalNames() []string
 github.com/Sevyn17/tenon/std: type PermModes struct{P *github.com/Sevyn17/tenon/modules/security/permission.Sessions}
 github.com/Sevyn17/tenon/std: method (PermModes) AllowForSession(id string, tool string, args encoding/json.RawMessage) (added []string, all []string)
 github.com/Sevyn17/tenon/std: method (PermModes) DefaultMode() string
-github.com/Sevyn17/tenon/std: method (PermModes) Detail(mode string) (github.com/Sevyn17/tenon/appapi.ModeDetail, error)
-github.com/Sevyn17/tenon/std: method (PermModes) Editable() bool
 github.com/Sevyn17/tenon/std: method (PermModes) ExtKeys() (mode string, rules string)
 github.com/Sevyn17/tenon/std: method (PermModes) Get(id string) github.com/Sevyn17/tenon/appapi.ModeState
 github.com/Sevyn17/tenon/std: method (PermModes) List() []github.com/Sevyn17/tenon/appapi.ModeInfo
 github.com/Sevyn17/tenon/std: method (PermModes) Notice(id string) string
 github.com/Sevyn17/tenon/std: method (PermModes) NoticeOf(id string) (string, map[string]string, string)
-github.com/Sevyn17/tenon/std: method (PermModes) RemoveMode(id string, revision string) (string, bool, error)
-github.com/Sevyn17/tenon/std: method (PermModes) SaveMode(in github.com/Sevyn17/tenon/appapi/wire.ModeDraft, revision string, create bool) (github.com/Sevyn17/tenon/appapi.ModeInfo, string, error)
 github.com/Sevyn17/tenon/std: method (PermModes) SessionAllow(tool string, args encoding/json.RawMessage) (rules []string, blocked []string)
 github.com/Sevyn17/tenon/std: method (PermModes) SessionRules(id string) []string
 github.com/Sevyn17/tenon/std: method (PermModes) Set(id string, mode string) (github.com/Sevyn17/tenon/appapi.ModeState, error)
-github.com/Sevyn17/tenon/std: method (PermModes) SetDefaultMode(id string) (string, string, error)
-github.com/Sevyn17/tenon/std: method (PermModes) Show(id string, mode string) ([]github.com/Sevyn17/tenon/appapi.ModeItem, error)
-github.com/Sevyn17/tenon/apphost: type AppOptions struct{MaxSteps int; Hooks func(*github.com/Sevyn17/tenon/runtime/assemble.SessionCx) github.com/Sevyn17/tenon/runtime/agent.Hooks; Upload bool; Workspaces github.com/Sevyn17/tenon/appapi.Workspaces; Extensions []github.com/Sevyn17/tenon/appapi.Extension; DefaultAgent string; Agents []github.com/Sevyn17/tenon/runtime/sessioncfg.Resolver}
+github.com/Sevyn17/tenon/apphost: type AppOptions struct{MaxSteps int; Hooks func(*github.com/Sevyn17/tenon/runtime/assemble.SessionCx) github.com/Sevyn17/tenon/runtime/agent.Hooks; Upload bool; Workspaces github.com/Sevyn17/tenon/appapi.Workspaces; Extensions []github.com/Sevyn17/tenon/appapi.Extension; DefaultAgent string; Agents []github.com/Sevyn17/tenon/runtime/sessioncfg.Resolver; Contrib ContribFunc}
 github.com/Sevyn17/tenon/apphost: type Assembled struct{Asm *github.com/Sevyn17/tenon/runtime/component.Assembly; Store github.com/Sevyn17/tenon/runtime/assemble.DBHandle; Models *github.com/Sevyn17/tenon/runtime/assemble.Models; Compact *github.com/Sevyn17/tenon/modules/context/compact-basic.Compactor; Defs github.com/Sevyn17/tenon/runtime/sessioncfg.Resolver}
 github.com/Sevyn17/tenon/apphost: type Built struct{API *github.com/Sevyn17/tenon/appapi.App; DB github.com/Sevyn17/tenon/runtime/store.Store; Model string; Perms *github.com/Sevyn17/tenon/modules/security/permission.Sessions; Builder *github.com/Sevyn17/tenon/runtime/assemble.Builder}
 github.com/Sevyn17/tenon/apphost: method (Built) Ready(context.Context) []error
+github.com/Sevyn17/tenon/apphost: type Contrib struct{Layers []Layer; Services map[string]any; Notes []string}
+github.com/Sevyn17/tenon/apphost: type ContribFunc func() (Contrib, error)
 github.com/Sevyn17/tenon/apphost: func CurrentPaths() Paths
 github.com/Sevyn17/tenon/apphost: func DefaultProfileTOML() string
 github.com/Sevyn17/tenon/apphost: func DenyProjectKeys(plugin string, keys ...string)
 github.com/Sevyn17/tenon/apphost: var ErrNoWorkspace error
 github.com/Sevyn17/tenon/apphost: type Flags struct{Base string; Model string; Workdir string; Profile string; Sandbox string; MCP string; Mode string; Yes bool; MaxSteps int; BaseProfile string}
 github.com/Sevyn17/tenon/apphost: func Home() string
+github.com/Sevyn17/tenon/apphost: type Layer struct{Name string; Profile *github.com/Sevyn17/tenon/runtime/component.Profile}
 github.com/Sevyn17/tenon/apphost: type LegacyImportResult struct{Sessions int; Skipped []string}
 github.com/Sevyn17/tenon/apphost: const LegacyImportedSuffix untyped string
 github.com/Sevyn17/tenon/apphost: type LegacyImporter interface{Import(ctx context.Context, path string, workspace string) (LegacyImportResult, error); Path() string}
-github.com/Sevyn17/tenon/apphost: func LoadAll(base string, extra string) (*github.com/Sevyn17/tenon/runtime/component.Profile, []*github.com/Sevyn17/tenon/runtime/pkgs.Package, []string, error)
-github.com/Sevyn17/tenon/apphost: func LoadProfiles(base string, extra string) (*github.com/Sevyn17/tenon/runtime/component.Profile, []string, error)
+github.com/Sevyn17/tenon/apphost: func LoadProfiles(base string, extra string, layers ...Layer) (*github.com/Sevyn17/tenon/runtime/component.Profile, []string, error)
 github.com/Sevyn17/tenon/apphost: const MaxRecentWorkspaces untyped int
 github.com/Sevyn17/tenon/apphost: func NormPath(p string) string
 github.com/Sevyn17/tenon/apphost: func OpenWorkspaceManager(o WorkspaceOptions) (*WorkspaceManager, error)
 github.com/Sevyn17/tenon/apphost: func Overrides(f Flags, root string) map[string]map[string]any
-github.com/Sevyn17/tenon/apphost: func PackageNotices(p *github.com/Sevyn17/tenon/runtime/component.Profile, ps []*github.com/Sevyn17/tenon/runtime/pkgs.Package) []string
 github.com/Sevyn17/tenon/apphost: type Paths struct{Recent string; Skills string; MCPEnabled string; PluginsEnabled string; ModesDir string; Permissions string}
-github.com/Sevyn17/tenon/apphost: func PreviewPackage(source string, prof *github.com/Sevyn17/tenon/runtime/component.Profile) (github.com/Sevyn17/tenon/appapi/wire.PackagesPreviewResult, error)
-github.com/Sevyn17/tenon/apphost: type Profiles struct{Base string; Extra string}
+github.com/Sevyn17/tenon/apphost: type Profiles struct{Base string; Extra string; Layers []Layer}
 github.com/Sevyn17/tenon/apphost: method (Profiles) Denied() map[string][]string
 github.com/Sevyn17/tenon/apphost: method (Profiles) Edit(scope string, e github.com/Sevyn17/tenon/runtime/component.PluginEdit, ifRevision *string) (string, error)
 github.com/Sevyn17/tenon/apphost: method (Profiles) Reload() (*github.com/Sevyn17/tenon/runtime/component.Profile, error)
 github.com/Sevyn17/tenon/apphost: method (Profiles) Scopes() []github.com/Sevyn17/tenon/appapi/wire.ProfileScope
 github.com/Sevyn17/tenon/apphost: func RecentWorkspaces(path string) []string
-github.com/Sevyn17/tenon/apphost: type Runtime struct{App *github.com/Sevyn17/tenon.App; Rt *Assembled; Profile *github.com/Sevyn17/tenon/runtime/component.Profile; Root string; Bus *github.com/Sevyn17/tenon/runtime/bus.Bus; Host *github.com/Sevyn17/tenon/runtime/host.Host; UI github.com/Sevyn17/tenon/runtime/assemble.UI; Notes []string; Packages []*github.com/Sevyn17/tenon/runtime/pkgs.Package; ExtraProfile string; BaseProfile string}
+github.com/Sevyn17/tenon/apphost: type Runtime struct{App *github.com/Sevyn17/tenon.App; Rt *Assembled; Profile *github.com/Sevyn17/tenon/runtime/component.Profile; Root string; Bus *github.com/Sevyn17/tenon/runtime/bus.Bus; Host *github.com/Sevyn17/tenon/runtime/host.Host; UI github.com/Sevyn17/tenon/runtime/assemble.UI; Notes []string; Contrib Contrib; ExtraProfile string; BaseProfile string}
 github.com/Sevyn17/tenon/apphost: method (Runtime) BuildApp() (*Built, error)
 github.com/Sevyn17/tenon/apphost: method (Runtime) Close()
 github.com/Sevyn17/tenon/apphost: func SetPaths(p Paths)
@@ -286,19 +273,11 @@ github.com/Sevyn17/tenon/apphost: type WorkspaceManager struct{}
 github.com/Sevyn17/tenon/apphost: method (WorkspaceManager) Close()
 github.com/Sevyn17/tenon/apphost: method (WorkspaceManager) Current() *Workspace
 github.com/Sevyn17/tenon/apphost: method (WorkspaceManager) CurrentApp() *github.com/Sevyn17/tenon/appapi.App
-github.com/Sevyn17/tenon/apphost: method (WorkspaceManager) InstallPackage(_ context.Context, source string) (github.com/Sevyn17/tenon/appapi.PackageWrite, error)
 github.com/Sevyn17/tenon/apphost: method (WorkspaceManager) List() []github.com/Sevyn17/tenon/appapi/wire.WorkspaceInfo
 github.com/Sevyn17/tenon/apphost: method (WorkspaceManager) Open(_ context.Context, path string) (github.com/Sevyn17/tenon/appapi/wire.WorkspaceInfo, error)
-github.com/Sevyn17/tenon/apphost: method (WorkspaceManager) PreviewPackage(_ context.Context, source string) (github.com/Sevyn17/tenon/appapi/wire.PackagesPreviewResult, error)
 github.com/Sevyn17/tenon/apphost: method (WorkspaceManager) Reload(_ context.Context) (github.com/Sevyn17/tenon/appapi/wire.WorkspaceInfo, error)
-github.com/Sevyn17/tenon/apphost: method (WorkspaceManager) RemoveMCPServer(_ context.Context, name string, revision string) (github.com/Sevyn17/tenon/appapi.MCPWrite, error)
-github.com/Sevyn17/tenon/apphost: method (WorkspaceManager) RemovePackage(_ context.Context, name string) (github.com/Sevyn17/tenon/appapi.PackageWrite, error)
-github.com/Sevyn17/tenon/apphost: method (WorkspaceManager) ResolveMCPDraft(_ context.Context, d github.com/Sevyn17/tenon/appapi/wire.MCPServerDraft) (github.com/Sevyn17/tenon/appapi/wire.MCPServerDraft, error)
 github.com/Sevyn17/tenon/apphost: method (WorkspaceManager) Resources() *github.com/Sevyn17/tenon/runtime/resmgr.Manager
-github.com/Sevyn17/tenon/apphost: method (WorkspaceManager) SaveMCPServer(_ context.Context, d github.com/Sevyn17/tenon/appapi/wire.MCPServerDraft, revision string) (github.com/Sevyn17/tenon/appapi.MCPWrite, error)
-github.com/Sevyn17/tenon/apphost: method (WorkspaceManager) SetPackageEnabled(_ context.Context, name string, enabled bool) (github.com/Sevyn17/tenon/appapi.PackageWrite, error)
-github.com/Sevyn17/tenon/apphost: method (WorkspaceManager) UserPackages(context.Context) ([]github.com/Sevyn17/tenon/appapi/wire.PackageInfo, error)
-github.com/Sevyn17/tenon/apphost: type WorkspaceOptions struct{Flags Flags; SleepAfter time.Duration; Upload bool; OnSwitch func(api *github.com/Sevyn17/tenon/appapi.App); RecentPath string; Extensions []github.com/Sevyn17/tenon/appapi.Extension; DefaultAgent string; Agents []github.com/Sevyn17/tenon/runtime/sessioncfg.Resolver; NewAgents func() []github.com/Sevyn17/tenon/runtime/sessioncfg.Resolver; ResourceIdle time.Duration; ResourceMax int}
+github.com/Sevyn17/tenon/apphost: type WorkspaceOptions struct{Flags Flags; SleepAfter time.Duration; Upload bool; OnSwitch func(api *github.com/Sevyn17/tenon/appapi.App); RecentPath string; Extensions []github.com/Sevyn17/tenon/appapi.Extension; DefaultAgent string; Agents []github.com/Sevyn17/tenon/runtime/sessioncfg.Resolver; NewAgents func() []github.com/Sevyn17/tenon/runtime/sessioncfg.Resolver; Contrib ContribFunc; ResourceIdle time.Duration; ResourceMax int}
 github.com/Sevyn17/tenon/appapi/wire: type Approval struct{Tool string; CallID string; Args encoding/json.RawMessage; Reason string; Detail *ApprovalDetail; SessionRules []string; Blocked []string}
 github.com/Sevyn17/tenon/appapi/wire: type ApprovalDetail struct{Mode string; ModeLabel string; ModeBuiltin bool; Item string; ItemTitle string; Action string; Subject string; Pattern string; Cap string; Untrusted bool}
 github.com/Sevyn17/tenon/appapi/wire: const ArchivedInclude untyped string
@@ -417,44 +396,15 @@ github.com/Sevyn17/tenon/appapi/wire: type LocateResult struct{Workspace string;
 github.com/Sevyn17/tenon/appapi/wire: type LogCompacted struct{Upto int; EntryIdx int}
 github.com/Sevyn17/tenon/appapi/wire: type LogPos struct{Base int; Len int}
 github.com/Sevyn17/tenon/appapi/wire: type LogRewound struct{To int; VoidedInteractions []string}
-github.com/Sevyn17/tenon/appapi/wire: type MCPEditResult struct{Revision string; Reloaded bool; Workspace WorkspaceInfo}
-github.com/Sevyn17/tenon/appapi/wire: type MCPListResult struct{Servers []MCPServerInfo; UserPath string; Revision string; Editable bool; Workspace string; Notes []string}
-github.com/Sevyn17/tenon/appapi/wire: type MCPRemoveArgs struct{Name string; Revision string; Force bool}
-github.com/Sevyn17/tenon/appapi/wire: type MCPSaveArgs struct{Server MCPServerDraft; Revision string; Force bool}
-github.com/Sevyn17/tenon/appapi/wire: const MCPScopeGlobal untyped string
-github.com/Sevyn17/tenon/appapi/wire: const MCPScopeWorkspace untyped string
-github.com/Sevyn17/tenon/appapi/wire: type MCPServerDraft struct{Name string; Transport string; Command string; Args []string; Cwd string; URL string; Timeout int; Trust string; Sandbox string; Scope string; Env map[string]*string; Headers map[string]*string; EnvRemove []string; HeaderRemove []string}
-github.com/Sevyn17/tenon/appapi/wire: type MCPServerInfo struct{Name string; Source string; Transport string; Command string; Args []string; URL string; Cwd string; EffectiveCwd string; Timeout int; Scope string; Trust string; Sandbox string; Enabled bool; DisabledScope string; State string; Error string; Tools []MCPTool; EnvKeys []string; HeaderKeys []string; Readonly bool}
-github.com/Sevyn17/tenon/appapi/wire: type MCPSetEnabledArgs struct{Name string; Enabled bool; Scope string; Force bool}
-github.com/Sevyn17/tenon/appapi/wire: const MCPStateConnected untyped string
-github.com/Sevyn17/tenon/appapi/wire: const MCPStateDisabled untyped string
-github.com/Sevyn17/tenon/appapi/wire: const MCPStateFailed untyped string
-github.com/Sevyn17/tenon/appapi/wire: const MCPStateStarting untyped string
-github.com/Sevyn17/tenon/appapi/wire: type MCPTestArgs struct{Server MCPServerDraft}
-github.com/Sevyn17/tenon/appapi/wire: type MCPTestResult struct{OK bool; Error string; Tools []MCPTool}
-github.com/Sevyn17/tenon/appapi/wire: type MCPTool struct{Name string; Public string; Description string}
-github.com/Sevyn17/tenon/appapi/wire: const MCPTransportHTTP untyped string
-github.com/Sevyn17/tenon/appapi/wire: const MCPTransportStdio untyped string
 github.com/Sevyn17/tenon/appapi/wire: type MediaRef struct{Ref string; MIME string; Size uint64; SHA256 string}
 github.com/Sevyn17/tenon/appapi/wire: type MessageDelta struct{StreamID string; Text string}
 github.com/Sevyn17/tenon/appapi/wire: type MessageStarted struct{StreamID string; EntryID string; Part string; Attempt int}
 github.com/Sevyn17/tenon/appapi/wire: type Mode struct{Mode string; Label string; Sandbox string}
 github.com/Sevyn17/tenon/appapi/wire: type ModeChanged = Mode struct{Mode string; Label string; Sandbox string}
-github.com/Sevyn17/tenon/appapi/wire: type ModeDraft struct{ID string; Name string; Base string; Description string; Items map[string]ModeItemDraft}
 github.com/Sevyn17/tenon/appapi/wire: type ModeInfo struct{ID string; Label string; Short string; Builtin bool; Widened []string; Description string}
-github.com/Sevyn17/tenon/appapi/wire: type ModeItem struct{Item string; Title string; Value string; Source string; Bounded bool; Class string; Type string; Owner string; Tools []string; Levels []string; Allow []string; Ask []string; Deny []string; Overridden bool}
-github.com/Sevyn17/tenon/appapi/wire: type ModeItemDraft struct{Default string; Level string; Allow []string; Ask []string; Deny []string}
 github.com/Sevyn17/tenon/appapi/wire: type ModeListResult struct{Modes []ModeInfo; Default string}
-github.com/Sevyn17/tenon/appapi/wire: type ModeRemoveArgs struct{ID string; Revision string}
-github.com/Sevyn17/tenon/appapi/wire: type ModeRemoveResult struct{ID string; Default string; FellBack bool; Note string}
-github.com/Sevyn17/tenon/appapi/wire: type ModeSaveArgs struct{Mode ModeDraft; Revision string; Create bool}
-github.com/Sevyn17/tenon/appapi/wire: type ModeSaveResult struct{Mode ModeInfo; Revision string}
 github.com/Sevyn17/tenon/appapi/wire: type ModeSetArgs struct{Session string; Mode string}
-github.com/Sevyn17/tenon/appapi/wire: type ModeSetDefaultArgs struct{ID string}
-github.com/Sevyn17/tenon/appapi/wire: type ModeSetDefaultResult struct{Default string; Pinned string}
 github.com/Sevyn17/tenon/appapi/wire: type ModeSetResult struct{State Mode; Committed bool}
-github.com/Sevyn17/tenon/appapi/wire: type ModeShowArgs struct{Session string; Mode string}
-github.com/Sevyn17/tenon/appapi/wire: type ModeShowResult struct{Mode string; Items []ModeItem; Name string; Base string; Description string; Builtin bool; Editable bool; Revision string}
 github.com/Sevyn17/tenon/appapi/wire: type ModelInfo struct{ID string; Alias bool; Provider string; Name string; Label string; ContextWindow int; Images bool; Reasoning bool; Efforts []string; Available bool; Reason string}
 github.com/Sevyn17/tenon/appapi/wire: type ModelRetrying struct{Attempt int; Max int; WaitMs int64; Reason string}
 github.com/Sevyn17/tenon/appapi/wire: type ModelsListResult struct{Models []ModelInfo; Default string; Effective *EffectiveModel}
@@ -468,16 +418,6 @@ github.com/Sevyn17/tenon/appapi/wire: const OutcomeApproved untyped string
 github.com/Sevyn17/tenon/appapi/wire: const OutcomeDenied untyped string
 github.com/Sevyn17/tenon/appapi/wire: const OutcomeExpired untyped string
 github.com/Sevyn17/tenon/appapi/wire: const OutcomeVoided untyped string
-github.com/Sevyn17/tenon/appapi/wire: type PackageConfig struct{Plugin string; Key string; Value any; Ignored bool}
-github.com/Sevyn17/tenon/appapi/wire: type PackageInfo struct{Name string; Version string; Description string; Scope string; Source string; Contents string; UI []UISlot; Enabled bool; Dir string; Risks []string; Managed bool; Error string}
-github.com/Sevyn17/tenon/appapi/wire: type PackageInstalled struct{Version string; Enabled bool; Compare string; Error string}
-github.com/Sevyn17/tenon/appapi/wire: type PackagesEditResult struct{Name string; Trashed string; Reloaded bool; Workspace WorkspaceInfo}
-github.com/Sevyn17/tenon/appapi/wire: type PackagesInstallArgs struct{Source string; Force bool}
-github.com/Sevyn17/tenon/appapi/wire: type PackagesListResult struct{Packages []PackageInfo}
-github.com/Sevyn17/tenon/appapi/wire: type PackagesPreviewArgs struct{Source string}
-github.com/Sevyn17/tenon/appapi/wire: type PackagesPreviewResult struct{Name string; Version string; Description string; Contents string; Dir string; MCPServers []TrustMCPServer; Hooks []TrustHook; Skills []string; Prompts []string; Agents []string; Config []PackageConfig; UI []UISlot; UICommands []string; Risks []string; Installed *PackageInstalled; Notes []string}
-github.com/Sevyn17/tenon/appapi/wire: type PackagesRemoveArgs struct{Name string; Force bool}
-github.com/Sevyn17/tenon/appapi/wire: type PackagesSetEnabledArgs struct{Name string; Enabled bool; Force bool}
 github.com/Sevyn17/tenon/appapi/wire: type Part struct{Kind string; Text string; Media *MediaRef; Data any; Schema string}
 github.com/Sevyn17/tenon/appapi/wire: type PluginInfo struct{Name string; Version string; Description string; On bool; Default bool; Source string; Effects []string; Schema []ConfigField; Config map[string]any; Mandatory bool; Pending *PluginPending; Risks []string}
 github.com/Sevyn17/tenon/appapi/wire: type PluginPending struct{On bool; Config map[string]any}
@@ -539,14 +479,10 @@ github.com/Sevyn17/tenon/appapi/wire: type ToolRunning struct{CallID string; Arg
 github.com/Sevyn17/tenon/appapi/wire: type ToolStarted struct{CallID string; Name string; EntryID string}
 github.com/Sevyn17/tenon/appapi/wire: type TraceArgs struct{Trace string}
 github.com/Sevyn17/tenon/appapi/wire: type TraceResult struct{Text string}
-github.com/Sevyn17/tenon/appapi/wire: type TrustHook struct{Event string; Matcher string; Command string; Source string}
-github.com/Sevyn17/tenon/appapi/wire: type TrustMCPServer struct{Name string; Command string; Args []string; URL string; Source string}
 github.com/Sevyn17/tenon/appapi/wire: type TurnEnded struct{Turn uint32; Kind string; Code string; Message string; At int64}
 github.com/Sevyn17/tenon/appapi/wire: type TurnRejected struct{Inputs []string; Reason string}
 github.com/Sevyn17/tenon/appapi/wire: type TurnStarted struct{Turn uint32; Inputs []string}
 github.com/Sevyn17/tenon/appapi/wire: func TypeScript() string
-github.com/Sevyn17/tenon/appapi/wire: type UIData struct{Cmd string; Args map[string]any}
-github.com/Sevyn17/tenon/appapi/wire: type UISlot struct{ID string; Slot string; Title string; Order int; Requires string; View encoding/json.RawMessage; Data *UIData}
 github.com/Sevyn17/tenon/appapi/wire: type UnqueueArgs struct{Session string; ID string}
 github.com/Sevyn17/tenon/appapi/wire: type UnqueueResult struct{Removed bool}
 github.com/Sevyn17/tenon/appapi/wire: type UpdateArgs struct{Session string; Title *string; Pinned *bool; Archived *bool}
@@ -554,10 +490,6 @@ github.com/Sevyn17/tenon/appapi/wire: type Usage struct{Input uint64; Output uin
 github.com/Sevyn17/tenon/appapi/wire: func ValidReasoning(s string) bool
 github.com/Sevyn17/tenon/appapi/wire: func ValidateView(raw []byte) error
 github.com/Sevyn17/tenon/appapi/wire: const Version untyped int
-github.com/Sevyn17/tenon/appapi/wire: const VersionNewer untyped string
-github.com/Sevyn17/tenon/appapi/wire: const VersionOlder untyped string
-github.com/Sevyn17/tenon/appapi/wire: const VersionSame untyped string
-github.com/Sevyn17/tenon/appapi/wire: const VersionUnknown untyped string
 github.com/Sevyn17/tenon/appapi/wire: func WorkspaceID(dir string) string
 github.com/Sevyn17/tenon/appapi/wire: type WorkspaceInfo struct{ID string; Path string; Name string; Current bool; OpenedAt int64; Missing bool}
 github.com/Sevyn17/tenon/appapi/wire: type WorkspaceOpenArgs struct{Path string}

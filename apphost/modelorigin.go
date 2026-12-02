@@ -13,7 +13,6 @@ import (
 	"github.com/Sevyn17/tenon/runtime/appid"
 	"github.com/Sevyn17/tenon/runtime/assemble"
 	"github.com/Sevyn17/tenon/runtime/component"
-	"github.com/Sevyn17/tenon/runtime/pkgs"
 )
 
 // effective.origin 在 apphost 下的细分值（OriginConfig 拆成这三种，取值见 wire.EffectiveModel.Origin）。
@@ -23,17 +22,17 @@ const (
 	originProfile = "profile" // 某一层 profile（OriginRef 是文件路径；内置 profile 写「内置 profile」）
 )
 
-// refineOrigin 把 m.Origin == config 细分（其余取值不动）。ps 是这次装配用的插件包。
-func refineOrigin(m *assemble.Models, f Flags, ps []*pkgs.Package) {
+// refineOrigin 把 m.Origin == config 细分（其余取值不动）。layers 是这次装配用的产品配置层。
+func refineOrigin(m *assemble.Models, f Flags, layers []Layer) {
 	if m.Origin != assemble.OriginConfig {
 		return
 	}
-	kind, ref := modelOrigin(f, ps)
+	kind, ref := modelOrigin(f, layers)
 	m.Origin, m.OriginRef = kind, ref
 }
 
-// modelOrigin 按 Overrides 与 LoadAll 的叠加顺序反过来查：参数 → 环境变量 → -profile → 用户 → 插件包 → 内置。
-func modelOrigin(f Flags, ps []*pkgs.Package) (kind, ref string) {
+// modelOrigin 按 Overrides 与 LoadAll 的叠加顺序反过来查：参数 → 环境变量 → -profile → 用户 → 产品配置层 → 内置。
+func modelOrigin(f Flags, layers []Layer) (kind, ref string) {
 	// 参数与环境变量：入口把 <前缀>_MODEL / _BASE_URL 当参数缺省值，值相同就算环境变量给的。
 	for _, x := range []struct{ val, env, flag string }{
 		{f.Model, appid.EnvName("MODEL"), "-model"},
@@ -81,10 +80,9 @@ func modelOrigin(f Flags, ps []*pkgs.Package) (kind, ref string) {
 			return originProfile, user
 		}
 	}
-	for i := len(ps) - 1; i >= 0; i-- { // 后加载的包覆盖先加载的
-		k := ps[i]
-		if sets(k.Profile(), "model", "base_url") {
-			return originProfile, k.File
+	for i := len(layers) - 1; i >= 0; i-- { // 后叠的层覆盖先叠的
+		if sets(layers[i].Profile, "model", "base_url") {
+			return originProfile, layers[i].Name
 		}
 	}
 	base := f.BaseProfile

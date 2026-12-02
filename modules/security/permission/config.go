@@ -109,7 +109,7 @@ type Sessions struct {
 	Fixed toolhub.SandboxMode
 	// Load 首次用到某会话时读取其持久状态（可空）。
 	Load func(sessionID string) (Mode, []string)
-	// UserHome 用户级目录（<home>/modes、<home>/permissions.toml 所在）；空 = 不能在界面里编辑档位（edit.go）。
+	// UserHome 用户级目录（<home>/modes、<home>/permissions.toml 所在）；空 = 产品不能写用户级档位（档位编辑在产品层，Mortise docs/89 K8）。
 	UserHome string
 	// Protected 受保护目录（Setup 恒填应用 home，Mortise docs/63 W-6）：触及即 deny，不可覆盖。
 	Protected []string
@@ -428,4 +428,34 @@ func (s *Sessions) DefaultSandboxFor(tool string) toolhub.SandboxMode {
 	}
 	_ = tool
 	return d.SandboxLevel()
+}
+
+// Reload 自定义档位文件改过之后立即重读（产品的档位编辑命令写完文件后调），变化的档位标记为已更新：
+// 用着它们的会话下一回合收到"配置已更新"。重读失败保留旧定义并返回错误。
+func (s *Sessions) Reload() error {
+	changed, err := s.reg().Refresh()
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gen == nil {
+		s.gen = map[Mode]int{}
+	}
+	for _, m := range changed {
+		s.gen[m]++
+	}
+	return nil
+}
+
+// SetDefault 改当前进程里新会话的缺省档位（产品写完用户级 permissions.toml 后调）。启动参数固定了档位（Pinned）时
+// 不改，返回固定原因。
+func (s *Sessions) SetDefault(m Mode) (pinned string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Pinned != "" {
+		return s.Pinned
+	}
+	s.Default = m
+	return ""
 }

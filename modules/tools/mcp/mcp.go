@@ -124,19 +124,19 @@ func checkServers(ss []Server) error {
 			}
 		}
 		switch s.Scope {
-		case "", ScopeGlobal, ScopeWorkspace:
+		case "", ScopeGlobal, legacyScopeWorkspace: // 旧值 workspace 照常读入，装配时按全局处理（placeServers）
 		default:
-			return fmt.Errorf("服务 %s 的 scope %q 不合法（global / workspace）", s.Name, s.Scope)
+			return fmt.Errorf("服务 %s 的 scope %q 不合法（只有 global）", s.Name, s.Scope)
 		}
 	}
 	return nil
 }
 
-// 实例范围（Server.Scope）。
-const (
-	ScopeGlobal    = "global"
-	ScopeWorkspace = "workspace"
-)
+// ScopeGlobal 实例范围（Server.Scope）：只有全局一种，所有会话共用一份进程（Mortise docs/89 §1.6）。
+const ScopeGlobal = "global"
+
+// legacyScopeWorkspace 旧配置里的按工作区范围：读入时不报错，装配时按全局处理。
+const legacyScopeWorkspace = "workspace"
 
 // 定义来源（Server.Source）。
 const (

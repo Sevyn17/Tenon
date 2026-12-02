@@ -72,11 +72,7 @@ func TestProjectLayerIgnored(t *testing.T) {
 			t.Fatal("项目 profile.toml 不应生效")
 		}
 	}
-	for _, p := range rt.Packages {
-		if p.Name == "projpkg" {
-			t.Fatal("项目插件包不应加载")
-		}
-	}
+	// 插件包由产品加载（Mortise client/modules/packages，只扫用户级目录）；内核不认识插件包，项目里的 plugins/ 自然不生效。
 	mv, ok := rt.Rt.Asm.Value(mcp.Service)
 	if !ok {
 		t.Fatal("缺 mcp 服务")

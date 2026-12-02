@@ -39,6 +39,12 @@ type ExtVersioner interface {
 	Version() string
 }
 
+// ExtDynamicCaps Extension 的可选扩展：按当前装配判断的能力（如某个组件开着才报），每次 hello 时调用。
+// 不能在里面调 App.Hello（会递归）；判断能否重建用 App.CanRebuild，取组件服务用 App.Service。
+type ExtDynamicCaps interface {
+	DynamicCapabilities(a *App) []string
+}
+
 // ExtCommand 一条扩展命令。
 type ExtCommand struct {
 	Handler ExtHandler
@@ -74,14 +80,15 @@ func Bind[In, Out any](f func(context.Context, ExtCall, In) (Out, error)) ExtHan
 // reservedRoots tenon 保留的命令根（docs/61 3.2）：扩展命令不能以它们开头（历史产品根除外）。
 // 含 B 卡将要加的 terminal. 等。不带点的项按「等于或以它加点开头」判断（interaction 另外覆盖 interactions.）。
 var reservedRoots = []string{
-	"session.", "sessions.", "mode.", "workspace.", "models.", "mcp.", "packages.", "plugins.",
+	"session.", "sessions.", "workspace.", "models.", "plugins.",
 	"artifact.", "interaction", "trace.", "feedback.", "hello",
 	"terminal.", "browser.", "memory.", "agents.", "goal.", "tasks.", "git.",
 }
 
-// legacyRoots 冻结的「历史产品根」：platform.*、models.providers.*、changes.*（Mortise docs/89 K7）、skills.*（K6）迁出后名字不变，由产品扩展注册（docs/61 3.2）。
+// legacyRoots 冻结的「历史产品根」：platform.*、models.providers.*、changes.*（Mortise docs/89 K7）、skills.*（K6）、
+// mcp.*、packages.*、mode.* 的管理命令（K8；mode.list / get / set 仍是核心命令，撞名检查照旧拦）迁出后名字不变，由产品扩展注册（docs/61 3.2）。
 // 只有这两个根允许不带命名空间。冻结：不要再加。
-var legacyRoots = []string{"platform.", "models.providers.", "changes.", "skills."}
+var legacyRoots = []string{"platform.", "models.providers.", "changes.", "skills.", "mcp.", "packages.", "mode."}
 
 // ReservedRoots tenon 保留的命令根（只读副本，产品自己的一致性测试用）。
 func ReservedRoots() []string { return slices.Clone(reservedRoots) }
@@ -101,6 +108,7 @@ type extTable struct {
 	cmds  map[string]ExtCommand
 	ns    []string // 命名空间，按注册顺序
 	caps  []string
+	dyn   []ExtDynamicCaps // 按装配判断的能力（ExtDynamicCaps）
 	infos []wire.ExtensionInfo
 }
 
@@ -174,6 +182,9 @@ func buildExt(exts []Extension) (*extTable, error) {
 			if c != "" && !slices.Contains(t.caps, c) {
 				t.caps = append(t.caps, c)
 			}
+		}
+		if d, ok := e.(ExtDynamicCaps); ok {
+			t.dyn = append(t.dyn, d)
 		}
 		info := wire.ExtensionInfo{Namespace: ns}
 		if v, ok := e.(ExtVersioner); ok {
@@ -309,6 +320,12 @@ func (c *Conn) watchExt(sub *bus.Sub) {
 }
 
 // —— 重建 ——
+
+// CanRebuild 能否在当前目录上重建运行时（有能重建的工作区管理器；CLI 没有）。Rebuild 在不能时什么也不做。
+func (a *App) CanRebuild() bool {
+	_, ok := a.o.Workspaces.(Reloader)
+	return a.o.Workspaces != nil && ok
+}
 
 // Rebuild 产品命令改了运行时依赖的配置后重建运行时（复用 mcp / providers 的「先写、判空闲、重建、失败回滚」）。
 // 调用方先写好磁盘，再调 Rebuild；undo 把磁盘改回（可空）。

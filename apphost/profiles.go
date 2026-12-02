@@ -20,6 +20,8 @@ import (
 type Profiles struct {
 	Base  string // 产品内置 profile 原文（空 = DefaultProfileTOML）
 	Extra string // -profile
+	// Layers 产品配置层（Contrib.Layers）：Reload 按同一套叠加重读，pending 才不会把它们算成改动。
+	Layers []Layer
 }
 
 func (p Profiles) path(scope string) (string, error) {
@@ -80,9 +82,9 @@ func providesDB(name string) bool {
 	return ok && slices.Contains(m.Provides, assemble.ServiceDB)
 }
 
-// Reload 与启动时同一套叠加（LoadAll）。
+// Reload 与启动时同一套叠加（LoadProfiles）。
 func (p Profiles) Reload() (*component.Profile, error) {
-	q, _, _, err := LoadAll(p.Base, p.Extra)
+	q, _, err := LoadProfiles(p.Base, p.Extra, p.Layers...)
 	return q, err
 }
 

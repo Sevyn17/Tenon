@@ -36,57 +36,12 @@ type ModeState struct {
 	Sandbox string `json:"sandbox"`
 }
 
-// ModeItem mode.show 的一行：权限项在档位下的取值与来源。
-type ModeItem struct {
-	Item    string `json:"item"`
-	Title   string `json:"title"`
-	Value   string `json:"value"`
-	Source  string `json:"source"`
-	Bounded bool   `json:"bounded"` // 匹配是否构成边界（shell 命令匹配不构成）
-	// 以下 docs/51 第 6 节（权限档位页），含义见 wire.ModeItem。
-	Class      string   `json:"class,omitempty"`
-	Type       string   `json:"type,omitempty"`
-	Owner      string   `json:"owner,omitempty"`
-	Tools      []string `json:"tools,omitempty"`
-	Levels     []string `json:"levels,omitempty"`
-	Allow      []string `json:"allow,omitempty"`
-	Ask        []string `json:"ask,omitempty"`
-	Deny       []string `json:"deny,omitempty"`
-	Overridden bool     `json:"overridden,omitempty"`
-}
-
-// CapModeEdit hello 能力：mode.save / mode.remove / mode.setDefault 可用（docs/51 第 6 节）。
-const CapModeEdit = "mode.edit"
-
-// ModeDetail 档位本身的信息（mode.show 的档位字段）。
-type ModeDetail struct {
-	Name, Base, Description string
-	Builtin                 bool
-	Editable                bool   // 用户级自定义档位：能 save / remove
-	Revision                string // 档位文件当前版本
-}
-
-// ModeEditor Modes 的可选扩展（docs/51 第 6 节）：在界面里编辑档位。做成可选接口，已有实现不受影响；
-// 没实现或 Editable 为假时 mode.save / remove / setDefault 返回 unsupported，hello 不报 mode.edit。
-// 返回的错误是 *Error 时原样交给客户端（invalid / not_found / conflict）。
-type ModeEditor interface {
-	Editable() bool
-	Detail(mode string) (ModeDetail, error)
-	SaveMode(d wire.ModeDraft, revision string, create bool) (ModeInfo, string, error)
-	// RemoveMode 返回删后的新会话缺省档位；fellBack 表示删的正是缺省档位、已退回内置缺省。
-	RemoveMode(id, revision string) (def string, fellBack bool, err error)
-	// SetDefaultMode 返回生效的缺省档位；pinned 非空表示被别处固定（文件照写）。
-	SetDefaultMode(id string) (def, pinned string, err error)
-}
-
 // Modes 权限档位（permission 插件提供，应用适配）。
 type Modes interface {
 	List() []ModeInfo
 	Get(session string) ModeState
 	// Set 切换档位（只改内存，持久化由 App 做）。档位不存在返回 not_found。
 	Set(session, mode string) (ModeState, error)
-	// Show 档位的完整取值表；mode 为空取 session 的当前档位。
-	Show(session, mode string) ([]ModeItem, error)
 	// Notice 档位文件有变化时的提示（每回合开始调用）；无变化返回空。
 	Notice(session string) string
 	// SessionRules 会话已有的允许规则。
@@ -150,9 +105,6 @@ func (e *ReloadReverted) Unwrap() error { return e.Err }
 
 // Followups 按一个回合的输入与回答生成建议追问（模型侧调用）；model 是会话的模型。
 type Followups func(ctx context.Context, model, input, answer string) ([]string, error)
-
-// Titler 按会话的第一条用户消息生成短标题（模型侧调用）；返回空串表示没有合适的标题。
-type Titler func(ctx context.Context, model, input string) (string, error)
 
 // Files 列工作区文件（fs 插件的 ListFiles 适配）：遵守 .gitignore，只读，不出工作目录。
 type Files func(ctx context.Context, query string, limit int) ([]wire.FileInfo, bool, error)

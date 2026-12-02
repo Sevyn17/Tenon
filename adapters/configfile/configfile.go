@@ -4,7 +4,7 @@
 // apphost 用它接用户级配置；嵌入方想要文件配置时显式传给 tenon.WithLayeredConfig。
 //
 // 只有用户层 <home>/<文件名>.toml：不读工作目录里的项目配置（docs/89 K1）。文件都不存在时没有层。
-// 插件包不在这里：它的贡献是结构化的段，走 pkgs.Service。
+// 产品另交的配置层与服务不在这里：走 apphost.Contrib。
 package configfile
 
 import (

@@ -1,6 +1,7 @@
 package std
 
-// 依赖具体标准模块的协议适配（Mortise docs/62 §3.2、K6）：权限档位、MCP、工作区文件列表。
+// 依赖具体标准模块的协议适配（Mortise docs/62 §3.2、K6）：权限档位、工作区文件列表。
+// MCP 管理、档位编辑与 mode.show 由产品经扩展命令注册（Mortise docs/89 K8）。
 // 原来写在 adapters.Fill 里，根包因此间接链接这些模块；现在在本包 init 里经 adapters.Register 登记，
 // 只有导入 tenon/std 的应用才有这些能力。
 
@@ -12,7 +13,6 @@ import (
 	"github.com/Sevyn17/tenon/appapi/wire"
 	"github.com/Sevyn17/tenon/modules/security/permission"
 	"github.com/Sevyn17/tenon/modules/tools/fs"
-	"github.com/Sevyn17/tenon/modules/tools/mcp"
 )
 
 // MaxScanFiles workspace.files 最多遍历的文件数（大仓库里 @ 文件只看前这么多个）。
@@ -28,13 +28,6 @@ func Adapters(o *appapi.Options, p adapters.Parts) error {
 	}
 	if p.Asm == nil {
 		return nil
-	}
-	if o.MCP == nil { // MCP 管理页（客户端改进 M11 配置T14）：mcp.list / test / setEnabled
-		if v, ok := p.Asm.Value(mcp.Service); ok {
-			if s, ok := v.(*mcp.ServiceAPI); ok && s != nil {
-				o.MCP = MCP{S: s}
-			}
-		}
 	}
 	var perms *permission.Sessions
 	if v, ok := p.Asm.Value(permission.Service); ok {

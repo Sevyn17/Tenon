@@ -23,7 +23,6 @@ import (
 	"github.com/Sevyn17/tenon/runtime/component"
 	"github.com/Sevyn17/tenon/runtime/ext"
 	"github.com/Sevyn17/tenon/runtime/host"
-	"github.com/Sevyn17/tenon/runtime/pkgs"
 	"github.com/Sevyn17/tenon/runtime/resmgr"
 	"github.com/Sevyn17/tenon/runtime/sessioncfg"
 	"github.com/Sevyn17/tenon/runtime/store"
@@ -81,8 +80,8 @@ type Runtime struct {
 	UI      assemble.UI // StartOptions.UI；nil = 协议界面（提问经协议回答）
 	// Notes 装配提示（横幅 / explain 显示）。
 	Notes []string
-	// Packages 已加载的插件包（用户级）。
-	Packages []*pkgs.Package
+	// Contrib 这次装配用的产品贡献（AppOptions.Contrib 的结果）。
+	Contrib Contrib
 	// ExtraProfile -profile 指定的文件（plugins.set 重新合并时用）。
 	ExtraProfile string
 	// BaseProfile 产品内置的 base profile 原文（同 Flags.BaseProfile）。
@@ -123,6 +122,8 @@ type AppOptions struct {
 	DefaultAgent string
 	// Agents 产品的会话配置 Resolver（tenon.WithAgents）：定义格式、内置与副本由产品实现（产品层）。
 	Agents []sessioncfg.Resolver
+	// Contrib 产品贡献的配置层与服务（见 Contrib）；nil = 没有。每次建运行时调一次。
+	Contrib ContribFunc
 }
 
 // Start 读 profile，用 SDK 按 profile 装配（tenon.WithProfile）并启动组件（打开存储）。
@@ -132,7 +133,7 @@ func Start(o StartOptions) (*Runtime, error) { return start(o, nil) }
 // loaded 已经读好的 profile（workspace.reload 新配置起不来时，用上一次成功的这份再开一次）。
 type loaded struct {
 	p     *component.Profile
-	ps    []*pkgs.Package
+	c     Contrib
 	notes []string
 }
 
@@ -144,38 +145,47 @@ func start(o StartOptions, pre *loaded) (*Runtime, error) {
 	}
 	var (
 		p     *component.Profile
-		ps    []*pkgs.Package
+		c     Contrib
 		notes []string
 	)
 	if pre != nil {
-		p, ps = pre.p, pre.ps
+		p, c = pre.p, pre.c
 		notes = append([]string(nil), pre.notes...)
 	} else {
-		p, ps, notes, err = LoadAll(o.Flags.BaseProfile, o.Flags.Profile)
+		if o.App.Contrib != nil {
+			if c, err = o.App.Contrib(); err != nil {
+				return nil, fmt.Errorf("读产品贡献: %w", err)
+			}
+		}
+		p, notes, err = LoadProfiles(o.Flags.BaseProfile, o.Flags.Profile, c.Layers...)
 		if err != nil {
 			return nil, fmt.Errorf("读 profile: %w", err)
 		}
+		notes = append(append([]string(nil), c.Notes...), notes...)
 	}
-	r := &Runtime{Profile: p, Root: root, UI: o.UI, Notes: notes, Packages: ps,
+	r := &Runtime{Profile: p, Root: root, UI: o.UI, Notes: notes, Contrib: c,
 		ExtraProfile: o.Flags.Profile, BaseProfile: o.Flags.BaseProfile,
-		loaded: &loaded{p: p, ps: ps, notes: append([]string(nil), notes...)}}
+		loaded: &loaded{p: p, c: c, notes: append([]string(nil), notes...)}}
 	opts := []tenon.Option{
 		tenon.WithProfile(p), tenon.WithWorkdir(root),
 		// 原样传路径（保留大小写，显示用）；比较一律经 store.WorkdirKey（Mortise docs/89 K2）。
-		tenon.WithWorkspace(root), tenon.WithPackages(ps),
+		tenon.WithWorkspace(root),
 		// 部署期配置从文件读（18 方案）：只有用户级 <home>。
 		tenon.WithLayeredConfig(configfile.New(Home())),
 		tenon.WithSleepAfter(o.SleepAfter),
 		tenon.WithReadyErrors(func(errs []error) { r.readyErrs = errs }),
 		tenon.WithProtocolOptions(func(ao *appapi.Options) {
-			ao.Profile, ao.Packages = p, ps
-			ao.Profiles = Profiles{Base: o.Flags.BaseProfile, Extra: o.Flags.Profile}
+			ao.Profile = p
+			ao.Profiles = Profiles{Base: o.Flags.BaseProfile, Extra: o.Flags.Profile, Layers: c.Layers}
 			ao.Upload, ao.Workspaces = o.App.Upload, o.App.Workspaces
 			ao.Extensions = o.App.Extensions
 		}),
 	}
 	for name, kv := range Overrides(o.Flags, root) { // 命令行参数：叠在 profile 的组件配置上
 		opts = append(opts, tenon.WithConfig(name, kv))
+	}
+	for k, v := range c.Services { // 产品贡献的服务（Contrib.Services）
+		opts = append(opts, tenon.WithService(k, v))
 	}
 	if o.App.MaxSteps >= 0 {
 		opts = append(opts, tenon.WithKernel(map[string]any{"max_steps": o.App.MaxSteps}))
@@ -220,7 +230,7 @@ func start(o StartOptions, pre *loaded) (*Runtime, error) {
 		return nil, fmt.Errorf("装配: 没有提供 %s 的存储组件", assemble.ServiceDB)
 	}
 	if m := in.Models; m != nil { // 缺省模型由哪项设置决定（models.list 的 effective）；回落提示进横幅
-		refineOrigin(m, o.Flags, ps)
+		refineOrigin(m, o.Flags, c.Layers)
 		if m.Notice != "" {
 			r.Notes = append(r.Notes, m.Notice)
 		}

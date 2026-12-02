@@ -11,25 +11,25 @@ import (
 	"github.com/Sevyn17/tenon/appapi/wire"
 )
 
-type panicWebMCP struct{}
+type panicWebExt struct{}
 
-func (panicWebMCP) List(context.Context) (wire.MCPListResult, error) {
-	panic("测试：WebSocket命令异常")
+func (panicWebExt) Namespace() string      { return "px" }
+func (panicWebExt) Capabilities() []string { return nil }
+func (panicWebExt) Commands() map[string]appapi.ExtCommand {
+	return map[string]appapi.ExtCommand{"px.boom": {Handler: func(context.Context, appapi.ExtCall, json.RawMessage) (any, error) {
+		panic("测试：WebSocket命令异常")
+	}}}
 }
-func (panicWebMCP) Test(context.Context, wire.MCPServerDraft) ([]wire.MCPTool, error) {
-	return nil, nil
-}
-func (panicWebMCP) SetEnabled(context.Context, string, bool, string) error { return nil }
 
 func TestWSCommandPanicReturnsInternal(t *testing.T) {
-	app := newTestApp(t, func(o *appapi.Options) { o.MCP = panicWebMCP{} })
+	app := newTestApp(t, func(o *appapi.Options) { o.Extensions = []appapi.Extension{panicWebExt{}} })
 	ts := httptest.NewUnstartedServer(nil)
 	port := ts.Listener.Addr().(*net.TCPAddr).Port
 	ts.Config.Handler = New(Config{API: app, Token: testToken, Hosts: LoopbackHosts(port)})
 	ts.Start()
 	t.Cleanup(ts.Close)
 	c := dial(t, ts.URL)
-	m := c.call(1, "mcp.list", nil)
+	m := c.call(1, "px.boom", nil)
 	var e wire.Error
 	if err := json.Unmarshal(m["error"], &e); err != nil || e.Code != wire.CodeInternal {
 		t.Fatalf("命令 panic应返回 internal：%v err=%v", m, err)

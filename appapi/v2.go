@@ -86,7 +86,7 @@ func registerCommands(m map[string]handler) {
 }
 
 // 握手、会话、档位、工件、插件、工作区等基础命令（实现在本文件）。其余模块的命令在各自文件的 init 里登记：
-// interact.go、queue.go、mode_edit.go、packages.go、mcp.go。
+// interact.go、queue.go。
 func init() {
 	registerCommands(map[string]handler{
 		"hello":               bind((*App).Hello),
@@ -113,7 +113,6 @@ func init() {
 		"mode.list":        bind((*App).ModeList),
 		"mode.get":         bind((*App).ModeGet),
 		"mode.set":         bind((*App).ModeSet),
-		"mode.show":        bind((*App).ModeShow),
 		"artifact.get":     bind((*App).ArtifactGet),
 		"artifact.put":     bind((*App).ArtifactPut),
 		"trace.explain":    bind((*App).Trace),
@@ -242,9 +241,6 @@ func (v *App) capabilities() []string {
 	}
 	if o.Modes != nil {
 		out = append(out, "modes")
-		if ed, ok := o.Modes.(ModeEditor); ok && ed.Editable() { // docs/51 第 6 节：界面里编辑档位
-			out = append(out, CapModeEdit)
-		}
 	}
 	if o.Profile != nil {
 		out = append(out, "plugins")
@@ -260,9 +256,6 @@ func (v *App) capabilities() []string {
 		// reload（客户端改进 M3）：工作区管理器能在当前目录上重建运行时（workspace.reload）。CLI 没有管理器，不报。
 		if _, ok := o.Workspaces.(Reloader); ok {
 			out = append(out, "reload")
-			if _, ok := o.Workspaces.(PackageManager); ok { // 客户端改进 M11 配置T22：插件包管理（packages.go）
-				out = append(out, CapPackagesManage)
-			}
 		}
 	}
 	// 平台账号与按厂商管理的自定义模型（platform、providers 等）由产品扩展经 Extension.Capabilities 报（docs/61 T1、T2）。
@@ -297,15 +290,18 @@ func (v *App) capabilities() []string {
 	if v.queueOK() {
 		out = append(out, CapSendQueue)
 	}
-	// mcp（M11 配置T14）：mcp.list / test / save / remove / setEnabled。开了 mcp 插件才报（save / remove 是否可用看 editable）。
-	if o.MCP != nil {
-		out = append(out, CapMCP)
-	}
 	// 产品扩展的能力（docs/61 3.2，ext.go）：照常并进来，不重复。
 	if v.ext != nil {
 		for _, c := range v.ext.caps {
 			if !slices.Contains(out, c) {
 				out = append(out, c)
+			}
+		}
+		for _, d := range v.ext.dyn {
+			for _, c := range d.DynamicCapabilities(v) {
+				if c != "" && !slices.Contains(out, c) {
+					out = append(out, c)
+				}
 			}
 		}
 	}
@@ -817,7 +813,7 @@ func (v *App) Create(ctx context.Context, in wire.CreateArgs) (wire.SessionSnaps
 		}
 		return wire.SessionSnapshot{}, conflict(wire.ConflictExists, "session %s already exists", id)
 	}
-	if title != "" { // 初始标题（docs/57 4.2 钩子 3）：有标题后 autoTitle 不再改它
+	if title != "" { // 初始标题（docs/57 4.2 钩子 3）：有标题后产品的自动标题不再改它
 		if ms, ok := v.o.DB.(store.SessionMetaStore); ok {
 			if err := ms.UpdateSessionMeta(ctx, id, &title, nil); err != nil {
 				return wire.SessionSnapshot{}, err
@@ -1070,7 +1066,6 @@ func (v *App) Send(ctx context.Context, in wire.SendArgs) (wire.SendResult, erro
 		return wire.SendResult{}, err
 	}
 	v.unarchive(ctx, in.Session) // 往已归档的会话发消息自动恢复（客户端改进 M7）
-	v.autoTitle(ctx, in.Session, content)
 	return wire.SendResult{ClientID: in.ClientID, Queued: queued}, nil
 }
 
@@ -1785,38 +1780,6 @@ func (v *App) ModeSet(ctx context.Context, in wire.ModeSetArgs) (wire.ModeSetRes
 	return wire.ModeSetResult{State: wireMode(st), Committed: ok}, nil
 }
 
-// ModeShow 档位的完整取值表；mode 缺省取会话的当前档位。
-func (v *App) ModeShow(ctx context.Context, in wire.ModeShowArgs) (wire.ModeShowResult, error) {
-	m, err := v.modes()
-	if err != nil {
-		return wire.ModeShowResult{}, err
-	}
-	if in.Session == "" && in.Mode == "" {
-		return wire.ModeShowResult{}, Errorf(wire.CodeBadRequest, "missing session or mode")
-	}
-	mode := in.Mode
-	if in.Session != "" {
-		if err := v.exists(ctx, in.Session); err != nil {
-			return wire.ModeShowResult{}, err
-		}
-		if mode == "" {
-			mode = m.Get(in.Session).Mode
-		}
-	}
-	items, err := m.Show(in.Session, mode)
-	if err != nil {
-		return wire.ModeShowResult{}, err
-	}
-	out := wire.ModeShowResult{Mode: mode, Items: []wire.ModeItem{}}
-	for _, it := range items {
-		out.Items = append(out.Items, wire.ModeItem{Item: it.Item, Title: it.Title, Value: it.Value, Source: it.Source, Bounded: it.Bounded,
-			Class: it.Class, Type: it.Type, Owner: it.Owner, Tools: it.Tools, Levels: it.Levels, Allow: it.Allow, Ask: it.Ask, Deny: it.Deny,
-			Overridden: it.Overridden})
-	}
-	v.modeDetail(m, &out) // docs/51 第 6 节：档位本身的信息（mode_edit.go）
-	return out, nil
-}
-
 // —— 工件与 trace ——
 
 // ArtifactGet 分段读工件（G10）：offset / length 按字节，单次最多 MaxArtifactChunk。文本类且这一段是完整 UTF-8 时给 text，
@@ -2067,4 +2030,27 @@ func (a *App) modes() (Modes, error) {
 		return nil, Errorf(wire.CodeUnsupported, "permission plugin not installed")
 	}
 	return a.o.Modes, nil
+}
+
+// PluginRisks 打开插件前要确认的风险（客户端改进 M11 T24），由 effects 推断：exec → exec，network → network，
+// system_prompt / rewrite_result → prompt；tools 不单列（加的工具仍受档位与沙箱约束）。按 wire.Risk* 的顺序去重。
+func PluginRisks(effects []string) []string {
+	seen := map[string]bool{}
+	for _, e := range effects {
+		switch e {
+		case component.EffectExec:
+			seen[wire.RiskExec] = true
+		case component.EffectNetwork:
+			seen[wire.RiskNetwork] = true
+		case component.EffectSystemPrompt, component.EffectRewriteResult:
+			seen[wire.RiskPrompt] = true
+		}
+	}
+	out := []string{}
+	for _, r := range []string{wire.RiskExec, wire.RiskNetwork, wire.RiskPrompt} {
+		if seen[r] {
+			out = append(out, r)
+		}
+	}
+	return out
 }

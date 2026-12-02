@@ -1,5 +1,5 @@
 // Package adapters 把装配结果接成应用协议（appapi）的可选能力。本包只做与具体插件无关的通用部分：
-// 模型列表与切换、建议追问、自动标题、手动压缩、工件、删除会话时的清理、扩展取装配服务。
+// 模型列表与切换、建议追问、手动压缩、工件、删除会话时的清理、扩展取装配服务。
 //
 // 依赖具体标准模块的适配（权限档位、技能、MCP、文件检查点、工作区文件列表）在 tenon/std 里，
 // 由 std 的 init 经 [Register] 登记（Mortise docs/62 K6）。只 import 根包、不导入 std 的应用拿到的就是
@@ -63,9 +63,6 @@ func Fill(o *appapi.Options, p Parts) error {
 		}
 		if o.Followups == nil {
 			o.Followups = FollowupsFrom(m)
-		}
-		if o.Titler == nil {
-			o.Titler = TitlerFrom(m)
 		}
 	}
 	if o.Artifacts == nil && p.Blobs != nil {

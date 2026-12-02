@@ -11,18 +11,15 @@ import (
 	"strings"
 )
 
-// PackageInfo 一个已加载插件包的摘要，explain 用（T4d）。
-type PackageInfo struct {
-	Name     string
-	Scope    string   // user / project
-	File     string   // 清单路径
-	Contents string   // 内容摘要
-	Agents   []string // 贡献的定义，如 "platform:helper"
+// ExplainSection 产品附加到 explain 里的一段（标题 + 若干行）。内核不解释内容。
+type ExplainSection struct {
+	Title string
+	Lines []string
 }
 
-// SetPackages 记下已加载的插件包（explain 用）。应用在装配后调。
-func (a *Assembly) SetPackages(ps []PackageInfo) {
-	a.packages = append([]PackageInfo(nil), ps...)
+// AddExplain 追加一段产品说明（explain 输出在插件列表之后）。应用在装配后调。
+func (a *Assembly) AddExplain(s ExplainSection) {
+	a.extra = append(a.extra, ExplainSection{Title: s.Title, Lines: append([]string(nil), s.Lines...)})
 }
 
 // Explain 把装配结果写成可读文本。profileSources 可为 nil。
@@ -48,16 +45,10 @@ func (a *Assembly) Explain(w io.Writer, profileSources map[string]string) {
 			}
 		}
 	}
-	if len(a.packages) > 0 {
-		fmt.Fprintln(w, "插件包：")
-		for _, p := range a.packages {
-			fmt.Fprintf(w, "  %s（%s）  ← %s\n", p.Name, orDefault(p.Scope, "未知来源"), p.File)
-			if p.Contents != "" {
-				fmt.Fprintf(w, "      内容：%s\n", p.Contents)
-			}
-			if len(p.Agents) > 0 {
-				fmt.Fprintf(w, "      定义：%s\n", strings.Join(p.Agents, "、"))
-			}
+	for _, s := range a.extra {
+		fmt.Fprintln(w, s.Title+"：")
+		for _, l := range s.Lines {
+			fmt.Fprintln(w, "  "+l)
 		}
 	}
 	fmt.Fprintln(w, "插槽与服务：")

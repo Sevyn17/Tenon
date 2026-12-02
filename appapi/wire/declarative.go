@@ -6,7 +6,7 @@ package wire
 // TS 类型（web/src/wire.gen.ts 的 DeclNode / DeclAction），框架在协议边界按
 // declKinds 表校验。三处同源。
 //
-// 为什么放在 wire 而不是 runtime/pkgs：视图是 `UISlot.View` 的载荷，跟 Entry、
+// 为什么放在 wire：视图是 `UISlot.View` 的载荷，跟 Entry、
 // UISlot 一样是线上类型，应该走同一条生成链（tsgen）。放在 pkgs 时它是全框架
 // 唯一一份「手写两份、两边无法互相校验」的契约——2026-11-14 就因此错了四处
 // 字段名（code 写成 text、keyValue 写成 keyValue、button/link 写成 text），

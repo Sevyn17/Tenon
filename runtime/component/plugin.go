@@ -329,8 +329,8 @@ type Assembly struct {
 	collections []collectionReg
 	// collMigrations 集合迁移登记，按 After 拓扑排序后跑。
 	collMigrations []collectionMigration
-	// packages 已加载插件包的摘要（T4d，explain 用）；应用在装配后经 SetPackages 填。
-	packages []PackageInfo
+	// extra 产品附加的 explain 段（AddExplain）。
+	extra []ExplainSection
 }
 
 // 装配错误。

@@ -29,16 +29,11 @@ var tsTypes = []any{
 	QueuedInput{}, QueueChanged{}, UnqueueArgs{}, UnqueueResult{},
 	RewindResult{}, CompactArgs{}, CompactResult{}, ForkArgs{}, SetWorkdirArgs{}, SettingsArgs{}, SettingsResult{}, ModelInfo{}, ModelsListResult{}, EffectiveModel{}, WorkspaceInfo{}, LocateArgs{}, LocateResult{}, WorkspaceOpenArgs{}, WorkspaceOpenResult{}, WorkspaceReloadArgs{}, WorkspaceReloadResult{}, Response{},
 	RespondArgs{}, RespondResult{}, InteractionsResult{}, ModeInfo{}, ModeListResult{}, ModeSetArgs{},
-	ModeSetResult{}, ModeShowArgs{}, ModeItem{}, ModeShowResult{},
-	ModeItemDraft{}, ModeDraft{}, ModeSaveArgs{}, ModeSaveResult{}, ModeRemoveArgs{}, ModeRemoveResult{}, ModeSetDefaultArgs{}, ModeSetDefaultResult{},
+	ModeSetResult{},
 	ArtifactGetArgs{}, ArtifactGetResult{},
 	ArtifactPutArgs{}, ArtifactPutResult{}, TraceArgs{}, TraceResult{}, FilesArgs{}, FileInfo{}, FilesResult{},
-
-	MCPTool{}, MCPServerInfo{}, MCPListResult{}, MCPServerDraft{}, MCPTestArgs{}, MCPTestResult{}, MCPSaveArgs{}, MCPRemoveArgs{}, MCPSetEnabledArgs{}, MCPEditResult{},
-	TrustMCPServer{}, TrustHook{},
 	ConfigField{}, PluginInfo{},
-	PluginPending{}, ProfileScope{}, PluginsListResult{}, PluginsSetArgs{}, PluginsSetResult{}, PackageInfo{}, UISlot{}, UIData{}, PackagesListResult{},
-	PackagesPreviewArgs{}, PackagesPreviewResult{}, PackageConfig{}, PackageInstalled{}, PackagesInstallArgs{}, PackagesRemoveArgs{}, PackagesSetEnabledArgs{}, PackagesEditResult{},
+	PluginPending{}, ProfileScope{}, PluginsListResult{}, PluginsSetArgs{}, PluginsSetResult{},
 	Empty{}, Error{},
 }
 
@@ -63,11 +58,7 @@ var tsConsts = []struct {
 		CodeUnsupported, CodeInternal}},
 	{"ConflictReasons", []string{ConflictExists, ConflictAnswered, ConflictStale, ConflictLeased}},
 	{"InvalidReasons", []string{InvalidOtherWorkspace}},
-	{"MCPScopes", []string{MCPScopeGlobal, MCPScopeWorkspace}},
 	{"Risks", []string{RiskExec, RiskNetwork, RiskWrite, RiskConfig, RiskPrompt, RiskCommands}},
-	{"VersionCompares", []string{VersionNewer, VersionSame, VersionOlder, VersionUnknown}},
-	{"MCPStates", []string{MCPStateConnected, MCPStateStarting, MCPStateFailed, MCPStateDisabled}},
-	{"MCPTransports", []string{MCPTransportStdio, MCPTransportHTTP}},
 	{"NoticeLevels", []string{NoticeInfo, NoticeWarn, NoticeError}},
 }
 

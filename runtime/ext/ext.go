@@ -40,11 +40,10 @@ const Optional = "?"
 
 // 应用预置的服务（component.Spec.Inject 的键）。
 const (
-	ServiceHost     = "service:host"     // *host.Host
-	ServiceUI       = "service:ui"       // assemble.UI
-	ServiceWorkdir  = "service:workdir"  // string：工作目录绝对路径
-	ServicePackages = "service:packages" // []*pkgs.Package：已加载的插件包
-	ServiceLayers   = "service:layers"   // component.LayeredConfig：部署期配置的分层来源
+	ServiceHost    = "service:host"    // *host.Host
+	ServiceUI      = "service:ui"      // assemble.UI
+	ServiceWorkdir = "service:workdir" // string：工作目录绝对路径
+	ServiceLayers  = "service:layers"  // component.LayeredConfig：部署期配置的分层来源
 	// ServiceResources *resmgr.Bound：统一资源管理器按本工作区绑定的视图（apphost 注入；没注入时组件自己管实例）。
 	ServiceResources = "service:resources"
 )

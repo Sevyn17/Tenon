@@ -93,6 +93,9 @@ func LoadConfig(path string) (Config, error) {
 	return c, nil
 }
 
+// Check 校验钩子并编译 matcher（产品在解析外部来源的钩子时用；装配时 ServiceExtraHooks 交来的照样再校验一次）。
+func Check(hs []Hook) error { return checkHooks(hs) }
+
 // checkHooks 校验钩子并编译 matcher（配置文件与插件包的 [[hook]] 段共用）。
 func checkHooks(hs []Hook) error {
 	for i := range hs {

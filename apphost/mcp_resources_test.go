@@ -169,47 +169,45 @@ func instancesOf(wm *WorkspaceManager, id string) (n, refs int) {
 	return
 }
 
-// 切换工作区、重建运行时：全局范围的服务进程不重启（启动次数不变、同一个实例）；工作区范围的按工作区各起一份。
+// MCP 实例只有全局一种（Mortise docs/89 §1.6）：切换工作区、重建运行时，服务进程都不重启（启动次数不变、同一个实例）。
+// 旧配置里的 scope = "workspace" 按全局处理。
 func TestMCPGlobalSurvivesSwitch(t *testing.T) {
 	pidsG := filepath.Join(t.TempDir(), "g")
 	pidsW := filepath.Join(t.TempDir(), "w")
 	e := newMCPEnv(t, "")
 	if err := os.WriteFile(filepath.Join(e.home, "mcp.toml"),
-		[]byte(fakeServerTOML(t, "g", "global", pidsG)+fakeServerTOML(t, "w", "", pidsW)), 0o644); err != nil {
+		[]byte(fakeServerTOML(t, "g", "global", pidsG)+fakeServerTOML(t, "w", "workspace", pidsW)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	wm := e.open(t, time.Hour)
 	if got := mcpTools(t, wm); !slices.Equal(got, []string{"mcp__g__g_tool", "mcp__w__w_tool"}) {
 		t.Fatalf("A 的工具：%v", got)
 	}
-	gKey := mcpService(t, wm).Servers()[0].Instance
+	keys := map[string]any{}
+	for _, s := range mcpService(t, wm).Servers() {
+		keys[s.Name] = s.Instance
+	}
 	if _, err := wm.Open(context.Background(), e.b); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := wm.Reload(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if g, w := starts(t, pidsG), starts(t, pidsW); g != 1 || w != 2 {
-		t.Fatalf("切换 + 重建后：全局服务启动 %d 次（应 1），工作区服务启动 %d 次（应 2：A、B 各一份）", g, w)
+	if g, w := starts(t, pidsG), starts(t, pidsW); g != 1 || w != 1 {
+		t.Fatalf("切换 + 重建后：g 启动 %d 次、w 启动 %d 次（都应 1：只有全局实例）", g, w)
 	}
 	if got := mcpTools(t, wm); !slices.Equal(got, []string{"mcp__g__g_tool", "mcp__w__w_tool"}) {
 		t.Fatalf("B 的工具：%v", got)
 	}
-	st := mcpService(t, wm).Servers()
-	if st[0].Instance != gKey || st[0].Scope != mcp.ScopeGlobal || st[0].State != mcp.StateConnected || st[0].Source != mcp.SourceUser {
-		t.Fatalf("全局服务应是同一个实例：%+v vs %+v", st[0].Instance, gKey)
+	for _, s := range mcpService(t, wm).Servers() {
+		if s.Instance != keys[s.Name] || s.Scope != mcp.ScopeGlobal || s.State != mcp.StateConnected || s.Source != mcp.SourceUser {
+			t.Fatalf("%s 应是同一个全局实例：%+v vs %+v", s.Name, s, keys[s.Name])
+		}
 	}
-	if st[1].Instance.Workspace != WorkspaceKey(e.b) || st[1].Cwd != e.b {
-		t.Fatalf("工作区服务应按 B 分配、工作目录为 B：%+v", st[1])
-	}
-	if n, refs := instancesOf(wm, "g"); n != 1 || refs != 1 {
-		t.Fatalf("全局实例 %d 份、引用 %d（应 1、1）", n, refs)
-	}
-	if n, refs := instancesOf(wm, "w"); n != 2 || refs != 1 { // A 的那份空闲中（1 小时后回收）
-		t.Fatalf("工作区实例 %d 份、引用 %d（应 2、1）", n, refs)
-	}
-	if got := mcpService(t, wm).Instances(); len(got) != 3 {
-		t.Fatalf("service:mcp 的实例列表：%+v", got)
+	for _, n := range []string{"g", "w"} {
+		if c, refs := instancesOf(wm, n); c != 1 || refs != 1 {
+			t.Fatalf("%s 实例 %d 份、引用 %d（应 1、1）", n, c, refs)
+		}
 	}
 	wm.Close()
 	if got := wm.Resources().List(); len(got) != 0 {
@@ -217,69 +215,58 @@ func TestMCPGlobalSurvivesSwitch(t *testing.T) {
 	}
 }
 
-// 同一服务在 A 工作区启用、B 工作区不启用：两边工具列表不同；B 的状态里标明停用。
-func TestMCPEnabledPerWorkspace(t *testing.T) {
+// 启用记录只有全局：停用后任何工作区都没有它的工具，状态里标停用（disabled_scope = global）。
+func TestMCPEnabledGlobal(t *testing.T) {
 	pids := filepath.Join(t.TempDir(), "g")
 	e := newMCPEnv(t, "")
 	if err := os.WriteFile(filepath.Join(e.home, "mcp.toml"), []byte(fakeServerTOML(t, "g", "global", pids)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := (&mcp.Enabled{Workspace: mcp.WorkspaceKey(e.b)}).Set("g", false, mcp.EnableWorkspace); err != nil {
+	if err := (&mcp.Enabled{}).Set("g", false, mcp.EnableGlobal); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(e.home, mcp.EnabledFile)); err != nil {
 		t.Fatalf("启用记录应写在用户级目录：%v", err)
 	}
 	wm := e.open(t, time.Hour)
-	if got := mcpTools(t, wm); !slices.Equal(got, []string{"mcp__g__g_tool"}) {
-		t.Fatalf("A 应有 g 的工具：%v", got)
+	for i, dir := range []string{e.a, e.b} {
+		if i > 0 {
+			if _, err := wm.Open(context.Background(), dir); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := mcpTools(t, wm); len(got) != 0 {
+			t.Fatalf("%s：g 已停用，不应有它的工具：%v", dir, got)
+		}
+		st := mcpService(t, wm).Servers()
+		if len(st) != 1 || st[0].Enabled || st[0].DisabledScope != mcp.EnableGlobal || st[0].State != mcp.StateDisabled {
+			t.Fatalf("%s：g 应列出且标停用：%+v", dir, st)
+		}
 	}
-	if _, err := wm.Open(context.Background(), e.b); err != nil {
-		t.Fatal(err)
-	}
-	if got := mcpTools(t, wm); len(got) != 0 {
-		t.Fatalf("B 没启用 g，不应有它的工具：%v", got)
-	}
-	st := mcpService(t, wm).Servers()
-	if len(st) != 1 || st[0].Enabled || st[0].DisabledScope != mcp.EnableWorkspace || st[0].State != mcp.StateDisabled {
-		t.Fatalf("B 里 g 应列出且标停用：%+v", st)
-	}
-	// B 没有引用：全局实例空闲中（A 关了、B 不用），不重启也不报错。
-	if n, refs := instancesOf(wm, "g"); n != 1 || refs != 0 {
-		t.Fatalf("g 实例 %d 份、引用 %d（应 1、0）", n, refs)
+	if n := starts(t, pids); n != 0 {
+		t.Fatalf("停用的服务不应启动，启动了 %d 次", n)
 	}
 }
 
-// 没有引用的实例按空闲时长回收；全局实例在切换的空档里不被回收（空闲时长很短也一样）。
+// 切换的空档里全局实例不被回收（空闲时长很短也一样）；停用后没人引用，按空闲时长回收。
 func TestMCPIdleReclaim(t *testing.T) {
 	pidsG := filepath.Join(t.TempDir(), "g")
-	pidsW := filepath.Join(t.TempDir(), "w")
 	e := newMCPEnv(t, "")
-	if err := os.WriteFile(filepath.Join(e.home, "mcp.toml"),
-		[]byte(fakeServerTOML(t, "g", "global", pidsG)+fakeServerTOML(t, "w", "", pidsW)), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(e.home, "mcp.toml"), []byte(fakeServerTOML(t, "g", "global", pidsG)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	wm := e.open(t, 150*time.Millisecond)
 	if _, err := wm.Open(context.Background(), e.b); err != nil {
 		t.Fatal(err)
 	}
-	keyA := WorkspaceKey(e.a)
-	waitUntil(t, "A 的工作区实例回收", func() bool {
-		for _, in := range wm.Resources().List() {
-			if in.Key.Workspace == keyA {
-				return false
-			}
-		}
-		return true
-	})
+	time.Sleep(300 * time.Millisecond)
 	if g := starts(t, pidsG); g != 1 {
 		t.Fatalf("全局服务启动了 %d 次，切换的空档里不应被回收", g)
 	}
-	if n, refs := instancesOf(wm, "w"); n != 1 || refs != 1 {
-		t.Fatalf("应只剩 B 的工作区实例：%d 份、引用 %d", n, refs)
+	if n, refs := instancesOf(wm, "g"); n != 1 || refs != 1 {
+		t.Fatalf("g 实例 %d 份、引用 %d（应 1、1）", n, refs)
 	}
-	// 停用后重建：g 没人引用了，按空闲时长回收。
-	if err := (&mcp.Enabled{Workspace: mcp.WorkspaceKey(e.b)}).Set("g", false, mcp.EnableWorkspace); err != nil {
+	if err := (&mcp.Enabled{}).Set("g", false, mcp.EnableGlobal); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := wm.Reload(context.Background()); err != nil {

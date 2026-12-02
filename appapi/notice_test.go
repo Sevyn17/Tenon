@@ -136,7 +136,6 @@ func (m *fakeModes) Get(string) ModeState { return ModeState{Mode: "ask", Label:
 func (m *fakeModes) Set(_, mode string) (ModeState, error) {
 	return ModeState{Mode: mode, Label: mode}, nil
 }
-func (m *fakeModes) Show(string, string) ([]ModeItem, error) { return nil, nil }
 func (m *fakeModes) Notice(string) string {
 	m.mu.Lock()
 	defer m.mu.Unlock()

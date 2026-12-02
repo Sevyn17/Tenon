@@ -2,7 +2,7 @@ package hooks
 
 // 插件登记（thin-kernel-plan §2.2）：用户脚本钩子。
 // 配置不自己读文件：从部署期配置来源（component.KeyLayers）按层取（18 方案第四节）。
-// 只有用户层，不读工作目录里的钩子（docs/89 K1）。插件包里的钩子走 pkgs.Service，排在用户层之后。
+// 只有用户层，不读工作目录里的钩子（docs/89 K1）。产品经 ServiceExtraHooks 额外交来的钩子排在用户层之后。
 // 前置钩子是 Guard（排在权限之后：被拒的调用不触发钩子），后置钩子是 Transform（只处理执行成功的结果）。
 
 import (
@@ -10,9 +10,12 @@ import (
 
 	"github.com/Sevyn17/tenon/runtime/assemble"
 	"github.com/Sevyn17/tenon/runtime/component"
-	"github.com/Sevyn17/tenon/runtime/pkgs"
 	"github.com/Sevyn17/tenon/runtime/toolhub"
 )
+
+// ServiceExtraHooks 可选注入：产品在装配时额外交来的钩子（[]Hook，命令里的占位已由产品替换好）。
+// 校验同配置文件；一律按第三方来源处理（子进程环境去掉密钥类变量）。产品用它接插件包里的 [[hook]]。
+const ServiceExtraHooks = "service:hooks.extra"
 
 type plug struct{ r *Runner }
 
@@ -20,7 +23,7 @@ func init() { component.Register("hooks", func() component.Component { return &p
 
 func (*plug) Meta() component.Meta {
 	return component.Meta{Name: "hooks", Version: "0.1.0", Description: "Hooks: run user scripts before and after tool calls and at turn end", Effects: []string{component.EffectExec, component.EffectRewriteResult},
-		Requires: []string{assemble.ServiceWorkdir, assemble.ServiceUI, component.KeyLayers.Maybe(), toolhub.KeySandbox.Maybe(), "?" + pkgs.Service},
+		Requires: []string{assemble.ServiceWorkdir, assemble.ServiceUI, component.KeyLayers.Maybe(), toolhub.KeySandbox.Maybe(), "?" + ServiceExtraHooks},
 		// service:hooks 只用来排装配顺序：文件检查点可选依赖它，于是在 hooks 之后登记中间件、包在外层（docs/50 M9）。
 		Provides: []string{"service:hooks"}}
 }
@@ -61,16 +64,18 @@ func (p *plug) Setup(cx *component.Registrar) error {
 			cs = append(cs, c)
 		}
 	}
-	// 插件包里的钩子（已由 runtime/pkgs 校验）：排在用户级之后。
-	ps, err := pkgs.From(cx)
+	// 产品额外交来的钩子（ServiceExtraHooks，如插件包里的）：排在用户级之后，按第三方来源脱敏。
+	extra, _, err := component.UseOptional[[]Hook](cx, ServiceExtraHooks)
 	if err != nil {
 		return err
 	}
-	for _, k := range ps {
-		var c Config
-		for _, h := range packageHooks(k) { // 段已由本组件解码校验，matcher 已编译
-			h.Command, h.scrub = pkgs.Expand(h.Command, k.Dir), true
-			c.Hook = append(c.Hook, h)
+	if len(extra) > 0 {
+		c := Config{Hook: append([]Hook(nil), extra...)}
+		if err := checkHooks(c.Hook); err != nil {
+			return err
+		}
+		for i := range c.Hook {
+			c.Hook[i].scrub = true
 		}
 		cs = append(cs, c)
 	}

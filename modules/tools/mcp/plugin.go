@@ -3,10 +3,10 @@ package mcp
 // 插件登记（thin-kernel-plan §2.2）：MCP 客户端。运行时启动时取连接，工具列表此后不变（T3）。
 //
 // 定义（Mortise 客户端改进 M11，docs/50 5.1 决定 5；推翻 18 方案第七节「不加用户级」）：
-//   - 用户级 <home>/mcp.toml：全局定义，对所有工作区可见；服务可写 scope = "global"（所有工作区共用一份进程，
-//     切换工作区不重启）或 "workspace"（缺省，每个工作区各起一份，stdio 服务工作目录缺省为项目根）。
+//   - 用户级 <home>/mcp.toml：全局定义，对所有工作区可见；实例只有全局一种（所有会话共用一份进程，Mortise docs/89 §1.6）；
+//     旧配置里的 scope = "workspace" 按全局处理并告警。
 //   - 不读工作目录里的任何 mcp 定义（docs/89 K1）。
-//   - 插件包的 [[server]] 走 pkgs.Service：同用户级定义；与上面重名报错。
+//   - 产品经 ServiceExtraServers 额外交来的定义（如插件包里的服务）：按第三方来源处理；与上面重名报错。
 //   - 命令行 -config 给的显式路径直接读文件，不看分层。
 //
 // 使用分开：每个工作区按名字启用哪些服务记在用户级 mcp-enabled.toml（见 enabled.go），停用的服务不连、不出工具。
@@ -19,6 +19,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os/exec"
 	"path/filepath"
 	"sync"
@@ -26,7 +27,6 @@ import (
 	"github.com/Sevyn17/tenon/runtime/appid"
 	"github.com/Sevyn17/tenon/runtime/assemble"
 	"github.com/Sevyn17/tenon/runtime/component"
-	"github.com/Sevyn17/tenon/runtime/pkgs"
 	"github.com/Sevyn17/tenon/runtime/resmgr"
 	"github.com/Sevyn17/tenon/runtime/toolhub"
 )
@@ -75,7 +75,7 @@ func init() { component.Register("mcp", func() component.Component { return &plu
 
 func (*plug) Meta() component.Meta {
 	return component.Meta{Name: "mcp", Version: "0.2.0", Description: "Connect external MCP servers and expose their tools to the model", Effects: []string{component.EffectTools, component.EffectExec, component.EffectNetwork}, Config: &PluginConfig{},
-		Requires: []string{assemble.ServiceUI, component.KeyLayers.Maybe(), toolhub.KeySandbox.Maybe(), toolhub.KeySandboxPolicy.Maybe(), "?" + pkgs.Service,
+		Requires: []string{assemble.ServiceUI, component.KeyLayers.Maybe(), toolhub.KeySandbox.Maybe(), toolhub.KeySandboxPolicy.Maybe(), "?" + ServiceExtraServers,
 			"?" + assemble.ServiceWorkdir, resmgr.KeyBound.Maybe()},
 		Provides: []string{Service}}
 }
@@ -112,7 +112,7 @@ func (p *plug) Setup(cx *component.Registrar) error {
 	} else if p.cfg, warns, err = configFromLayers(cx); err != nil {
 		return err
 	}
-	if err := p.addPackages(cx); err != nil {
+	if err := p.addExtra(cx); err != nil {
 		return err
 	}
 	for _, w := range warns {
@@ -142,31 +142,21 @@ func (p *plug) Setup(cx *component.Registrar) error {
 	return cx.Provide("mcp", &ServiceAPI{p: p})
 }
 
-// placeServers 定下每个服务的范围与工作目录：项目来源一律按工作区；按工作区分配的 stdio 服务
-// 工作目录缺省为项目根，相对路径按项目根解析。
+// placeServers MCP 实例只有全局一种（Mortise docs/89 §1.6）：所有服务按全局分配。
+// 旧配置里写了 scope = "workspace" 的按全局处理并记一条告警。
 func (p *plug) placeServers() {
 	for i := range p.cfg.Server {
 		s := &p.cfg.Server[i]
-		if s.Scope == "" {
-			s.Scope = ScopeWorkspace
+		if s.Scope == legacyScopeWorkspace {
+			slog.Warn("mcp: scope = \"workspace\" 已不支持，按全局处理", "server", s.Name)
 		}
-		if s.Command == "" || s.Scope != ScopeWorkspace || p.workdir == "" {
-			continue
-		}
-		if s.Cwd == "" {
-			s.Cwd = p.workdir
-		} else if !filepath.IsAbs(s.Cwd) {
-			s.Cwd = filepath.Join(p.workdir, s.Cwd)
-		}
+		s.Scope = ScopeGlobal
 	}
 }
 
-// applyEnabled 按本工作区的启用记录去掉停用的服务（p.all 仍保留全部定义）。
+// applyEnabled 按全局启用记录去掉停用的服务（p.all 仍保留全部定义）。
 func (p *plug) applyEnabled() error {
 	p.enabled = &Enabled{}
-	if p.workdir != "" {
-		p.enabled.Workspace = WorkspaceKey(p.workdir)
-	}
 	names := make([]string, len(p.cfg.Server))
 	for i, s := range p.cfg.Server {
 		names[i] = s.Name
@@ -251,11 +241,7 @@ func (p *plug) Start(sc *component.Scope) error {
 	b := p.bound
 	if b == nil { // 没有应用级资源管理器：本运行时自己的，引用归零立即关（与原来「运行时关掉就断开」相同）
 		p.local = resmgr.New(resmgr.Options{Idle: -1})
-		ws := p.workdir
-		if ws == "" {
-			ws = "."
-		}
-		b = p.local.Bind(resmgr.Owner{Workspace: WorkspaceKey(ws)})
+		b = p.local.Bind(resmgr.Owner{Workspace: "local"}) // 管理器只属于本运行时，持有者键随意取定值
 	}
 	type result struct {
 		l   *resmgr.Lease
@@ -409,55 +395,38 @@ func (p *plug) wireConfine(cx *component.Registrar) error {
 	return nil
 }
 
-// addPackages 追加插件包里的 MCP 服务（已由 runtime/pkgs 校验）。${TENON_PLUGIN_DIR} 换成包目录，
-// 同名环境变量传给子进程，cwd 缺省为包目录。与配置文件里的服务重名时报错。
-// 项目级包的服务一律按工作区分配；用户级包可写 scope。
-func (p *plug) addPackages(cx *component.Registrar) error {
-	ps, err := pkgs.From(cx)
-	if err != nil {
+// ServiceExtraServers 产品在装配时额外交给本组件的服务定义（可选，值为 []Server）。
+// 产品负责把占位符换好、填 Source；这些定义视为第三方来源：env / headers 不展开宿主环境变量。
+// 与配置文件里的服务重名时报错。产品经它交来插件包里的 [[server]]。
+const ServiceExtraServers = "service:mcp.extra_servers"
+
+// addExtra 追加 ServiceExtraServers 交来的服务。
+func (p *plug) addExtra(cx *component.Registrar) error {
+	ss, ok, err := component.UseOptional[[]Server](cx, ServiceExtraServers)
+	if err != nil || !ok {
 		return err
+	}
+	if err := checkServers(ss); err != nil {
+		return fmt.Errorf("mcp: %s: %w", ServiceExtraServers, err)
 	}
 	seen := map[string]bool{}
 	for _, s := range p.cfg.Server {
 		seen[s.Name] = true
 	}
-	for _, k := range ps {
-		for _, s := range packageServers(k) {
-			if seen[s.Name] {
-				return fmt.Errorf("mcp: 插件包 %s 的服务名 %q 与已有服务重复", k.File, s.Name)
-			}
-			seen[s.Name] = true
-			env := map[string]string{pkgs.DirVar: k.Dir}
-			for n, v := range s.Env {
-				env[n] = pkgs.Expand(v, k.Dir)
-			}
-			args := make([]string, len(s.Args))
-			for i, a := range s.Args {
-				args[i] = pkgs.Expand(a, k.Dir)
-			}
-			cwd := pkgs.Expand(s.Cwd, k.Dir)
-			if s.Command != "" {
-				if cwd == "" {
-					//缺省不把工作目录设为包目录：包内进程以包目录为工作目录时，Windows会锁住该目录，
-					//覆盖安装/卸载 rename旧包进 .trash会失败（being used by another process）。
-					//包要访问包内文件用 ${TENON_PLUGIN_DIR}（已注入 env）或显式 cwd；显式 cwd保持原行为。
-					if p.workdir != "" {
-						cwd = p.workdir
-					} else {
-						cwd = k.Dir
-					}
-				} else if !filepath.IsAbs(cwd) {
-					cwd = filepath.Join(k.Dir, cwd)
-				}
-			}
-			scope := s.Scope
-			if k.Scope != SourceUser {
-				scope = ScopeWorkspace
-			}
-			p.cfg.Server = append(p.cfg.Server, Server{Name: s.Name, Command: pkgs.Expand(s.Command, k.Dir), Args: args,
-				Env: env, Cwd: cwd, URL: s.URL, Headers: s.Headers, Timeout: s.Timeout, Trust: s.Trust, Sandbox: s.Sandbox,
-				Scope: scope, Source: SourcePackage + k.Name, noExpand: true})
+	for _, s := range ss {
+		if seen[s.Name] {
+			return fmt.Errorf("mcp: %s 的服务名 %q 与已有服务重复", orDefault(s.Source, "额外定义"), s.Name)
 		}
+		seen[s.Name] = true
+		s.noExpand = true
+		p.cfg.Server = append(p.cfg.Server, s)
 	}
 	return nil
+}
+
+func orDefault(s, d string) string {
+	if s == "" {
+		return d
+	}
+	return s
 }

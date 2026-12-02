@@ -13,17 +13,22 @@ import (
 	"github.com/Sevyn17/tenon/runtime/store"
 )
 
-type panicListMCP struct{ fakeMCP }
+// panicExt 一条会 panic 的扩展命令（命令处理函数异常的分发路径与核心命令相同）。
+type panicExt struct{}
 
-func (panicListMCP) List(context.Context) (wire.MCPListResult, error) {
-	panic("测试：MCP列表异常")
+func (panicExt) Namespace() string      { return "px" }
+func (panicExt) Capabilities() []string { return nil }
+func (panicExt) Commands() map[string]ExtCommand {
+	return map[string]ExtCommand{"px.boom": {Handler: func(context.Context, ExtCall, json.RawMessage) (any, error) {
+		panic("测试：命令异常")
+	}}}
 }
 
 func TestConnCallPanicReturnsInternal(t *testing.T) {
-	app := newAppOpts(t, func(o *Options) { o.MCP = &panicListMCP{} })
+	app := newAppOpts(t, func(o *Options) { o.Extensions = []Extension{panicExt{}} })
 	c := app.NewConn(context.Background(), LocalPrincipal)
 	defer c.Close()
-	_, err := c.Call(context.Background(), "mcp.list", nil)
+	_, err := c.Call(context.Background(), "px.boom", nil)
 	wantCode(t, AsError(err), wire.CodeInternal, "")
 	if _, err := c.Call(context.Background(), "hello", json.RawMessage(`{}`)); err != nil {
 		t.Fatalf("单条命令 panic不应破坏连接：%v", err)

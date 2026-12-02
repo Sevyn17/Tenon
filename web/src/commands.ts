@@ -32,23 +32,9 @@ export const COMMANDS = [
   "mode.list",
   "mode.get",
   "mode.set",
-  "mode.show",
-  "mode.save",
-  "mode.remove",
-  "mode.setDefault",
   "plugins.list",
   "plugins.set",
-  "packages.list",
-  "packages.preview",
-  "packages.install",
-  "packages.remove",
-  "packages.setEnabled",
   "workspace.files",
-  "mcp.list",
-  "mcp.test",
-  "mcp.save",
-  "mcp.remove",
-  "mcp.setEnabled",
   "session.locate",
   "workspace.open",
   "workspace.reload",
@@ -96,23 +82,9 @@ export interface CoreCommandMap {
   "mode.list": [W.Empty, W.ModeListResult];
   "mode.get": [W.SessionArgs, W.ModeSetResult];
   "mode.set": [W.ModeSetArgs, W.ModeSetResult];
-  "mode.show": [W.ModeShowArgs, W.ModeShowResult];
-  "mode.save": [W.ModeSaveArgs, W.ModeSaveResult];
-  "mode.remove": [W.ModeRemoveArgs, W.ModeRemoveResult];
-  "mode.setDefault": [W.ModeSetDefaultArgs, W.ModeSetDefaultResult];
   "plugins.list": [W.Empty, W.PluginsListResult];
   "plugins.set": [W.PluginsSetArgs, W.PluginsSetResult];
-  "packages.list": [W.Empty, W.PackagesListResult];
-  "packages.preview": [W.PackagesPreviewArgs, W.PackagesPreviewResult];
-  "packages.install": [W.PackagesInstallArgs, W.PackagesEditResult];
-  "packages.remove": [W.PackagesRemoveArgs, W.PackagesEditResult];
-  "packages.setEnabled": [W.PackagesSetEnabledArgs, W.PackagesEditResult];
   "workspace.files": [W.FilesArgs, W.FilesResult];
-  "mcp.list": [W.Empty, W.MCPListResult];
-  "mcp.test": [W.MCPTestArgs, W.MCPTestResult];
-  "mcp.save": [W.MCPSaveArgs, W.MCPEditResult];
-  "mcp.remove": [W.MCPRemoveArgs, W.MCPEditResult];
-  "mcp.setEnabled": [W.MCPSetEnabledArgs, W.MCPEditResult];
   "session.locate": [W.LocateArgs, W.LocateResult];
   "workspace.open": [W.WorkspaceOpenArgs, W.WorkspaceOpenResult];
   "workspace.reload": [W.WorkspaceReloadArgs, W.WorkspaceReloadResult];

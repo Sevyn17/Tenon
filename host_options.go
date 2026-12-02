@@ -13,7 +13,6 @@ import (
 	"github.com/Sevyn17/tenon/runtime/bus"
 	"github.com/Sevyn17/tenon/runtime/component"
 	"github.com/Sevyn17/tenon/runtime/host"
-	"github.com/Sevyn17/tenon/runtime/pkgs"
 	"github.com/Sevyn17/tenon/runtime/sessioncfg"
 	"github.com/Sevyn17/tenon/runtime/store"
 	"github.com/Sevyn17/tenon/runtime/toolhub"
@@ -42,7 +41,7 @@ var reserved = map[string]string{
 	component.KeyLayers.Name(): "WithLayeredConfig",
 }
 
-// WithService 给组件预置一项服务（装配时按服务键注入，如插件包列表 pkgs.Service）。
+// WithService 给组件预置一项服务（装配时按服务键注入，产品把组件要的外部配置经这里交给组件）。
 // 宿主、界面、工作目录、存储由各自的选项管，不能用它设。
 func WithService(key string, v any) Option {
 	return func(c *config) error {
@@ -56,17 +55,6 @@ func WithService(key string, v any) Option {
 			c.services = map[string]any{}
 		}
 		c.services[key] = v
-		return nil
-	}
-}
-
-// WithPackages 装上已加载的插件包（apphost.LoadAll 的结果）。一次设齐三件事：
-//   - 以 pkgs.Service 预置给插件（mcp / hooks / skills / prompt），等同 WithService(pkgs.Service, ps)；
-//   - 包带的定义只列进 explain；要不要接进会话配置由产品的 Resolver 决定（docs/89 K4，内核不解析定义包）；
-//   - 包的摘要填进装配结果，explain 输出"插件包"一段。
-func WithPackages(ps []*pkgs.Package) Option {
-	return func(c *config) error {
-		c.packages = append(c.packages, ps...)
 		return nil
 	}
 }

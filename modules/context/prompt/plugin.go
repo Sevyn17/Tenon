@@ -4,7 +4,7 @@ package prompt
 
 // 插件登记（plugin-switch-plan §2.1）：基础系统提示词。内核不写死任何提示词，
 // 文本来自配置 text / file，缺省为下面的 Default，并在末尾附工作目录。
-// 插件包的提示词片段（runtime/pkgs）各成一个系统块，排在基础提示词之后、AGENTS.md 之前。
+// 产品经 ServiceExtraBlocks 交来的附加提示块各成一个系统块，排在基础提示词之后、AGENTS.md 之前。
 
 import (
 	"fmt"
@@ -13,9 +13,12 @@ import (
 
 	"github.com/Sevyn17/tenon/runtime/assemble"
 	"github.com/Sevyn17/tenon/runtime/component"
-	"github.com/Sevyn17/tenon/runtime/pkgs"
 	"github.com/Sevyn17/tenon/runtime/session"
 )
+
+// ServiceExtraBlocks 可选注入（[]session.SystemBlock）：产品装配时交来的附加系统提示块，
+// 已读好正文、写好 Source。没注入 = 没有附加块。
+const ServiceExtraBlocks = "service:prompt.extra_blocks"
 
 // Default 缺省系统提示词（原 cmd/tenon/main.go systemPrompt，文字不变以保持缓存）。
 const Default = `你是一个在用户本机工作目录中工作的编程助手。
@@ -35,7 +38,7 @@ func init() { component.Register("prompt", func() component.Component { return &
 
 func (*plug) Meta() component.Meta {
 	return component.Meta{Name: "prompt", Version: "0.1.0", Description: "Base system prompt: the model's role and working style", Default: true, Effects: []string{component.EffectSystemPrompt},
-		Requires: []string{assemble.ServiceWorkdir, "?" + pkgs.Service}, Config: &Config{}}
+		Requires: []string{assemble.ServiceWorkdir, "?" + ServiceExtraBlocks}, Config: &Config{}}
 }
 
 // Text 按配置算出系统提示词。
@@ -92,26 +95,17 @@ func (*plug) Setup(cx *component.Registrar) error {
 			}
 			return &session.SystemBlock{Text: t, Source: "agent-def:" + sc.Def.Name}, nil
 		}})
-	ps, err := pkgs.From(cx)
+	extra, _, err := component.UseOptional[[]session.SystemBlock](cx, ServiceExtraBlocks)
 	if err != nil {
 		return err
 	}
-	for _, k := range ps {
-		if len(k.Prompts) == 0 {
+	for i, b := range extra {
+		if b.Text == "" {
 			continue
 		}
-		t, err := k.PromptText()
-		if err != nil {
-			return err
-		}
-		if t == "" {
-			continue
-		}
-		src := "plugin:" + k.Name
-		component.RegisterAt(cx, assemble.SystemBlock, "prompt-"+k.Name, assemble.BlockEntry{Order: 5,
-			Func: func(*assemble.SessionCx) (*session.SystemBlock, error) {
-				return &session.SystemBlock{Text: t, Source: src}, nil
-			}})
+		b := b
+		component.RegisterAt(cx, assemble.SystemBlock, fmt.Sprintf("prompt-extra-%d", i), assemble.BlockEntry{Order: 5,
+			Func: func(*assemble.SessionCx) (*session.SystemBlock, error) { return &b, nil }})
 	}
 	return nil
 }

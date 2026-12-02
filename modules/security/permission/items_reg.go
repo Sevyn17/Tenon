@@ -1,7 +1,6 @@
 package permission
 
-// 可视化出口（06 - 工具权限设计方案 §9.6、§9.10）：mode show 打印解析后的完整取值表并标注来源；
-// 自定义档位的名字不许单独出现，处处带放宽清单。
+// 权限项注册表与档位标注（mode.list 的 label / widened、审批的会话规则）。完整取值表（mode.show）由产品按 ItemValue 自己拼（Mortise docs/89 K8）。
 
 import (
 	"encoding/json"
@@ -177,43 +176,4 @@ func Short(d *ModeDef) string {
 		return d.Title
 	}
 	return string(d.ID)
-}
-
-// Show 档位解析后的完整取值表：每个权限项一行，含取值、模式清单与来源。
-func Show(d *ModeDef, items []toolhub.Item) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "档位 %s\n", Label(d, items))
-	if d.Description != "" {
-		fmt.Fprintf(&b, "  %s\n", d.Description)
-	}
-	fmt.Fprintf(&b, "  来源：%s\n", d.Source)
-	if len(items) == 0 {
-		b.WriteString("  （权限项注册表为空：还没有装配会话）\n")
-		return b.String()
-	}
-	for _, it := range items {
-		s, src := ItemValue(d, it)
-		val := string(s.Default)
-		if it.Type == toolhub.ItemLevel {
-			val = s.Level
-		}
-		line := fmt.Sprintf("  %-18s %-6s %s", it.ID, val, it.Title)
-		var extra []string
-		for _, g := range []struct {
-			k  string
-			xs []string
-		}{{"deny", s.Deny}, {"ask", s.Ask}, {"allow", s.Allow}} {
-			if len(g.xs) > 0 {
-				extra = append(extra, g.k+" "+strings.Join(g.xs, " "))
-			}
-		}
-		if len(extra) > 0 {
-			line += "；" + strings.Join(extra, "；")
-		}
-		if it.Type == toolhub.ItemMatch && !it.Bounded {
-			line += "（匹配只按文本，不构成边界）"
-		}
-		fmt.Fprintf(&b, "%s  ← %s\n", line, src)
-	}
-	return b.String()
 }

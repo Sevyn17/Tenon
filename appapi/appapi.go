@@ -18,7 +18,6 @@ import (
 	"github.com/Sevyn17/tenon/runtime/bus"
 	"github.com/Sevyn17/tenon/runtime/component"
 	"github.com/Sevyn17/tenon/runtime/host"
-	"github.com/Sevyn17/tenon/runtime/pkgs"
 	"github.com/Sevyn17/tenon/runtime/session"
 	"github.com/Sevyn17/tenon/runtime/store"
 	"github.com/Sevyn17/tenon/runtime/toolhub"
@@ -42,7 +41,6 @@ type Options struct {
 	Modes     Modes              // 权限档位（permission 插件适配）；nil = 未装
 	Compactor Compactor          // 手动压缩（compact-basic 适配）；nil = 未装
 	Profile   *component.Profile // plugins.list 用；nil = 不提供
-	Packages  []*pkgs.Package    // packages.list 用：已加载的插件包
 	UI        *UI                // ask 的回答经 session.answer 送回；nil = 应用自己实现 assemble.UI
 	// Artifacts 工件存储（protocol 2 artifact.get / put、超长工具结果的全文引用）；nil = 不提供。
 	Artifacts toolhub.Artifacts
@@ -54,12 +52,8 @@ type Options struct {
 	Profiles Profiles
 	// Followups 生成建议追问（session.followups）；nil = 不提供。
 	Followups Followups
-	// Titler 生成会话短标题（第一条消息后在后台调用，替换兜底标题）；nil = 只用兜底标题。
-	Titler Titler
 	// Files 列工作区文件（workspace.files，界面 @ 文件用）；nil = 不提供。
 	Files Files
-	// MCP MCP 服务列表、测试与启用记录（mcp.*，mcp 插件）；nil = 不提供。写定义另要 Workspaces 实现 MCPEditor。
-	MCP MCP
 	// Upload 传输层挂了 UploadHandler（HTTP 上传大附件）：hello 的能力清单带 upload。
 	Upload bool
 	// Cleaners 删除会话时依次调用的插件清理回调（on_session_delete 点位）；可空。

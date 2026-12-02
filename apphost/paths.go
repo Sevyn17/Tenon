@@ -49,7 +49,7 @@ func CurrentPaths() Paths {
 
 var (
 	deniedMu sync.RWMutex
-	// projectDenied 受信项目也不能设的键（端点 / 凭据 / 存储位置）。插件包（用户级与项目级）同样不能设，见 LoadAll。
+	// projectDenied 受信项目也不能设的键（端点 / 凭据 / 存储位置）。产品配置层（Contrib.Layers）同样不能设，见 LoadProfiles。
 	// 框架只登记自己的 models；产品插件（存储、网关等）经 DenyProjectKeys 自己登记。
 	projectDenied = map[string][]string{
 		"models": {"base_url", "catalog"},

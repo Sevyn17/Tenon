@@ -175,12 +175,7 @@ func (s *ServiceAPI) Test(ctx context.Context, sv Server) ([]ToolInfo, error) {
 		return nil, fmt.Errorf("mcp: %w", err)
 	}
 	p := s.p
-	if sv.Scope == "" {
-		sv.Scope = ScopeWorkspace
-	}
-	if sv.Command != "" && sv.Scope == ScopeWorkspace && sv.Cwd == "" && p.workdir != "" {
-		sv.Cwd = p.workdir
-	}
+	sv.Scope = ScopeGlobal
 	c, err := Connect(ctx, p.cfg.confined(sv))
 	if err != nil {
 		return nil, err

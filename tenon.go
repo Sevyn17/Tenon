@@ -17,7 +17,6 @@ import (
 	"github.com/Sevyn17/tenon/runtime/bus"
 	"github.com/Sevyn17/tenon/runtime/component"
 	"github.com/Sevyn17/tenon/runtime/host"
-	"github.com/Sevyn17/tenon/runtime/pkgs"
 	"github.com/Sevyn17/tenon/runtime/sessioncfg"
 	"github.com/Sevyn17/tenon/runtime/store"
 	"github.com/Sevyn17/tenon/runtime/toolhub"
@@ -59,10 +58,8 @@ type config struct {
 	store      store.Store           // WithStore
 	models     *assemble.Models      // WithModels
 	agents     []sessioncfg.Resolver // WithAgents
-	// packages 插件包（WithPackages）：包带的定义单独存放，不算应用定义（T4d 审查 H2）。
-	packages []*pkgs.Package
-	workdir  string
-	ui       assemble.UI
+	workdir    string
+	ui         assemble.UI
 	// protocolUI 界面经应用协议（WithProtocolUI）。
 	protocolUI bool
 	// configs 组件配置（WithConfig），按组件名合并。
@@ -406,9 +403,6 @@ func finishApp(c *config, in *assemblyInput, asm *component.Assembly) (*App, err
 	}
 	chain = append(chain, c.agents...)
 	chain = append(chain, asm.TemplateResolver(), builtin)
-	if len(c.packages) > 0 {
-		asm.SetPackages(pkgs.Infos(context.Background(), c.packages))
-	}
 	app := &App{asm: asm, defs: sessioncfg.Chain(chain...), host: in.host, bus: in.bus, handle: st, own: c.store, workdir: in.workdir,
 		ui: in.ui, pui: in.pui, kern: in.kern, hooks: c.hooks,
 		protocol: c.protocol, readyErrs: c.readyErrs, inlineDefs: in.inline, builtinDefs: builtin,
@@ -511,7 +505,7 @@ func resolveUI(c *config, b *bus.Bus) (assemble.UI, *appapi.UI, error) {
 	return ui, nil, nil
 }
 
-// buildInject 装配期注入的服务表：内核服务 + 应用给的 + 包/存储/模型。
+// buildInject 装配期注入的服务表：内核服务 + 应用给的 + 存储/模型。
 func buildInject(c *config, h *host.Host, ui assemble.UI, workdir string,
 	handle assemble.DBHandle, hasSQL bool) map[string]any {
 	inject := map[string]any{
@@ -521,12 +515,6 @@ func buildInject(c *config, h *host.Host, ui assemble.UI, workdir string,
 	}
 	for k, v := range c.services {
 		inject[k] = v
-	}
-	// WithPackages 也把包预置给插件（等同 WithService(pkgs.Service, ps)）；显式 WithService 给过就不覆盖。
-	if len(c.packages) > 0 {
-		if _, ok := inject[pkgs.Service]; !ok {
-			inject[pkgs.Service] = c.packages
-		}
 	}
 	if handle != nil {
 		inject[assemble.ServiceDB] = handle
