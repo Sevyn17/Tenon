@@ -154,6 +154,10 @@ type UpdateArgs struct {
 	// archived:true 与 pinned:true 同给返回 invalid；给已归档的会话置顶返回 conflict（reason archived），
 	// 同一次请求带 archived:false 先恢复则可以。往已归档的会话 session.send 会自动恢复。
 	Archived *bool `json:"archived,omitempty"`
+	// Meta 改界面业务键（docs/89 §1.4 set_meta）：键是 "ui.<名字>"（名字 1–64 个字母、数字、_、-），存进 bizMeta 的 ui 对象；
+	// 值为 null 删除该键。其他键（pinned、archived、collab、fork…）返回 invalid；单个值序列化后不超过 4 KiB，
+	// 一次最多 16 个键，ui 对象合计不超过 16 KiB。
+	Meta map[string]any `json:"meta,omitempty"`
 }
 
 // ListResult sessions.list 的结果：一页会话与下一页游标。

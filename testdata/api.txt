@@ -485,7 +485,7 @@ github.com/Sevyn17/tenon/appapi/wire: type TurnStarted struct{Turn uint32; Input
 github.com/Sevyn17/tenon/appapi/wire: func TypeScript() string
 github.com/Sevyn17/tenon/appapi/wire: type UnqueueArgs struct{Session string; ID string}
 github.com/Sevyn17/tenon/appapi/wire: type UnqueueResult struct{Removed bool}
-github.com/Sevyn17/tenon/appapi/wire: type UpdateArgs struct{Session string; Title *string; Pinned *bool; Archived *bool}
+github.com/Sevyn17/tenon/appapi/wire: type UpdateArgs struct{Session string; Title *string; Pinned *bool; Archived *bool; Meta map[string]any}
 github.com/Sevyn17/tenon/appapi/wire: type Usage struct{Input uint64; Output uint64; CacheRead uint64; CacheWrite uint64; Source string}
 github.com/Sevyn17/tenon/appapi/wire: func ValidReasoning(s string) bool
 github.com/Sevyn17/tenon/appapi/wire: func ValidateView(raw []byte) error

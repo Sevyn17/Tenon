@@ -370,6 +370,83 @@ func (v *App) SessionsList(ctx context.Context, in wire.ListArgs) (wire.ListResu
 // metaPinned 会话行业务键里的置顶标记（session.update {pinned}）。
 const metaPinned = "pinned"
 
+// metaUI 界面业务键所在的对象（session.update {meta: {"ui.order": 1}} 存成 bizMeta.ui.order，列表按路径 ui.order 读）。
+// 协议只允许写这个对象：pinned、archived、collab、fork 等产品或内核语义键不让界面与插件 UI 直接改。
+const metaUI = "ui"
+
+const (
+	maxUIKey     = 64       // ui. 之后的名字长度
+	maxUIValue   = 4 << 10  // 单个值序列化后的字节数
+	maxUIKeys    = 16       // 一次请求的键数
+	maxUIObject  = 16 << 10 // 合并后整个 ui 对象序列化后的字节数
+	metaUIPrefix = metaUI + "."
+)
+
+// uiKeyName 校验 "ui.<名字>" 并返回名字：名字 1–64 个字母、数字、_、-（不再分层，避免与点分路径歧义）。
+func uiKeyName(k string) (string, bool) {
+	name, ok := strings.CutPrefix(k, metaUIPrefix)
+	if !ok || name == "" || len(name) > maxUIKey {
+		return "", false
+	}
+	for _, r := range name {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-') {
+			return "", false
+		}
+	}
+	return name, true
+}
+
+// mergeUIMeta 校验 in 并合并进会话现有的 bizMeta.ui，返回新的 ui 对象；合并后为空时返回 nil（删掉 ui 键）。
+// 写入仍经 UpdateSessionMeta 整体替换 ui 键。
+func (v *App) mergeUIMeta(ctx context.Context, session string, in map[string]any) (any, error) {
+	if len(in) > maxUIKeys {
+		return nil, invalid("meta: at most %d keys per update", maxUIKeys)
+	}
+	set := make(map[string]any, len(in))
+	for k, val := range in {
+		name, ok := uiKeyName(k)
+		if !ok {
+			return nil, invalid("meta: key %q not allowed (only %s<name>, name of 1-%d letters, digits, _ or -)", k, metaUIPrefix, maxUIKey)
+		}
+		if val != nil {
+			b, err := json.Marshal(val)
+			if err != nil {
+				return nil, invalid("meta: value of %q is not JSON", k)
+			}
+			if len(b) > maxUIValue {
+				return nil, invalid("meta: value of %q exceeds %d bytes", k, maxUIValue)
+			}
+		}
+		set[name] = val
+	}
+	l, err := host.LoadHead(ctx, v.o.DB, session)
+	if err != nil {
+		return nil, err
+	}
+	var cur struct {
+		UI json.RawMessage `json:"ui"`
+	}
+	_ = json.Unmarshal(l.Meta.Meta, &cur)
+	if len(cur.UI) > 0 && cur.UI[0] != '{' {
+		cur.UI = nil // 旧数据不是对象：按空对象处理
+	}
+	merged, err := store.MergeMeta(cur.UI, set)
+	if err != nil {
+		return nil, err
+	}
+	if len(merged) > maxUIObject {
+		return nil, invalid("meta: ui object exceeds %d bytes", maxUIObject)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(merged, &out); err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+
 // pinnedOf 业务键里是否置顶。
 func pinnedOf(meta json.RawMessage) bool {
 	var m map[string]any
@@ -466,7 +543,7 @@ func (v *App) SetWorkdir(ctx context.Context, in wire.SetWorkdirArgs) (wire.Empt
 	return wire.Empty{}, nil
 }
 
-// Update 改会话标题、置顶（会话行，不碰日志，回合中也能改）。落库后发 session.updated（持久）与 sessions.changed。
+// Update 改会话标题、置顶、归档与界面业务键 ui.*（会话行，不碰日志，回合中也能改）。落库后发 session.updated（持久）与 sessions.changed。
 func (v *App) Update(ctx context.Context, in wire.UpdateArgs) (wire.SessionSnapshot, error) {
 	if err := need(in.Session); err != nil {
 		return wire.SessionSnapshot{}, err
@@ -519,6 +596,13 @@ func (v *App) Update(ctx context.Context, in wire.UpdateArgs) (wire.SessionSnaps
 		if store.ArchivedOf(l.Meta.Meta) {
 			return wire.SessionSnapshot{}, conflict("archived", "session is archived; restore it before pinning")
 		}
+	}
+	if len(in.Meta) > 0 {
+		ui, err := v.mergeUIMeta(ctx, in.Session, in.Meta)
+		if err != nil {
+			return wire.SessionSnapshot{}, err
+		}
+		set[metaUI] = ui
 	}
 	if title == nil && len(set) == 0 {
 		return v.snapshot(ctx, in.Session)

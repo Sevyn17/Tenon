@@ -478,6 +478,7 @@ export interface UpdateArgs {
   title?: string;
   pinned?: boolean;
   archived?: boolean;
+  meta?: Record<string, unknown>;
 }
 
 export interface FeedbackArgs {

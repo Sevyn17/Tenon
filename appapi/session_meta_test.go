@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/Sevyn17/tenon/appapi/wire"
@@ -329,5 +331,88 @@ func TestV2Followups(t *testing.T) {
 	out, _ = call2(t, app, "session.followups", `{"session":"fu"}`)
 	if r := out.(wire.FollowupsResult); r.Turn != 2 || calls != 2 || r.Items[0] != "再说说 明天" {
 		t.Fatalf("新回合：%+v calls=%d", r, calls)
+	}
+}
+
+// session.update {meta}：只能写 ui.*（存进 bizMeta.ui），null 删键；非 ui. 键、超限被拒；sessions.list 与快照带上。
+func TestV2UpdateUIMeta(t *testing.T) {
+	app := newApp(t)
+	if _, e := call2(t, app, "session.create", `{"session":"a"}`); e != nil {
+		t.Fatal(e)
+	}
+	uiOf := func(meta any) map[string]any {
+		b, _ := json.Marshal(meta)
+		var m struct {
+			UI map[string]any `json:"ui"`
+		}
+		_ = json.Unmarshal(b, &m)
+		return m.UI
+	}
+	out, e := call2(t, app, "session.update", `{"session":"a","meta":{"ui.order":1.5,"ui.note":"x"}}`)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if ui := uiOf(out.(wire.SessionSnapshot).Meta); ui["order"] != 1.5 || ui["note"] != "x" {
+		t.Fatalf("快照 ui：%+v", ui)
+	}
+	list, _ := call2(t, app, "sessions.list", `{}`)
+	items := list.(wire.ListResult).Items
+	if len(items) != 1 || uiOf(items[0].Meta)["order"] != 1.5 {
+		t.Fatalf("列表应带 ui.order：%+v", items)
+	}
+	// 按点分路径过滤同口径
+	if f, _ := call2(t, app, "sessions.list", `{"meta":{"ui.order":"1.5"}}`); len(f.(wire.ListResult).Items) != 1 {
+		t.Fatalf("按 ui.order 过滤：%+v", f)
+	}
+	// 改一个键不动另一个；null 删除
+	if _, e := call2(t, app, "session.update", `{"session":"a","meta":{"ui.order":null}}`); e != nil {
+		t.Fatal(e)
+	}
+	s, _ := call2(t, app, "session.get", `{"session":"a"}`)
+	if ui := uiOf(s.(wire.SessionSnapshot).Meta); ui["note"] != "x" || ui["order"] != nil {
+		t.Fatalf("删 order 后：%+v", ui)
+	}
+	if _, e := call2(t, app, "session.update", `{"session":"a","meta":{"ui.note":null}}`); e != nil {
+		t.Fatal(e)
+	}
+	s, _ = call2(t, app, "session.get", `{"session":"a"}`)
+	if b, _ := json.Marshal(s.(wire.SessionSnapshot).Meta); strings.Contains(string(b), `"ui"`) {
+		t.Fatalf("ui 清空后应删掉整个对象：%s", b)
+	}
+	// 只许 ui.<名字>
+	for _, bad := range []string{
+		`{"pinned":true}`, `{"archived":true}`, `{"collab.parent":"x"}`, `{"fork":{}}`, `{"review":true}`, `{"feedback":{}}`,
+		`{"ui":{"order":1}}`, `{"ui.":1}`, `{"ui.a.b":1}`, `{"ui.a b":1}`, `{"UI.order":1}`,
+		`{"ui.` + strings.Repeat("k", 65) + `":1}`,
+		`{"ui.big":"` + strings.Repeat("x", 4<<10) + `"}`,
+	} {
+		_, e := call2(t, app, "session.update", `{"session":"a","meta":`+bad+`}`)
+		wantCode(t, e, wire.CodeInvalid, "")
+	}
+	many := make([]string, 17)
+	for i := range many {
+		many[i] = `"ui.k` + strconv.Itoa(i) + `":1`
+	}
+	_, e = call2(t, app, "session.update", `{"session":"a","meta":{`+strings.Join(many, ",")+`}}`)
+	wantCode(t, e, wire.CodeInvalid, "")
+	// 合计上限：分几次写满 16 KiB 之后再写被拒
+	for i := 0; i < 4; i++ {
+		if _, e := call2(t, app, "session.update", `{"session":"a","meta":{"ui.v`+strconv.Itoa(i)+`":"`+strings.Repeat("y", 4000)+`"}}`); e != nil {
+			t.Fatalf("第 %d 次：%v", i, e)
+		}
+	}
+	_, e = call2(t, app, "session.update", `{"session":"a","meta":{"ui.v4":"`+strings.Repeat("y", 4000)+`"}}`)
+	wantCode(t, e, wire.CodeInvalid, "")
+	// 被拒的请求不改别的字段
+	if s, _ := call2(t, app, "session.get", `{"session":"a"}`); s.(wire.SessionSnapshot).Pinned {
+		t.Fatal("被拒的 meta 不应置顶")
+	}
+	_, e = call2(t, app, "session.update", `{"session":"none","meta":{"ui.order":1}}`)
+	wantCode(t, e, wire.CodeNotFound, "")
+	// viewer 不能改
+	v := app.NewConn(context.Background(), wire.Principal{ID: "v", Role: wire.RoleViewer})
+	defer v.Close()
+	if _, err := v.Call(context.Background(), "session.update", json.RawMessage(`{"session":"a","meta":{"ui.order":1}}`)); AsError(err).Code != wire.CodeForbidden {
+		t.Fatalf("viewer：%v", err)
 	}
 }
