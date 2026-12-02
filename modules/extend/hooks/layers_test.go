@@ -32,7 +32,7 @@ func hookLayer(origin string, cmd string) component.ConfigLayer {
 func assembleHooks(t *testing.T, layers component.LayeredConfig) *plug {
 	t.Helper()
 	p := &plug{}
-	inject := map[string]any{assemble.ServiceWorkdir: t.TempDir(), assemble.ServiceUI: testUI{}}
+	inject := map[string]any{assemble.ServiceUI: testUI{}}
 	if layers != nil {
 		inject[component.KeyLayers.Name()] = layers
 	}
@@ -71,7 +71,7 @@ func TestHooksFromLayersValidates(t *testing.T) {
 	p := &plug{}
 	_, err := component.Assemble(component.Spec{
 		Plugins:   []component.Entry{{Name: "hooks"}},
-		Inject:    map[string]any{assemble.ServiceWorkdir: t.TempDir(), assemble.ServiceUI: testUI{}, component.KeyLayers.Name(): fakeLayers{bad}},
+		Inject:    map[string]any{assemble.ServiceUI: testUI{}, component.KeyLayers.Name(): fakeLayers{bad}},
 		Instances: map[string]component.Component{"hooks": p},
 	})
 	if err == nil {

@@ -67,7 +67,7 @@ func init() { component.Register("permission", func() component.Component { retu
 
 func (*plug) Meta() component.Meta {
 	return component.Meta{Name: "permission", Version: "0.1.0", Description: "Permission modes: allow, ask or deny tool calls by mode and rules", Default: true, Config: &PluginConfig{},
-		Requires: []string{assemble.ServiceDB, assemble.ServiceWorkdir, component.KeyLayers.Maybe()}, Provides: []string{Service}}
+		Requires: []string{assemble.ServiceDB, component.KeyLayers.Maybe()}, Provides: []string{Service}}
 }
 
 func (*plug) Setup(cx *component.Registrar) error {
@@ -75,10 +75,7 @@ func (*plug) Setup(cx *component.Registrar) error {
 	if cfg == nil {
 		cfg = &PluginConfig{}
 	}
-	root, err := component.Use[string](cx, assemble.ServiceWorkdir)
-	if err != nil {
-		return err
-	}
+	root := "" // 「目录内」按每次调用的会话工作目录判定（Authorizer 从 callctx 取，docs/89 §3.6）
 	store, err := component.Use[assemble.DBHandle](cx, assemble.ServiceDB)
 	if err != nil {
 		return err

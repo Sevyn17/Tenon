@@ -34,6 +34,8 @@ type ToolCallReq struct {
 	// Attrs 工具声明的属性（toolhub.Attr* 键，如 AttrWritePath、AttrMayWrite），只读：
 	// 中间件按属性判断，不必认工具名。nil = 工具没声明属性。
 	Attrs map[string]any
+	// Workdir 本次调用时会话的工作目录（原样，可空 = 无目录会话；docs/89 §3.3）。
+	Workdir string
 	// Scope 本会话的作用域（04 4.3.1）：中间件要「每会话一份」的状态或历史回读时用它。
 	// nil = 没有作用域（如测试直接构造）；中间件须容忍 nil。
 	Scope SessionScope
@@ -72,7 +74,7 @@ func (a *Assembly) ToolCallTransforms() []toolhub.Transform {
 		out = append(out, toolhub.Transform{Name: "mw:" + reg.plugin,
 			Call: func(ctx context.Context, cx *toolhub.Cx, args json.RawMessage, next toolhub.Next) (toolhub.Output, error) {
 				req := ToolCallReq{Tool: toolName(cx), Args: args, SessionID: cx.SessionID, Risk: riskOf(cx),
-					CallID: cx.CallID, Attrs: attrsOf(cx), Scope: scopeOf(cx)}
+					CallID: cx.CallID, Attrs: attrsOf(cx), Scope: scopeOf(cx), Workdir: workdirOf(cx)}
 				// 走通用的洋葱链：把 next 包成「调下一层」。
 				out, err := reg.run(ctx, req, func(c context.Context, r any) (any, error) {
 					rr, _ := r.(ToolCallReq)
@@ -129,4 +131,12 @@ func scopeOf(cx *toolhub.Cx) SessionScope {
 		return s
 	}
 	return nil
+}
+
+// workdirOf 本次调用的会话工作目录（没有调用上下文时为空）。
+func workdirOf(cx *toolhub.Cx) string {
+	if cx == nil {
+		return ""
+	}
+	return cx.Ctx.Workdir()
 }

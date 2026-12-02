@@ -35,6 +35,19 @@ func (a *Agent) OpenAs(ctx context.Context, cfg *session.Config, meta store.Sess
 	}
 	l, err := a.Store.Load(ctx, a.SessionID, nil)
 	if errors.Is(err, store.ErrNotFound) {
+		// 新会话：先按会话行的工作目录重算系统块（AGENTS.md、提示里的工作目录随会话目录走，docs/89 §3.3）。
+		if a.Ctx != nil {
+			a.Ctx.SetWorkdir(meta.Workdir)
+		}
+		if a.RefreshSystem != nil && cfg != nil {
+			sys, err := a.RefreshSystem()
+			if err != nil {
+				return false, err
+			}
+			c := *cfg
+			c.System = sys
+			cfg = &c
+		}
 		a.Core = session.New(cfg)
 		meta.ID = a.SessionID
 		if err := a.fillUseConfig(&meta); err != nil {

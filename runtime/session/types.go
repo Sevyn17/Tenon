@@ -340,6 +340,8 @@ type ConfigPatch struct {
 	// Reasoning：只改 Params.Reasoning（推理强度，"" = 回到厂商缺省），不动其余参数；用户可改，规则同 MaxSteps。
 	// 与 Params 同时给出时先整体替换 Params 再改这一项。
 	Reasoning *string
+	// System：整体替换系统提示块（内核在 set_workdir 后按新目录重算，docs/89 §3.3）；外部命令不开放。
+	System *[]SystemBlock
 }
 
 // PendingCompact：暂存压缩（外部 compact 只触发压缩插件不接收 summary）。

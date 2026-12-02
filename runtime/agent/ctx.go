@@ -20,6 +20,7 @@ func (a *Agent) bindCtx(m store.SessionMeta) {
 	if a.Ctx == nil {
 		return
 	}
+	a.Ctx.SetWorkdir(m.Workdir) // 会话工作目录（可空）：组件按它解析相对路径、判定「目录内」（docs/89 §3.3）
 	a.Ctx.Bind(callctx.Session{
 		ID:         a.SessionID,
 		Definition: m.AgentID,

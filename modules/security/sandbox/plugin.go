@@ -36,14 +36,10 @@ func init() { component.Register("sandbox", func() component.Component { return 
 func (*plug) Meta() component.Meta {
 	return component.Meta{Name: "sandbox", Version: "0.1.0", Description: "Command sandbox: OS-level limits on child process file access and network", Default: false, // 独立开关，缺省关闭（§9.9）
 		Config:   &Config{},
-		Requires: []string{assemble.ServiceWorkdir, PolicyService, "?" + assemble.ServiceUI}, Provides: []string{Service}}
+		Requires: []string{PolicyService, "?" + assemble.ServiceUI}, Provides: []string{Service}}
 }
 
 func (p *plug) Setup(cx *component.Registrar) error {
-	root, err := component.Use[string](cx, assemble.ServiceWorkdir)
-	if err != nil {
-		return err
-	}
 	pol, err := component.Use[toolhub.SandboxPolicy](cx, PolicyService)
 	if err != nil {
 		return err
@@ -64,7 +60,8 @@ func (p *plug) Setup(cx *component.Registrar) error {
 			ui.Warn("沙箱", "本平台尚无沙箱实现：shell、用户钩子、MCP 子进程按 danger-full-access 执行，不受限")
 		}
 	}
-	p.sb = &Sandbox{Root: root, TempDir: c.TempDir, KeepGoCache: c.KeepGoCache, Degrade: true}
+	// 可写根按每次调用传入（会话工作目录，docs/89 §1.6）；进程级没有固定目录。
+	p.sb = &Sandbox{TempDir: c.TempDir, KeepGoCache: c.KeepGoCache, Degrade: true}
 	p.noPrepare = c.NoPrepare
 	p.ui, _, _ = component.UseOptional[assemble.UI](cx, assemble.ServiceUI)
 	return cx.Provide("sandbox", toolhub.Confiner(p.sb))
@@ -73,7 +70,7 @@ func (p *plug) Setup(cx *component.Registrar) error {
 // Start 在后台预先为工作区授权（审查 P1-45）：失败只告警，第一次受限执行时会再试一次并报错。
 // 关闭时等预授权跑完：它会在工作区里建 .tenon，关闭后还在写会和调用方删除工作区抢（测试临时目录删不掉）。
 func (p *plug) Start(sc *component.Scope) error {
-	if p.sb == nil || p.noPrepare || !platformSupported {
+	if p.sb == nil || p.noPrepare || !platformSupported || p.sb.Root == "" { // 没有固定目录：各会话目录在第一次受限执行时授权
 		return nil
 	}
 	done := make(chan struct{})

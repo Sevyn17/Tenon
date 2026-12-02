@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -22,7 +21,6 @@ const ListDirMax = 1000
 // WriteFile 整文件写入（新建或覆盖，自动建父目录）。修改已有文件应优先用 edit。
 // tr 可选：覆盖已存在的文件前做读后写检查（审查 P1-43）。
 func WriteFile(root string, tr ...*Tracker) *toolhub.Tool {
-	root, _ = filepath.Abs(root)
 	track := firstTracker(tr)
 	return &toolhub.Tool{
 		Spec: session.ToolSpec{Name: "write_file",
@@ -35,7 +33,7 @@ func WriteFile(root string, tr ...*Tracker) *toolhub.Tool {
 			if err := json.Unmarshal(raw, &a); err != nil {
 				return toolhub.Failf("参数不合法：%v", err), nil
 			}
-			p, err := resolve(root, a.Path)
+			p, err := resolve(baseDir(cx, root), a.Path)
 			if err != nil {
 				return toolhub.Failf("%v", err), nil
 			}
@@ -56,17 +54,16 @@ func WriteFile(root string, tr ...*Tracker) *toolhub.Tool {
 
 // ListDir 列出目录（目录名带 /，按名排序；默认工作目录）。
 func ListDir(root string) *toolhub.Tool {
-	root, _ = filepath.Abs(root)
-	return toolhub.Simple("list_dir", "列出目录内容（路径相对工作目录，默认工作目录；目录名以 / 结尾）。递归查找文件用 glob。",
+	return simpleCx("list_dir", "列出目录内容（路径相对工作目录，默认工作目录；目录名以 / 结尾）。递归查找文件用 glob。",
 		`{"type":"object","properties":{"path":{"type":"string"}}}`,
-		func(_ context.Context, raw json.RawMessage) (string, error) {
+		func(_ context.Context, cx *toolhub.Cx, raw json.RawMessage) (string, error) {
 			var a struct{ Path string }
 			if len(raw) > 0 {
 				if err := json.Unmarshal(raw, &a); err != nil {
 					return "", fmt.Errorf("参数不合法：%v", err)
 				}
 			}
-			p, err := resolve(root, a.Path)
+			p, err := resolve(baseDir(cx, root), a.Path)
 			if err != nil {
 				return "", err
 			}

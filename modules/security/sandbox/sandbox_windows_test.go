@@ -17,7 +17,7 @@ func tryWrite(t *testing.T, s *Sandbox, mode Mode, target string) bool {
 	// 原样命令行：Go 的参数转义 cmd.exe 解析不了
 	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: `cmd.exe /c echo x> "` + target + `"`}
 	cmd.Dir = s.Root
-	cleanup, err := s.Apply(cmd, mode)
+	cleanup, err := s.Apply(cmd, mode, "")
 	if err != nil {
 		t.Fatalf("Apply(%s): %v", mode, err)
 	}
@@ -84,7 +84,7 @@ func TestReadOnly(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(root, "r.txt"), []byte("hello"), 0o644)
 	cmd := exec.Command("cmd.exe", "/c", "type r.txt")
 	cmd.Dir = root
-	cleanup, err := s.Apply(cmd, ReadOnly)
+	cleanup, err := s.Apply(cmd, ReadOnly, "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -57,7 +57,6 @@ type plug struct {
 	cfg     Config   // 生效的服务（已按启用记录过滤、范围与工作目录已定）
 	all     []Server // 全部定义（含停用的），状态用
 	ui      assemble.UI
-	workdir string
 	bound   *resmgr.Bound // 注入的资源管理器视图；nil = Start 时自己建
 	local   *resmgr.Manager
 	enabled *Enabled
@@ -75,8 +74,7 @@ func init() { component.Register("mcp", func() component.Component { return &plu
 
 func (*plug) Meta() component.Meta {
 	return component.Meta{Name: "mcp", Version: "0.2.0", Description: "Connect external MCP servers and expose their tools to the model", Effects: []string{component.EffectTools, component.EffectExec, component.EffectNetwork}, Config: &PluginConfig{},
-		Requires: []string{assemble.ServiceUI, component.KeyLayers.Maybe(), toolhub.KeySandbox.Maybe(), toolhub.KeySandboxPolicy.Maybe(), "?" + ServiceExtraServers,
-			"?" + assemble.ServiceWorkdir, resmgr.KeyBound.Maybe()},
+		Requires: []string{assemble.ServiceUI, component.KeyLayers.Maybe(), toolhub.KeySandbox.Maybe(), toolhub.KeySandboxPolicy.Maybe(), "?" + ServiceExtraServers, resmgr.KeyBound.Maybe()},
 		Provides: []string{Service}}
 }
 
@@ -88,11 +86,6 @@ func (p *plug) Setup(cx *component.Registrar) error {
 	var err error
 	if p.ui, err = component.Use[assemble.UI](cx, assemble.ServiceUI); err != nil {
 		return err
-	}
-	if wd, ok, err := component.UseOptional[string](cx, assemble.ServiceWorkdir); err != nil {
-		return err
-	} else if ok {
-		p.workdir = wd
 	}
 	if b, ok, err := component.GetOptional(cx, resmgr.KeyBound); err != nil {
 		return err
@@ -390,7 +383,9 @@ func (p *plug) wireConfine(cx *component.Registrar) error {
 		if !ok {
 			mode = toolhub.SandboxWorkspaceWrite
 		}
-		return sb.Apply(cmd, mode)
+		// MCP 只有全局实例（docs/89 §1.6），不属于任何会话：可写根取服务配置的 cwd；没配 cwd 时没有可写根，
+		// workspace-write 按 danger-full-access 执行（同无目录会话），需要限制的服务显式写 sandbox。
+		return sb.Apply(cmd, mode, s.Cwd)
 	}
 	return nil
 }

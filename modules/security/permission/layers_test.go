@@ -31,8 +31,7 @@ func assemblePerm(t *testing.T, layers component.LayeredConfig) *Sessions {
 	t.Helper()
 	p := &plug{}
 	inject := map[string]any{
-		assemble.ServiceWorkdir: t.TempDir(),
-		assemble.ServiceDB:      nilDB{},
+		assemble.ServiceDB: nilDB{},
 	}
 	if layers != nil {
 		inject[component.KeyLayers.Name()] = layers
@@ -75,7 +74,6 @@ func TestPermissionLayerRejectsAllow(t *testing.T) {
 	_, err := component.Assemble(component.Spec{
 		Plugins: []component.Entry{{Name: "permission"}},
 		Inject: map[string]any{
-			assemble.ServiceWorkdir:    t.TempDir(),
 			assemble.ServiceDB:         nilDB{},
 			component.KeyLayers.Name(): fakeLayers{permLayer(component.OriginUser, map[string]any{"allow": []any{"shell"}})},
 		},

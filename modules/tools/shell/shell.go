@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -192,7 +193,9 @@ func (j *job) task(ended bool) tasks.Task {
 
 // NewShell 构造 shell 工具组。
 func NewShell(root string) *Shell {
-	root, _ = filepath.Abs(root)
+	if root != "" {
+		root, _ = filepath.Abs(root)
+	}
 	return &Shell{Root: root, argv: defaultArgv(), jobs: map[string]*job{}}
 }
 
@@ -235,10 +238,34 @@ func (s *Shell) Tools() []*toolhub.Tool {
 	}
 }
 
-func (s *Shell) command(ctx context.Context, command string, out *tailBuf) *exec.Cmd {
+// dir 本次调用的起点：会话工作目录；会话没有目录时用构造时给的 Root（测试、嵌入方），都没有时用用户目录（docs/89 §3.3）。
+func (s *Shell) dir(cx *toolhub.Cx) string {
+	if cx != nil && cx.Ctx != nil {
+		if d := cx.Ctx.Workdir(); d != "" {
+			return d
+		}
+	}
+	if s.Root != "" {
+		return s.Root
+	}
+	h, _ := os.UserHomeDir()
+	return h
+}
+
+// root 本次调用的沙箱可写根：会话工作目录（或构造时的 Root）；空 = 无目录会话。
+func (s *Shell) root(cx *toolhub.Cx) string {
+	if cx != nil && cx.Ctx != nil {
+		if d := cx.Ctx.Workdir(); d != "" {
+			return d
+		}
+	}
+	return s.Root
+}
+
+func (s *Shell) command(ctx context.Context, cx *toolhub.Cx, command string, out *tailBuf) *exec.Cmd {
 	a := s.argv(command)
 	cmd := exec.CommandContext(ctx, a[0], a[1:]...)
-	cmd.Dir = s.Root
+	cmd.Dir = s.dir(cx)
 	cmd.Stdout, cmd.Stderr = out, out
 	proc.SetTree(cmd)
 	proc.NoWindow(cmd) // 非交互、输出走管道：不要控制台窗口（终端走 pty，不经这里）
@@ -278,7 +305,7 @@ func (s *Shell) confine(cmd *exec.Cmd, cx *toolhub.Cx, raw json.RawMessage) (fun
 	if err != nil {
 		return nil, err
 	}
-	return s.Sandbox.Apply(cmd, mode)
+	return s.Sandbox.Apply(cmd, mode, s.root(cx))
 }
 
 func exitCode(err error) (int, error) {
@@ -311,7 +338,7 @@ func (s *Shell) callShell(ctx context.Context, cx *toolhub.Cx, raw json.RawMessa
 	rctx, cancel := context.WithTimeout(ctx, to)
 	defer cancel()
 	buf := &tailBuf{cap: ShellMaxOutput}
-	cmd := s.command(rctx, a.Command, buf)
+	cmd := s.command(rctx, cx, a.Command, buf)
 	cleanup, err := s.confine(cmd, cx, raw)
 	if err != nil {
 		return toolhub.Failf("%v（命令未执行）", err), nil
@@ -517,7 +544,7 @@ func failText(s string) toolhub.Output {
 func (s *Shell) startJob(command string, cx *toolhub.Cx, raw json.RawMessage) (toolhub.Output, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	j := &job{session: sessionOf(cx), command: command, buf: &tailBuf{cap: JobBuffer}, done: make(chan struct{}), cancel: cancel, started: time.Now()}
-	cmd := s.command(ctx, command, j.buf)
+	cmd := s.command(ctx, cx, command, j.buf)
 	cleanup, err := s.confine(cmd, cx, raw)
 	if err != nil {
 		cancel()

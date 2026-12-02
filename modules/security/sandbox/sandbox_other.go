@@ -11,7 +11,7 @@ import (
 var platformSupported = false
 
 // 非 Windows 平台 P0 不支持受限模式：Sandbox.Degrade 为假时不降级，直接报不可用。
-func apply(_ *Sandbox, _ *exec.Cmd, mode Mode) (func(), error) {
+func apply(_ *Sandbox, _ string, _ *exec.Cmd, mode Mode) (func(), error) {
 	return nil, fmt.Errorf("%w：本平台尚不支持 %s", ErrUnavailable, mode)
 }
 

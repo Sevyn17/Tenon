@@ -45,9 +45,8 @@ var (
 
 // 应用预置服务（component.Spec.Inject 的键）。
 const (
-	ServiceHost    = ext.ServiceHost    // *host.Host（DB / New / Child 在装配后由应用填好）
-	ServiceUI      = ext.ServiceUI      // UI
-	ServiceWorkdir = ext.ServiceWorkdir // string：工作目录绝对路径
+	ServiceHost = ext.ServiceHost // *host.Host（DB / New / Child 在装配后由应用填好）
+	ServiceUI   = ext.ServiceUI   // UI
 )
 
 // ToolsEntry 一条工具登记，按 Order、再按插件名排列（决定工具在请求里的顺序）。
@@ -282,6 +281,5 @@ func Collect(asm *component.Assembly) (*Collected, error) {
 
 // 应用预置服务的类型化键（审查 P1-48）。
 var (
-	KeyUI      = ext.NewKey[UI](ext.ServiceUI)
-	KeyWorkdir = ext.NewKey[string](ext.ServiceWorkdir)
+	KeyUI = ext.NewKey[UI](ext.ServiceUI)
 )

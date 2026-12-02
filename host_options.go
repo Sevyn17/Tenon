@@ -36,7 +36,6 @@ func WithProfile(p *component.Profile) Option {
 var reserved = map[string]string{
 	assemble.ServiceHost:       "（SDK 自己建宿主）",
 	assemble.ServiceUI:         "WithUI / WithProtocolUI",
-	assemble.ServiceWorkdir:    "WithWorkdir",
 	assemble.ServiceDB:         "WithStore",
 	component.KeyLayers.Name(): "WithLayeredConfig",
 }

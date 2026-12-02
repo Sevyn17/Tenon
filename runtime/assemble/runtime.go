@@ -26,10 +26,9 @@ import (
 
 // SessionCx 构造一个会话时贡献函数拿到的上下文。
 type SessionCx struct {
-	ID      string
-	Workdir string
-	Hub     *toolhub.Hub
-	Agent   *agent.Agent
+	ID    string
+	Hub   *toolhub.Hub
+	Agent *agent.Agent
 	// Ctx 本次会话的调用上下文（工具与层在调用时通过 toolhub.Cx.Ctx 拿到它）。
 	Ctx *callctx.Ctx
 	// Def 本会话的智能体定义（T1b-2c）；nil = 无定义会话（用户直接新建的顶层会话）。
@@ -62,7 +61,6 @@ type Builder struct {
 	ContextMW agent.ContextMiddleware
 	// ModelMW 模型请求中间件（04 4.3 ModelCall 点位），可空。
 	ModelMW agent.ModelCallMiddleware
-	Workdir string
 	// Policy 新会话策略（每次调用取一份）。
 	Policy func() session.Policy
 	// Kernel [kernel] 节（工具缺省超时 / 确认截止 / 工件阈值）；nil = 内核缺省。
@@ -109,7 +107,7 @@ func (b *Builder) Build(id, defName string) (*agent.Agent, *session.Config, erro
 		return nil, nil, err
 	}
 	// 调用上下文：会话身份在 agent.Open 时由会话行填全（runtime/agent/ctx.go）。
-	kctx := callctx.New(callctx.Options{Tenant: store.Tenant, Workdir: b.Workdir, SessionID: id})
+	kctx := callctx.New(callctx.Options{Tenant: store.Tenant, SessionID: id})
 	a := &agent.Agent{Store: b.DB, SessionID: id, Ctx: kctx,
 		Model: &modelhub.Session{Hub: b.Models, SessionKey: "tenon-" + id}}
 	a.Cfg, a.CfgRef = def, ref
@@ -132,7 +130,7 @@ func (b *Builder) Build(id, defName string) (*agent.Agent, *session.Config, erro
 	if ms, ok := a.Model.(*modelhub.Session); ok && b.Artifacts != nil {
 		ms.Media = hub.ReadArtifact // 工具结果里的图片按工件引用取回，发给支持图片的模型
 	}
-	cx := &SessionCx{ID: id, Workdir: b.Workdir, Hub: hub, Agent: a, Values: map[string]any{}, Ctx: kctx, Def: def}
+	cx := &SessionCx{ID: id, Hub: hub, Agent: a, Values: map[string]any{}, Ctx: kctx, Def: def}
 	// 04 4.3.1：把会话作用域挂到 kctx，中间件经 ToolCallReq.Scope 拿到「每会话一份」的状态。
 	kctx.SetScope(&sessionScope{cx: cx})
 	for _, it := range b.Items {
@@ -221,16 +219,29 @@ func (b *Builder) Build(id, defName string) (*agent.Agent, *session.Config, erro
 		r := def.Reasoning
 		cfg.Params.Reasoning = &r
 	}
+	sys, err := b.system(cx)
+	if err != nil {
+		return nil, nil, err
+	}
+	cfg.System = sys
+	// 工作目录在会话打开后才知道、回合之间还会换（docs/89 §3.3）：内核按 Ctx 当前目录重算系统块。
+	a.RefreshSystem = func() ([]session.SystemBlock, error) { return b.system(cx) }
+	return a, cfg, nil
+}
+
+// system 按登记顺序拼本会话的系统块（组件从 sc.Ctx.Workdir() 取工作目录）。
+func (b *Builder) system(cx *SessionCx) ([]session.SystemBlock, error) {
+	var out []session.SystemBlock
 	for _, f := range b.Blocks {
 		blk, err := f(cx)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if blk != nil {
-			cfg.System = append(cfg.System, *blk)
+			out = append(out, *blk)
 		}
 	}
-	return a, cfg, nil
+	return out, nil
 }
 
 // defTools 把定义的 tools 白名单（支持 `*` / `?` 通配，03 3.2）展开成本会话的可用工具集合

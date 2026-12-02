@@ -109,7 +109,7 @@ func Wire(o WireOptions) (*Wired, error) {
 		blobGC = func(ctx context.Context) (int, error) { return gc.GC(ctx, BlobGrace) }
 	}
 	maxSteps := o.MaxSteps
-	rb := &Builder{DB: o.DB, Artifacts: o.Blobs, Models: o.Models.Hub, Model: o.Models.Model, Workdir: o.Workdir,
+	rb := &Builder{DB: o.DB, Artifacts: o.Blobs, Models: o.Models.Hub, Model: o.Models.Model,
 		Policy: func() session.Policy {
 			pol := k.Policy
 			if maxSteps >= 0 {

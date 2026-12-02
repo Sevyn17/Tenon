@@ -123,9 +123,6 @@ func (s *ServiceAPI) Servers() []ServerStatus {
 // 改了记录要重建运行时（workspace.reload）才生效。
 func (s *ServiceAPI) Enabled() *Enabled { return s.p.enabled }
 
-// Workdir 本运行时的工作区目录（项目定义文件按它找）；空 = 没有工作区。
-func (s *ServiceAPI) Workdir() string { return s.p.workdir }
-
 // Explicit 用了 -config 显式文件：只读这个文件，用户级 mcp.toml 与启用记录都不生效。
 func (s *ServiceAPI) Explicit() bool { return s.p.explicit }
 

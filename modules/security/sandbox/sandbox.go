@@ -43,9 +43,10 @@ func rank(m Mode) int { return m.Rank() }
 // Wider 报告 a 是否严格宽于 b。
 func Wider(a, b Mode) bool { return toolhub.SandboxWider(a, b) }
 
-// Sandbox 一个工作区的沙箱。
+// Sandbox 进程级沙箱；可写根按每次调用传入（会话工作目录，docs/89 §1.6）。
 type Sandbox struct {
-	Root string // 工作区根（绝对路径）
+	// Root 预授权（Prepare）用的目录与测试直接构造时的缺省根；Apply 给了 root 时以 root 为准。
+	Root string
 	// Protect 工作区内即使 workspace-write 也不可写的子目录（相对 Root），默认 DefaultProtect。
 	Protect []string
 	// TempDir 沙箱专用临时 / 缓存目录的上级；空 = %LOCALAPPDATA%\tenon\sbtmp（plugin-switch-plan §2.2）。
@@ -81,8 +82,17 @@ func (s *Sandbox) protect() []string {
 // 插件 Start 时在后台调用。幂等：同一工作区每进程只授一次，与 Apply 并发时后到者等前者完成。
 func (s *Sandbox) Prepare() error { return prepare(s) }
 
-// Apply 把 cmd 放进 mode 沙箱。返回的 cleanup 在 cmd.Start 之后调用（释放令牌等）。
-func (s *Sandbox) Apply(cmd *exec.Cmd, mode Mode) (cleanup func(), err error) {
+// Apply 把 cmd 放进 mode 沙箱，root 为本次调用的可写根（会话工作目录）。返回的 cleanup 在 cmd.Start 之后调用。
+//
+// 会话没有目录（root 与 s.Root 都空）时不预设只读沙箱（docs/89 §3.3）：workspace-write 没有可写根，
+// 按 danger-full-access 执行——这类调用在权限层已判为询问，用户批准后才会到这里；read-only 仍按只读执行。
+func (s *Sandbox) Apply(cmd *exec.Cmd, mode Mode, root string) (cleanup func(), err error) {
+	if root == "" {
+		root = s.Root
+	}
+	if root == "" && mode == WorkspaceWrite {
+		mode = Full
+	}
 	if mode == Full {
 		return func() {}, nil
 	}
@@ -92,7 +102,7 @@ func (s *Sandbox) Apply(cmd *exec.Cmd, mode Mode) (cleanup func(), err error) {
 	if !platformSupported && s.Degrade {
 		return func() {}, nil
 	}
-	return apply(s, cmd, mode)
+	return apply(s, root, cmd, mode)
 }
 
 // Requested 从工具参数取 sandbox_permissions（空 = 未申请）。

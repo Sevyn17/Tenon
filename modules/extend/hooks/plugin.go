@@ -23,16 +23,12 @@ func init() { component.Register("hooks", func() component.Component { return &p
 
 func (*plug) Meta() component.Meta {
 	return component.Meta{Name: "hooks", Version: "0.1.0", Description: "Hooks: run user scripts before and after tool calls and at turn end", Effects: []string{component.EffectExec, component.EffectRewriteResult},
-		Requires: []string{assemble.ServiceWorkdir, assemble.ServiceUI, component.KeyLayers.Maybe(), toolhub.KeySandbox.Maybe(), "?" + ServiceExtraHooks},
+		Requires: []string{assemble.ServiceUI, component.KeyLayers.Maybe(), toolhub.KeySandbox.Maybe(), "?" + ServiceExtraHooks},
 		// service:hooks 只用来排装配顺序：文件检查点可选依赖它，于是在 hooks 之后登记中间件、包在外层（docs/50 M9）。
 		Provides: []string{"service:hooks"}}
 }
 
 func (p *plug) Setup(cx *component.Registrar) error {
-	root, err := component.Use[string](cx, assemble.ServiceWorkdir)
-	if err != nil {
-		return err
-	}
 	ui, err := component.Use[assemble.UI](cx, assemble.ServiceUI)
 	if err != nil {
 		return err
@@ -79,7 +75,8 @@ func (p *plug) Setup(cx *component.Registrar) error {
 		}
 		cs = append(cs, c)
 	}
-	r := New(Merge(cs...), root, func(s string) { ui.Warn("钩子", s) })
+	// 起点与沙箱根按每次调用的会话工作目录（ToolCallReq.Workdir，docs/89 §3.3）；回合结束钩子没有调用上下文，起点是用户目录。
+	r := New(Merge(cs...), "", func(s string) { ui.Warn("钩子", s) })
 	p.r = r
 	// 钩子命令放进沙箱（缺省 workspace-write，按条可改）；无沙箱插件时照常执行。
 	if sb, ok, err := component.GetOptional(cx, toolhub.KeySandbox); err != nil {

@@ -5,7 +5,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
 
 	"github.com/Sevyn17/tenon/runtime/session"
@@ -27,31 +26,18 @@ func link(t *testing.T, at, target string) {
 	}
 }
 
-// B6：工作目录里的链接指向外面时，文件工具不能经它读写工作目录之外的文件。
-func TestFileToolsRejectLinkEscape(t *testing.T) {
+// B6 的边界在 K9 移到权限层（permission.InWorkdir 按真实位置判「目录内」，见 permission 包测试）：
+// 工具本身经链接读写照常执行，相对路径按工作目录解析到链接目标。
+func TestFileToolsFollowLink(t *testing.T) {
 	root := t.TempDir()
 	outside := t.TempDir()
-	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("TOP SECRET"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	link(t, filepath.Join(root, "lnk"), outside)
-
-	if o := callFileTool(t, WriteFile(root), `{"path":"lnk/pwned.txt","content":"x"}`); o.Status != session.ToolError {
-		t.Fatalf("经链接写到工作目录外应失败：%s", outText(o))
+	if o := callFileTool(t, WriteFile(root), `{"path":"lnk/x.txt","content":"x"}`); o.Status != session.ToolOK {
+		t.Fatalf("经链接写应由工具执行（拦截在权限层）：%s", outText(o))
 	}
-	if _, err := os.Stat(filepath.Join(outside, "pwned.txt")); err == nil {
-		t.Fatal("文件不应写到工作目录外")
+	if b, err := os.ReadFile(filepath.Join(outside, "x.txt")); err != nil || string(b) != "x" {
+		t.Fatalf("应写到链接目标：%q %v", b, err)
 	}
-	if o := callFileTool(t, ListDir(root), `{"path":"lnk"}`); o.Status != session.ToolError {
-		t.Fatalf("经链接列工作目录外的目录应失败：%s", outText(o))
-	}
-	for _, tl := range fileReaders(root) {
-		o := callFileTool(t, tl, `{"path":"lnk/secret.txt"}`)
-		if strings.Contains(outText(o), "TOP SECRET") {
-			t.Fatalf("%s 不应经链接读到工作目录外的文件", tl.Spec.Name)
-		}
-	}
-	// 工作目录内正常的子目录与新文件不受影响。
 	if o := callFileTool(t, WriteFile(root), `{"path":"sub/new.txt","content":"ok"}`); o.Status != session.ToolOK {
 		t.Fatalf("工作目录内写新文件应成功：%s", outText(o))
 	}

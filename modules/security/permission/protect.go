@@ -15,6 +15,7 @@ package permission
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 )
@@ -31,8 +32,12 @@ func (p Policy) protectedHit(args json.RawMessage) (string, bool) {
 	_ = json.Unmarshal(args, &a)
 	if a.Path != "" {
 		path := a.Path
-		if !filepath.IsAbs(path) && p.Root != "" {
-			path = filepath.Join(p.Root, path)
+		if !filepath.IsAbs(path) {
+			base := p.Root
+			if base == "" { // 无目录会话：相对路径的起点是用户目录（同 fs）
+				base, _ = os.UserHomeDir()
+			}
+			path = filepath.Join(base, path)
 		}
 		path = normPath(filepath.Clean(path))
 		for _, d := range p.Protected {

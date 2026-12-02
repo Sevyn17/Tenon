@@ -103,8 +103,9 @@ func TestT0BuiltinModeMatrix(t *testing.T) {
 		// workspace
 		{permission.Workspace, "read_file", "读文件", readIn, allow},
 		{permission.Workspace, "write_file", "写工作目录内", writeIn, allow},
-		// 现状：fs.write 是 match 型、无模式，目录外路径按缺省 allow 判；越界由工具自己拒绝（wsfs.Resolve）。
-		{permission.Workspace, "write_file", "写工作目录外", writeOut, allow},
+		// K9 有意改动（Mortise docs/89 §12.3 第 1 条）：fs 不再拒绝目录外路径，交给权限判定；
+		// workspace 档位只对「路径在会话工作目录内」自动通过，目录外写改为询问（原为 allow，越界靠 wsfs.Resolve 拒绝）。
+		{permission.Workspace, "write_file", "写工作目录外", writeOut, ask},
 		{permission.Workspace, "shell", "shell", sh, allow},
 		{permission.Workspace, mcpTool, "MCP（trust 缺省）", map[string]any{}, ask},
 		// full

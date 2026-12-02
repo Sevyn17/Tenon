@@ -509,9 +509,8 @@ func resolveUI(c *config, b *bus.Bus) (assemble.UI, *appapi.UI, error) {
 func buildInject(c *config, h *host.Host, ui assemble.UI, workdir string,
 	handle assemble.DBHandle, hasSQL bool) map[string]any {
 	inject := map[string]any{
-		assemble.ServiceHost:    h,
-		assemble.ServiceUI:      ui,
-		assemble.ServiceWorkdir: workdir,
+		assemble.ServiceHost: h,
+		assemble.ServiceUI:   ui,
 	}
 	for k, v := range c.services {
 		inject[k] = v

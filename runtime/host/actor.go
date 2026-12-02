@@ -1199,6 +1199,17 @@ func (a *actor) setWorkdir(ctx context.Context, dir string) error {
 	if err := ms.SetWorkdir(ctx, a.id, dir); err != nil {
 		return err
 	}
+	// 组件下一次调用起按新目录执行；系统块（AGENTS.md、提示里的工作目录）按新目录重算，下一回合生效。
+	a.ag.Ctx.SetWorkdir(dir)
+	if a.ag.RefreshSystem != nil {
+		sys, err := a.ag.RefreshSystem()
+		if err != nil {
+			return err
+		}
+		if _, err := a.ag.Core.SetConfig(session.ConfigPatch{System: &sys}); err != nil {
+			return err
+		}
+	}
 	msg := "工作目录已改为 " + dir
 	if dir == "" {
 		msg = "工作目录已清除"

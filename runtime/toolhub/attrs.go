@@ -110,9 +110,10 @@ func EffectiveSandbox(session SandboxMode, args json.RawMessage, approved bool) 
 }
 
 // Confiner 把子进程放进给定模式的沙箱（由沙箱插件实现，工具插件经服务取用）。
+// root 是本次调用的会话工作目录（workspace-write 的可写根，按调用传，docs/89 §1.6）；空 = 会话没有目录。
 // 返回的 cleanup 在 cmd.Start 之后调用；无法强制执行时返回错误，调用方必须拒绝执行。
 type Confiner interface {
-	Apply(cmd *exec.Cmd, mode SandboxMode) (cleanup func(), err error)
+	Apply(cmd *exec.Cmd, mode SandboxMode, root string) (cleanup func(), err error)
 }
 
 // SandboxPolicy 按会话给出沙箱模式（由权限插件实现，沙箱 / shell 插件经服务取用）。

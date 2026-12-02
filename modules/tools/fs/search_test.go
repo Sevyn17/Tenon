@@ -119,8 +119,9 @@ func TestGrepRespectsIgnore(t *testing.T) {
 	if !strings.HasPrefix(out, "没有匹配") || strings.Contains(out, "a.go") {
 		t.Fatalf("literal 不应按正则: %s", out)
 	}
-	if _, err := grep(context.Background(), root, "x", "..", "", false, false, 0, 0); err == nil {
-		t.Fatal("越界路径应报错")
+	// K9：目录外的起点不再报错（交给权限判定），结果相对起点显示。
+	if _, err := grep(context.Background(), root, "x", "..", "", false, false, 0, 0); err != nil {
+		t.Fatalf("目录外起点不应报错：%v", err)
 	}
 }
 

@@ -353,6 +353,9 @@ func (c *Core) applyConfigPatch(p ConfigPatch) error {
 	if p.MaxSteps != nil {
 		cp.Policy.MaxSteps = *p.MaxSteps
 	}
+	if p.System != nil {
+		cp.System = append([]SystemBlock(nil), (*p.System)...)
+	}
 	c.hdr.Config = &cp
 	return nil
 }

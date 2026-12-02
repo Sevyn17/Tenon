@@ -12,7 +12,7 @@ func TestDegradeWhenPlatformUnsupported(t *testing.T) {
 	platformSupported = false
 	defer func() { platformSupported = old }()
 	s := &Sandbox{Root: t.TempDir(), Degrade: true}
-	cleanup, err := s.Apply(exec.Command("x"), WorkspaceWrite)
+	cleanup, err := s.Apply(exec.Command("x"), WorkspaceWrite, "")
 	if err != nil || cleanup == nil {
 		t.Fatalf("Degrade 时应不受限执行: %v", err)
 	}

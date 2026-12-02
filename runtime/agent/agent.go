@@ -93,6 +93,9 @@ type Agent struct {
 	Cfg    *sessioncfg.Config
 	CfgRef string
 
+	// RefreshSystem 可空：按 Ctx 当前的工作目录重算系统块（新建会话与 set_workdir 时调用，docs/89 §3.3）。
+	RefreshSystem func() ([]session.SystemBlock, error)
+
 	// Statuses 状态提交登记（框架设计 12.5）：每次调模型前收集，按 key 只发变化的片段。
 	Statuses []inject.Reg
 

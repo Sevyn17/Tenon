@@ -27,7 +27,9 @@ const (
 
 // Instructions 项目指令（AGENTS.md）装载：会话基线 + 工具到达更深目录时追加。
 type Instructions struct {
-	Workdir  string
+	Workdir string
+	// dir 构造时给的会话工作目录（原样，可空）：插件按它判断会话是否换了目录。
+	dir      string
 	Home     string // 用户全局目录（含 AGENTS.md）；空 = 不读
 	MaxBytes int
 	MaxFile  int
@@ -104,9 +106,13 @@ func (in *Instructions) sync() {
 }
 
 // NewInstructions 以工作目录构造；Home 取应用的用户级目录（appid.Home，缺省 $TENON_HOME 或 ~/.tenon）。
+// workdir 为空（无目录会话，docs/89 §3.3）时只读用户全局 AGENTS.md，不发现项目指令。
 func NewInstructions(workdir string) *Instructions {
-	workdir, _ = filepath.Abs(workdir)
-	return &Instructions{Workdir: workdir, Home: appid.Home()}
+	in := &Instructions{dir: workdir, Home: appid.Home()}
+	if workdir != "" {
+		in.Workdir, _ = filepath.Abs(workdir)
+	}
+	return in
 }
 
 func (in *Instructions) init() {
@@ -208,18 +214,20 @@ func (in *Instructions) Baseline() (string, error) {
 	in.mu.Lock()
 	defer in.mu.Unlock()
 	in.init()
-	root, err := workspace.ProjectRoot(in.Workdir)
-	if err != nil {
-		return "", err
-	}
 	var files []string
 	if in.Home != "" {
 		if p := filepath.Join(in.Home, "AGENTS.md"); fileExists(p) {
 			files = append(files, p)
 		}
 	}
-	for _, d := range chain(root, in.Workdir) {
-		files = append(files, dirFiles(d)...)
+	if in.Workdir != "" {
+		root, err := workspace.ProjectRoot(in.Workdir)
+		if err != nil {
+			return "", err
+		}
+		for _, d := range chain(root, in.Workdir) {
+			files = append(files, dirFiles(d)...)
+		}
 	}
 	text := in.render(files)
 	if text == "" {
@@ -244,7 +252,7 @@ func (in *Instructions) Block() (*session.SystemBlock, error) {
 
 // Discover 目标路径所在目录链（工作目录之下）中新出现的指令文件；无则空串。
 func (in *Instructions) Discover(target string) string {
-	if target == "" {
+	if target == "" || in.Workdir == "" {
 		return ""
 	}
 	if !filepath.IsAbs(target) {

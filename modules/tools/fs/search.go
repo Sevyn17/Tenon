@@ -43,7 +43,6 @@ const (
 // ReadFile 带行范围的读文件。
 // tr 可选：记下本会话读过的文件，供 write_file / edit 的读后写检查（审查 P1-43）。
 func ReadFile(root string, tr ...*Tracker) *toolhub.Tool {
-	root, _ = filepath.Abs(root)
 	track := firstTracker(tr)
 	t := toolhub.Simple("read_file",
 		fmt.Sprintf("读取文本文件（路径相对工作目录）。offset 为起始行（1 起），limit 为行数；默认最多 %d 行 / %dKB，截断时按提示用 offset 继续。", ReadMaxLines, ReadMaxBytes>>10),
@@ -56,7 +55,7 @@ func ReadFile(root string, tr ...*Tracker) *toolhub.Tool {
 		if err := json.Unmarshal(raw, &a); err != nil {
 			return toolhub.Failf("参数不合法：%v", err), nil
 		}
-		p, err := resolve(root, a.Path)
+		p, err := resolve(baseDir(cx, root), a.Path)
 		if err != nil {
 			return toolhub.Failf("%v", err), nil
 		}
@@ -237,8 +236,7 @@ func skippedNote(dirs []string) string {
 
 // Grep 内容搜索。
 func Grep(root string) *toolhub.Tool {
-	root, _ = filepath.Abs(root)
-	return toolhub.Simple("grep",
+	return simpleCx("grep",
 		fmt.Sprintf("在文件内容中搜索（正则或字面量），返回 路径:行号: 内容。遵守 .gitignore，跳过二进制文件。默认最多 %d 条匹配。", GrepLimit),
 		`{"type":"object","properties":{
 "pattern":{"type":"string","description":"正则（RE2 语法）或字面量"},
@@ -248,7 +246,7 @@ func Grep(root string) *toolhub.Tool {
 "literal":{"type":"boolean","description":"把 pattern 当字面量"},
 "context":{"type":"integer","description":"匹配前后各显示几行"},
 "limit":{"type":"integer","description":"最多返回的匹配数"}},"required":["pattern"]}`,
-		func(ctx context.Context, raw json.RawMessage) (string, error) {
+		func(ctx context.Context, cx *toolhub.Cx, raw json.RawMessage) (string, error) {
 			var a struct {
 				Pattern    string `json:"pattern"`
 				Path       string `json:"path"`
@@ -261,7 +259,7 @@ func Grep(root string) *toolhub.Tool {
 			if err := json.Unmarshal(raw, &a); err != nil {
 				return "", fmt.Errorf("参数不合法：%v", err)
 			}
-			return grep(ctx, root, a.Pattern, a.Path, a.Glob, a.IgnoreCase, a.Literal, a.Context, a.Limit)
+			return grep(ctx, baseDir(cx, root), a.Pattern, a.Path, a.Glob, a.IgnoreCase, a.Literal, a.Context, a.Limit)
 		})
 }
 
@@ -296,6 +294,7 @@ func grep(ctx context.Context, root, pattern, p, glob string, icase, literal boo
 	if err != nil {
 		return "", err
 	}
+	root, _ = walkRoot(root, start, st.IsDir()) // 工作目录外的起点：结果路径相对起点显示
 	var sb strings.Builder
 	matches, files := 0, 0
 	full := false
@@ -411,11 +410,10 @@ func matchGlob(glob, rel, start, root string) bool {
 
 // Glob 按模式找文件。
 func Glob(root string) *toolhub.Tool {
-	root, _ = filepath.Abs(root)
-	return toolhub.Simple("glob",
+	return simpleCx("glob",
 		fmt.Sprintf("按文件名模式查找文件（如 **/*.go、cmd/**/main.go；不含 / 的模式匹配任意层的文件名），按修改时间由新到旧，遵守 .gitignore。默认最多 %d 条。", GlobLimit),
 		`{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","description":"搜索起点目录（默认工作目录）"},"limit":{"type":"integer"}},"required":["pattern"]}`,
-		func(ctx context.Context, raw json.RawMessage) (string, error) {
+		func(ctx context.Context, cx *toolhub.Cx, raw json.RawMessage) (string, error) {
 			var a struct {
 				Pattern string `json:"pattern"`
 				Path    string `json:"path"`
@@ -424,7 +422,7 @@ func Glob(root string) *toolhub.Tool {
 			if err := json.Unmarshal(raw, &a); err != nil {
 				return "", fmt.Errorf("参数不合法：%v", err)
 			}
-			return globFiles(ctx, root, a.Pattern, a.Path, a.Limit)
+			return globFiles(ctx, baseDir(cx, root), a.Pattern, a.Path, a.Limit)
 		})
 }
 
@@ -441,6 +439,9 @@ func globFiles(ctx context.Context, root, pattern, p string, limit int) (string,
 	start, err := resolve(root, p)
 	if err != nil {
 		return "", err
+	}
+	if st, err := os.Stat(start); err == nil {
+		root, _ = walkRoot(root, start, st.IsDir())
 	}
 	type hit struct {
 		rel string

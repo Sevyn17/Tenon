@@ -38,11 +38,33 @@ func init() { component.Register("prompt", func() component.Component { return &
 
 func (*plug) Meta() component.Meta {
 	return component.Meta{Name: "prompt", Version: "0.1.0", Description: "Base system prompt: the model's role and working style", Default: true, Effects: []string{component.EffectSystemPrompt},
-		Requires: []string{assemble.ServiceWorkdir, "?" + ServiceExtraBlocks}, Config: &Config{}}
+		Requires: []string{"?" + ServiceExtraBlocks}, Config: &Config{}}
 }
 
-// Text 按配置算出系统提示词。
-func Text(c Config, root string) (string, error) {
+// Text 按配置算出系统提示词。root 为会话工作目录（空 = 无目录会话）；file 的相对路径按 base 解析。
+func Text(c Config, root string) (string, error) { return textFor(c, root, root) }
+
+// WorkdirLine 提示词末尾的工作目录行（docs/89 §3.3：无目录会话的相对路径起点是用户目录）。
+func WorkdirLine(root string) string {
+	if root == "" {
+		return "\n工作目录：（无，相对路径以用户目录为起点）"
+	}
+	return "\n工作目录：" + root
+}
+
+func textFor(c Config, root, base string) (string, error) {
+	t, err := baseText(c, base)
+	if err != nil {
+		return "", err
+	}
+	if c.Workdir {
+		t += WorkdirLine(root)
+	}
+	return t, nil
+}
+
+// baseText 不含工作目录行的提示词正文（装配期读一次）。
+func baseText(c Config, root string) (string, error) {
 	text := c.Text
 	if c.File != "" {
 		p := c.File
@@ -58,28 +80,32 @@ func Text(c Config, root string) (string, error) {
 	if text == "" {
 		text = Default
 	}
-	if c.Workdir {
-		text += "\n工作目录：" + root
-	}
 	return text, nil
 }
 
 func (*plug) Setup(cx *component.Registrar) error {
-	root, err := component.Use[string](cx, assemble.ServiceWorkdir)
-	if err != nil {
-		return err
-	}
 	c, _ := cx.Config().(*Config)
 	if c == nil {
 		c = &Config{Workdir: true}
 	}
-	text, err := Text(*c, root)
+	// 装配期没有工作目录：file 的相对路径按进程当前目录解析；工作目录行按会话目录逐会话拼（docs/89 §3.3）。
+	cwd, _ := os.Getwd()
+	text, err := baseText(*c, cwd)
 	if err != nil {
 		return err
 	}
+	withDir := c.Workdir
 	component.RegisterAt(cx, assemble.SystemBlock, "prompt", assemble.BlockEntry{Order: 0,
-		Func: func(*assemble.SessionCx) (*session.SystemBlock, error) {
-			return &session.SystemBlock{Text: text, Source: "agent"}, nil
+		Func: func(sc *assemble.SessionCx) (*session.SystemBlock, error) {
+			t := text
+			if withDir {
+				dir := ""
+				if sc != nil {
+					dir = sc.Ctx.Workdir()
+				}
+				t += WorkdirLine(dir)
+			}
+			return &session.SystemBlock{Text: t, Source: "agent"}, nil
 		}})
 	// 会话定义的 prompt（框架设计 12 L1：定义 prompt 进系统段）：接在基础提示词之后，
 	// 基础提示词里的工作目录与工具用法照样保留。原先没有任何代码读它，定义里写的角色被静默丢弃

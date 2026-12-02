@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Sevyn17/tenon/pkg/wsfs"
 	"github.com/Sevyn17/tenon/runtime/toolhub"
 )
 
@@ -69,7 +70,7 @@ func writeSubjects(root string, args json.RawMessage) ([]string, error) {
 	// 权限按真实位置判定：经链接指到工作目录外的路径要报成外部的绝对路径，
 	// 不能按字面上的 lnk/... 命中「工作目录内」的规则（工具本身也会拒绝，这里是第二道）。
 	if q, err := resolve(root, a.Path); err != nil || q == "" {
-		if rp, err := realPath(absUnder(root, a.Path)); err == nil {
+		if rp, err := wsfs.RealPath(absUnder(root, a.Path)); err == nil {
 			return []string{filepath.ToSlash(rp)}, nil
 		}
 	}

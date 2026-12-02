@@ -26,7 +26,7 @@ func authInit(sc *assemble.SessionCx) error {
 // （2026-11-04 审查 P0-2：原先定义的 prompt 没有任何代码读，被静默丢弃）。
 func TestDefinitionPromptJoinsSystem(t *testing.T) {
 	asm, err := component.Assemble(component.Spec{Plugins: []component.Entry{{Name: "prompt"}},
-		Inject: map[string]any{assemble.ServiceWorkdir: t.TempDir()}, Defaults: assemble.SlotDefaults()})
+		Defaults: assemble.SlotDefaults()})
 	if err != nil {
 		t.Fatal(err)
 	}

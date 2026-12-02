@@ -70,8 +70,8 @@ func prepare(s *Sandbox) error {
 // platformSupported 本平台有受限模式的实现（写受限令牌 + 能力 SID）。变量而非常量：测试可切换。
 var platformSupported = true
 
-func apply(s *Sandbox, cmd *exec.Cmd, mode Mode) (func(), error) {
-	root, err := filepath.Abs(s.Root)
+func apply(s *Sandbox, dir string, cmd *exec.Cmd, mode Mode) (func(), error) {
+	root, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, fmt.Errorf("%w：%v", ErrUnavailable, err)
 	}

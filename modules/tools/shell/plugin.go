@@ -26,15 +26,12 @@ func init() { component.Register("shell", func() component.Component { return &p
 func (*plug) Meta() component.Meta {
 	return component.Meta{Name: "shell", Version: "0.1.0", Description: "Shell tool: run commands, move long tasks to the background, read output or stop them", Default: true, Effects: []string{component.EffectTools, component.EffectExec},
 		Config:   &Config{},
-		Requires: []string{assemble.ServiceWorkdir, toolhub.KeySandbox.Maybe(), toolhub.KeySandboxPolicy.Maybe(), tasks.Key.Maybe()}}
+		Requires: []string{toolhub.KeySandbox.Maybe(), toolhub.KeySandboxPolicy.Maybe(), tasks.Key.Maybe()}}
 }
 
 func (p *plug) Setup(cx *component.Registrar) error {
-	root, err := component.Use[string](cx, assemble.ServiceWorkdir)
-	if err != nil {
-		return err
-	}
-	sh := NewShell(root) // 后台 job 属于本进程，退出时全部终止
+	// 起点按每次调用的会话工作目录（callctx），装配期没有目录（docs/89 §3.3）。后台 job 属于本进程，退出时全部终止。
+	sh := NewShell("")
 	if c, _ := cx.Config().(*Config); c != nil {
 		sh.KeepANSI, sh.NoDenyHint, sh.NoIntro = !c.StripANSI, !c.DenyHint, !c.Intro
 	}

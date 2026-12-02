@@ -182,7 +182,8 @@ type Runner struct {
 	Cwd  string
 	Warn func(string) // 告警输出（可空）
 	// Confine 把钩子命令放进沙箱（可空 = 不加沙箱）；返回的 cleanup 在 Start 之后调用。
-	Confine func(cmd *exec.Cmd, mode toolhub.SandboxMode) (func(), error)
+	// root 是沙箱可写根（会话工作目录，空 = 无目录会话）。
+	Confine func(cmd *exec.Cmd, mode toolhub.SandboxMode, root string) (func(), error)
 	argv    func(string) []string
 	// stops 进行中的 stop 钩子（异步执行，Wait 等它们结束）。
 	stops sync.WaitGroup
@@ -213,7 +214,9 @@ func (r *Runner) has(event string) bool {
 // Fire 依次执行匹配 event / tool 的钩子；第一个阻止的即停。
 func (r *Runner) Fire(ctx context.Context, in Input) []Result {
 	in.Event = strings.TrimSpace(in.Event)
-	in.Cwd = r.Cwd
+	if in.Cwd == "" { // 调用方给了会话工作目录就用它（docs/89 §3.3），否则用构造时的 Cwd
+		in.Cwd = r.Cwd
+	}
 	var out []Result
 	for i := range r.Cfg.Hook {
 		h := &r.Cfg.Hook[i]
@@ -240,7 +243,10 @@ func (r *Runner) run(ctx context.Context, h *Hook, in Input) Result {
 	cmd := exec.CommandContext(ctx, a[0], a[1:]...)
 	proc.SetTree(cmd) // 超时杀整个进程树，不留孙进程（审查 P1-29）
 	proc.NoWindow(cmd)
-	cmd.Dir = r.Cwd
+	cmd.Dir = in.Cwd
+	if cmd.Dir == "" {
+		cmd.Dir, _ = os.UserHomeDir() // 无目录会话：起点是用户目录
+	}
 	cmd.Stdin = bytes.NewReader(body)
 	env := os.Environ()
 	if h.scrub {
@@ -257,7 +263,7 @@ func (r *Runner) run(ctx context.Context, h *Hook, in Input) Result {
 		if h.Sandbox != "" {
 			mode = toolhub.SandboxMode(h.Sandbox)
 		}
-		c, err := r.Confine(cmd, mode)
+		c, err := r.Confine(cmd, mode, in.Cwd)
 		if err != nil {
 			return Result{Warning: fmt.Sprintf("%s 无法放进沙箱，未执行：%v", name, err)}
 		}
@@ -336,7 +342,7 @@ func (r *Runner) Middlewares() []component.ToolCallMw {
 	if r.has(PreToolUse) {
 		ms = append(ms, func(ctx context.Context, req component.ToolCallReq,
 			next func(context.Context, component.ToolCallReq) (component.ToolCallResp, error)) (component.ToolCallResp, error) {
-			for _, res := range r.Fire(ctx, Input{SessionID: req.SessionID, Event: PreToolUse,
+			for _, res := range r.Fire(ctx, Input{SessionID: req.SessionID, Event: PreToolUse, Cwd: req.Workdir,
 				ToolName: req.Tool, CallID: req.CallID, ToolInput: req.Args}) {
 				if res.Block {
 					return component.ToolCallResp{Denied: true, Reason: "被用户钩子阻止：" + res.Reason}, nil
@@ -353,7 +359,7 @@ func (r *Runner) Middlewares() []component.ToolCallMw {
 			if err != nil || resp.Output.Kind != toolhub.Done || resp.Output.Status != session.ToolOK {
 				return resp, err
 			}
-			in := Input{SessionID: req.SessionID, Event: PostToolUse, ToolName: req.Tool, CallID: req.CallID,
+			in := Input{SessionID: req.SessionID, Event: PostToolUse, Cwd: req.Workdir, ToolName: req.Tool, CallID: req.CallID,
 				ToolInput: req.Args, ToolResponse: clip(textOf(resp.Output.Content), MaxOutput),
 				ToolStatus: resp.Output.Status.State}
 			var notes []string

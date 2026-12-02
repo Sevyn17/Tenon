@@ -13,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -50,7 +49,6 @@ const EditSnippetLines = 12
 // Edit 构造 edit 工具。
 // tr 可选：编辑已存在的文件前做读后写检查（审查 P1-43）。
 func Edit(root string, tr ...*Tracker) *toolhub.Tool {
-	root, _ = filepath.Abs(root)
 	track := firstTracker(tr)
 	return &toolhub.Tool{
 		Spec: session.ToolSpec{Name: "edit",
@@ -63,7 +61,7 @@ func Edit(root string, tr ...*Tracker) *toolhub.Tool {
 			if err := json.Unmarshal(raw, &a); err != nil {
 				return toolhub.Failf("参数不合法：%v", err), nil
 			}
-			p, err := resolve(root, a.Path)
+			p, err := resolve(baseDir(cx, root), a.Path)
 			if err != nil {
 				return toolhub.Failf("%v", err), nil
 			}

@@ -97,7 +97,7 @@ func (c *Ctx) Session() Session {
 // SessionID 会话 id（空串 = 没有会话，如装配期调用）。
 func (c *Ctx) SessionID() string { return c.Session().ID }
 
-// Workdir 工作目录。
+// Workdir 会话工作目录（原样，可空 = 无目录会话）。组件一律从这里取目录（Mortise docs/89 §3.3）。
 func (c *Ctx) Workdir() string {
 	if c == nil {
 		return ""
@@ -105,6 +105,16 @@ func (c *Ctx) Workdir() string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.workdir
+}
+
+// SetWorkdir 内核在会话打开与 set_workdir 时设置工作目录（回合之间才会变）。
+func (c *Ctx) SetWorkdir(dir string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.workdir = dir
+	c.mu.Unlock()
 }
 
 // Meta 应用写在会话上的业务键（只读副本）。

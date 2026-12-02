@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/Sevyn17/tenon/pkg/wsfs"
 	"github.com/Sevyn17/tenon/runtime/toolhub"
 )
 
@@ -190,7 +191,84 @@ func (p Policy) base(cx *toolhub.Cx, args json.RawMessage) Decision {
 	if act == Allow && wider {
 		return Decision{Action: AskUser, Reason: fmt.Sprintf("%s 申请沙箱 %s（本档 %s）", name, req, sb)}
 	}
+	if act == Allow && !cx.Tool.NoAuth {
+		if why2, out := p.outsideWorkdir(cx, args); out {
+			var det *toolhub.ReasonDetail
+			if detail != nil {
+				x := *detail
+				x.Action = string(AskUser)
+				det = &x
+			}
+			return Decision{Action: AskUser, Reason: why2, Detail: det}
+		}
+	}
 	return Decision{Action: act, Reason: why, Detail: detail}
+}
+
+// outsideWorkdir 条件「路径在会话工作目录内」（Mortise docs/89 §3.6）：档位放行的写操作只在目录内自动通过，
+// 目录外改为询问。full 及以它为基础的档位不受此限。会话没有工作目录时「目录内」恒假：
+// 写文件与可能写文件的命令（shell 等）一律询问。显式 allow 规则在这之前已放行，不受影响。
+func (p Policy) outsideWorkdir(cx *toolhub.Cx, args json.RawMessage) (string, bool) {
+	if p.def().Root == Full {
+		return "", false
+	}
+	attrs := cx.Tool.Attrs
+	field, _ := attrs[toolhub.AttrWritePath].(string)
+	mayWrite, _ := attrs[toolhub.AttrMayWrite].(bool)
+	if field == "" && !mayWrite {
+		return "", false
+	}
+	if p.Root == "" {
+		return fmt.Sprintf("%s：会话没有工作目录，写操作需要确认", cx.Tool.Spec.Name), true
+	}
+	if field == "" { // 命令类：在工作目录内执行，写入范围由沙箱约束
+		return "", false
+	}
+	var m map[string]any
+	_ = json.Unmarshal(args, &m)
+	path, _ := m[field].(string)
+	if path == "" {
+		return "", false
+	}
+	if InWorkdir(p.Root, path) {
+		return "", false
+	}
+	return fmt.Sprintf("%s 写工作目录外的路径 %s，需要确认", cx.Tool.Spec.Name, path), true
+}
+
+// InWorkdir 路径 path（相对路径按 root 解析）是否在 root 之内；按字面与真实位置（跟随符号链接、junction）各查一次。
+// root 为空返回 false。
+func InWorkdir(root, path string) bool {
+	if root == "" {
+		return false
+	}
+	root = filepath.Clean(root)
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(root, path)
+	}
+	path = filepath.Clean(path)
+	if !wsfs.Within(root, path) {
+		return false
+	}
+	rr, err := wsfs.RealPath(root)
+	if err != nil {
+		rr = root
+	}
+	rp, err := wsfs.RealPath(path)
+	if err != nil {
+		return false
+	}
+	return wsfs.Within(rr, rp)
+}
+
+// withRoot 把会话工作目录设到策略与它的各层上限上（每次调用按调用上下文取）。
+func (p Policy) withRoot(root string) Policy {
+	p.Root = root
+	if p.Cap != nil {
+		c := p.Cap.withRoot(root)
+		p.Cap = &c
+	}
+	return p
 }
 
 // effectLabel 效果的中文名。
@@ -423,7 +501,11 @@ func Glob(pat, s string) bool {
 
 func Authorizer(policy func(sessionID string) Policy) toolhub.Authorizer {
 	return toolhub.AuthorizerFunc(func(ctx context.Context, cx *toolhub.Cx, args json.RawMessage) (toolhub.Decision, error) {
-		d := policy(cx.SessionID).Decide(cx, args)
+		p := policy(cx.SessionID)
+		if cx.Ctx != nil { // 「目录内」按本次调用的会话工作目录（docs/89 §3.3）
+			p = p.withRoot(cx.Ctx.Workdir())
+		}
+		d := p.Decide(cx, args)
 		switch d.Action {
 		case Allow:
 			return toolhub.Decision{Action: toolhub.DecisionAllow}, nil

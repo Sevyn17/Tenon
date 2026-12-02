@@ -42,8 +42,12 @@ func TestWriteFileAndListDir(t *testing.T) {
 	if err != nil || string(b) != "hello" {
 		t.Fatalf("内容 = %q %v", b, err)
 	}
-	if o := callFileTool(t, w, `{"path":"../x.txt","content":"x"}`); o.Status != session.ToolError {
-		t.Fatal("越界应失败")
+	// K9（Mortise docs/89 §1.6）：工具不再拒绝工作目录外的路径，能不能写由权限判定（目录外询问）。
+	if o := callFileTool(t, w, `{"path":"../x.txt","content":"x"}`); o.Status != session.ToolOK {
+		t.Fatalf("目录外路径工具本身应能写：%s", outText(o))
+	}
+	if b, err := os.ReadFile(filepath.Join(filepath.Dir(root), "x.txt")); err != nil || string(b) != "x" {
+		t.Fatalf("目录外文件 = %q %v", b, err)
 	}
 	if o := callFileTool(t, w, `{"path":"a","content":"x"}`); o.Status != session.ToolError {
 		t.Fatal("写目录应失败")
@@ -55,7 +59,7 @@ func TestWriteFileAndListDir(t *testing.T) {
 	if got := outText(callFileTool(t, l, `{"path":"a"}`)); got != "b.txt" {
 		t.Fatalf("list_dir a = %q", got)
 	}
-	if o := callFileTool(t, l, `{"path":".."}`); o.Status != session.ToolError || !strings.Contains(outText(o), "超出") {
-		t.Fatalf("越界应失败: %s", outText(o))
+	if o := callFileTool(t, l, `{"path":".."}`); o.Status != session.ToolOK || !strings.Contains(outText(o), filepath.Base(root)+"/") {
+		t.Fatalf("目录外列目录应成功: %s", outText(o))
 	}
 }
