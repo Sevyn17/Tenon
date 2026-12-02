@@ -32,7 +32,7 @@
 // # 应用宿主选项
 //
 // 给像产品客户端那样自己管 profile、工作区和前端的程序用，只写应用不需要：
-// [WithProfile]、[WithService]、[WithWorkspace]、[WithSessionHooks]、[WithProtocolOptions]、
+// [WithProfile]、[WithService]、[WithSessionHooks]、[WithProtocolOptions]、
 // [WithReadyErrors]。[App.Internals] 返回内核对象，不在稳定承诺里。
 //
 // # 会话

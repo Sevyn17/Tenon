@@ -36,7 +36,6 @@ export const COMMANDS = [
   "plugins.set",
   "workspace.files",
   "session.locate",
-  "workspace.open",
   "workspace.reload",
   "models.list",
   "artifact.get",
@@ -86,7 +85,6 @@ export interface CoreCommandMap {
   "plugins.set": [W.PluginsSetArgs, W.PluginsSetResult];
   "workspace.files": [W.FilesArgs, W.FilesResult];
   "session.locate": [W.LocateArgs, W.LocateResult];
-  "workspace.open": [W.WorkspaceOpenArgs, W.WorkspaceOpenResult];
   "workspace.reload": [W.WorkspaceReloadArgs, W.WorkspaceReloadResult];
   "models.list": [W.Empty, W.ModelsListResult];
   "artifact.get": [W.ArtifactGetArgs, W.ArtifactGetResult];

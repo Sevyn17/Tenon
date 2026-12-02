@@ -34,13 +34,6 @@ const (
 	ConflictLeased   = "leased"
 )
 
-// invalid 的 details.reason。
-const (
-	// InvalidOtherWorkspace 会话属于另一个工作区（不是宿主当前工作区）：会触发执行、改运行配置、改文件的命令被拒绝。
-	// details.workspace、details.workspace_id 是会话所属工作区；客户端提示切换后再操作。
-	InvalidOtherWorkspace = "other_workspace"
-)
-
 // —— 命令参数与结果（10.4）——
 
 // ProtocolRange 客户端支持的协议版本区间。
@@ -64,11 +57,6 @@ type HelloResult struct {
 	Model        string    `json:"model"`
 	Workdir      string    `json:"workdir"`
 	MaxOutput    int       `json:"max_output"` // tool_result 线上截断阈值（字节）
-	// Workspace 当前工作区的键（与 SessionInfo.workspace 同一个值，客户端改进 M7）：缺省列表只列这个工作区的会话。
-	// 空 = 宿主不按工作区分（CLI 等），列表不过滤。
-	Workspace string `json:"workspace,omitempty"`
-	// WorkspaceID 当前工作区的稳定 id（WorkspaceID(workspace)，Mortise docs/72 B2）；workspace 为空时不给。
-	WorkspaceID string `json:"workspace_id,omitempty"`
 	// Extensions 装配的产品扩展（docs/61 3.2）；没有扩展时不给，旧客户端忽略。
 	Extensions []ExtensionInfo `json:"extensions,omitempty"`
 }
@@ -82,8 +70,6 @@ type ExtensionInfo struct {
 // SessionArgs 只带一个会话 id 的命令参数（session.get / stats / delete 等）。
 type SessionArgs struct {
 	Session string `json:"session"`
-	// AllWorkspaces 读别的工作区的会话（docs/63 W-1）：只对 operator 生效，缺省只读当前工作区。
-	AllWorkspaces bool `json:"all_workspaces,omitempty"`
 }
 
 // ListArgs sessions.list 的分页与过滤条件。
@@ -129,8 +115,6 @@ const (
 type FollowupsArgs struct {
 	Session string `json:"session"`
 	Turn    uint32 `json:"turn,omitempty"`
-	// AllWorkspaces 读别的工作区的会话（docs/63 W-1）：只对 operator 生效，缺省只读当前工作区。
-	AllWorkspaces bool `json:"all_workspaces,omitempty"`
 }
 
 // FollowupsResult session.followups 的结果：某回合之后的建议追问。
@@ -189,6 +173,8 @@ type CreateArgs struct {
 	Ref    string `json:"ref,omitempty"`
 	// Title 初始标题（同 session.update 的规则）；给了就不再用第一条消息兜底起标题。
 	Title string `json:"title,omitempty"`
+	// Workdir 新会话的工作目录（绝对路径，原样保存；空 = 无目录会话，Mortise docs/89 §3.3）。
+	Workdir string `json:"workdir,omitempty"`
 }
 
 // SubscribeArgs session.subscribe：订阅某会话的事件（可含子会话）。
@@ -196,8 +182,6 @@ type SubscribeArgs struct {
 	Session  string `json:"session"`
 	After    *int64 `json:"after,omitempty"`
 	Children bool   `json:"children,omitempty"`
-	// AllWorkspaces 读别的工作区的会话（docs/63 W-1）：只对 operator 生效，缺省只读当前工作区。
-	AllWorkspaces bool `json:"all_workspaces,omitempty"`
 }
 
 // EntriesArgs session.entries：按区间或尾部条数取会话条目。
@@ -209,8 +193,6 @@ type EntriesArgs struct {
 	// Turn 只取这个回合的全部条目（要能力 entries.turn，客户端改进 M8）；与 from / to / tail 互斥。
 	// 回合不存在返回 invalid。
 	Turn *uint32 `json:"turn,omitempty"`
-	// AllWorkspaces 读别的工作区的会话（docs/63 W-1）：只对 operator 生效，缺省只读当前工作区。
-	AllWorkspaces bool `json:"all_workspaces,omitempty"`
 }
 
 // EntriesResult session.entries 的结果：条目数组与它们在完整日志里的位置。
@@ -314,7 +296,7 @@ type SettingsArgs struct {
 	Reasoning *string `json:"reasoning,omitempty"`
 }
 
-// WorkspaceInfo 一个工作区（项目目录）。workspace.open / workspace.reload 的结果。
+// WorkspaceInfo 一个工作区（项目目录）。workspace.reload 的结果、最近目录列表的一项。
 type WorkspaceInfo struct {
 	// ID 稳定 id（WorkspaceID：工作区键的 sha256 前 16 位十六进制）。地址栏、链接用它，不暴露路径；目录改名即新工作区。
 	ID      string `json:"id"`
@@ -355,16 +337,6 @@ type LocateResult struct {
 	WorkspaceID string `json:"workspace_id,omitempty"`
 	Turn        uint32 `json:"turn,omitempty"`
 	Rewound     bool   `json:"rewound,omitempty"`
-}
-
-// WorkspaceOpenArgs workspace.open：切到另一个目录。成功后旧工作区的连接会被断开，客户端重连后 hello 报新的 workdir。
-type WorkspaceOpenArgs struct {
-	Path string `json:"path"`
-}
-
-// WorkspaceOpenResult workspace.open 的结果：打开后的工作区路径。
-type WorkspaceOpenResult struct {
-	Workspace WorkspaceInfo `json:"workspace"`
 }
 
 // WorkspaceReloadArgs workspace.reload：在当前目录上重建运行时（重读 profile、插件包、插件读的外部配置）。
@@ -500,8 +472,6 @@ type ArtifactGetArgs struct {
 	Ref     string `json:"ref"`
 	Offset  int    `json:"offset,omitempty"`
 	Length  int    `json:"length,omitempty"`
-	// AllWorkspaces 读别的工作区的会话（docs/63 W-1）：只对 operator 生效，缺省只读当前工作区。
-	AllWorkspaces bool `json:"all_workspaces,omitempty"`
 }
 
 // ArtifactGetResult artifact.get 的结果：base64 内容与元信息。

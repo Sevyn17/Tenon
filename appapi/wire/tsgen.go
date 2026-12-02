@@ -27,7 +27,7 @@ var tsTypes = []any{
 	ProtocolRange{}, HelloArgs{}, HelloResult{}, ExtensionInfo{}, SessionArgs{}, ListArgs{}, ListResult{}, UpdateArgs{}, FeedbackArgs{}, Feedback{}, FeedbackListResult{}, FollowupsArgs{}, FollowupsResult{}, CreateArgs{},
 	SubscribeArgs{}, EntriesArgs{}, EntriesResult{}, SendArgs{}, SendResult{}, SteerArgs{}, RewindArgs{},
 	QueuedInput{}, QueueChanged{}, UnqueueArgs{}, UnqueueResult{},
-	RewindResult{}, CompactArgs{}, CompactResult{}, ForkArgs{}, SetWorkdirArgs{}, SettingsArgs{}, SettingsResult{}, ModelInfo{}, ModelsListResult{}, EffectiveModel{}, WorkspaceInfo{}, LocateArgs{}, LocateResult{}, WorkspaceOpenArgs{}, WorkspaceOpenResult{}, WorkspaceReloadArgs{}, WorkspaceReloadResult{}, Response{},
+	RewindResult{}, CompactArgs{}, CompactResult{}, ForkArgs{}, SetWorkdirArgs{}, SettingsArgs{}, SettingsResult{}, ModelInfo{}, ModelsListResult{}, EffectiveModel{}, WorkspaceInfo{}, LocateArgs{}, LocateResult{}, WorkspaceReloadArgs{}, WorkspaceReloadResult{}, Response{},
 	RespondArgs{}, RespondResult{}, InteractionsResult{}, ModeInfo{}, ModeListResult{}, ModeSetArgs{},
 	ModeSetResult{},
 	ArtifactGetArgs{}, ArtifactGetResult{},
@@ -57,7 +57,6 @@ var tsConsts = []struct {
 		CodeConflict, CodeDenied, CodeNeedConfirm, CodeCursorExpired, CodeUnauthorized, CodeForbidden,
 		CodeUnsupported, CodeInternal}},
 	{"ConflictReasons", []string{ConflictExists, ConflictAnswered, ConflictStale, ConflictLeased}},
-	{"InvalidReasons", []string{InvalidOtherWorkspace}},
 	{"Risks", []string{RiskExec, RiskNetwork, RiskWrite, RiskConfig, RiskPrompt, RiskCommands}},
 	{"NoticeLevels", []string{NoticeInfo, NoticeWarn, NoticeError}},
 }

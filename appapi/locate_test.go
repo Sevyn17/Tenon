@@ -69,14 +69,6 @@ func TestLocate(t *testing.T) {
 		t.Fatalf("回退后：%+v %v", r, e)
 	}
 
-	// 工作区 id：hello 带的是工作区的 id，16 位十六进制。
-	h, e := call2(t, app, "hello", `{}`)
-	if e != nil {
-		t.Fatal(e)
-	}
-	if hr := h.(wire.HelloResult); hr.Workspace != "" && (len(hr.WorkspaceID) != 16 || hr.WorkspaceID != wire.WorkspaceID(hr.Workspace)) {
-		t.Fatalf("hello 的工作区 id：%q / %q", hr.Workspace, hr.WorkspaceID)
-	}
 	if wire.WorkspaceID("") != "" || wire.WorkspaceID("a") == wire.WorkspaceID("b") {
 		t.Fatal("WorkspaceID：空键应为空，不同键应不同")
 	}

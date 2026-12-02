@@ -32,9 +32,6 @@ export type ErrorCode = (typeof ErrorCodes)[number];
 export const ConflictReasons = ["exists", "answered", "stale", "leased"] as const;
 export type ConflictReason = (typeof ConflictReasons)[number];
 
-export const InvalidReasons = ["other_workspace"] as const;
-export type InvalidReason = (typeof InvalidReasons)[number];
-
 export const Risks = ["exec", "network", "write", "config", "prompt", "commands"] as const;
 export type Risk = (typeof Risks)[number];
 
@@ -445,8 +442,6 @@ export interface HelloResult {
   model: string;
   workdir: string;
   max_output: number;
-  workspace?: string;
-  workspace_id?: string;
   extensions?: ExtensionInfo[];
 }
 
@@ -457,7 +452,6 @@ export interface ExtensionInfo {
 
 export interface SessionArgs {
   session: string;
-  all_workspaces?: boolean;
 }
 
 export interface ListArgs {
@@ -508,7 +502,6 @@ export interface FeedbackListResult {
 export interface FollowupsArgs {
   session: string;
   turn?: number;
-  all_workspaces?: boolean;
 }
 
 export interface FollowupsResult {
@@ -523,13 +516,13 @@ export interface CreateArgs {
   source?: string;
   ref?: string;
   title?: string;
+  workdir?: string;
 }
 
 export interface SubscribeArgs {
   session: string;
   after?: number;
   children?: boolean;
-  all_workspaces?: boolean;
 }
 
 export interface EntriesArgs {
@@ -538,7 +531,6 @@ export interface EntriesArgs {
   to?: number;
   tail?: number;
   turn?: number;
-  all_workspaces?: boolean;
 }
 
 export interface EntriesResult {
@@ -692,14 +684,6 @@ export interface LocateResult {
   rewound?: boolean;
 }
 
-export interface WorkspaceOpenArgs {
-  path: string;
-}
-
-export interface WorkspaceOpenResult {
-  workspace: WorkspaceInfo;
-}
-
 export interface WorkspaceReloadArgs {
   force?: boolean;
 }
@@ -758,7 +742,6 @@ export interface ArtifactGetArgs {
   ref: string;
   offset?: number;
   length?: number;
-  all_workspaces?: boolean;
 }
 
 export interface ArtifactGetResult {

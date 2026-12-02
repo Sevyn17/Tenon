@@ -150,10 +150,6 @@ type Host struct {
 	Hooks Hooks
 	Bus   *bus.Bus // 可空：易失事件（界面）
 	Queue int      // 外部队列容量，默认 64
-	// Workspace 本宿主所在的工作区键（应用给，如规范化后的项目目录）：新建的顶层会话记上它（子会话由存储跟随父会话）；
-	// 非空时拒绝打开属于别的工作区的会话——会话的工具在本宿主的工作目录里执行，开错了就是在别的项目里读写。
-	// 空 = 不区分工作区。
-	Workspace string
 
 	// defaultDef 新建顶层会话没给定义名时用的定义（Open 新建、Create 的 def 为空）；空 = 无定义会话。
 	// 只作用于新建：已有会话按会话行里记的定义名恢复，不受它影响。运行期可改（用户切换默认智能体），经 DefaultDef / SetDefaultDef 读写。
@@ -335,6 +331,11 @@ func (h *Host) OpenExisting(ctx context.Context, id string) (Handle, error) {
 // Create 新建顶层会话（origin = new）并打开；def 为智能体定义名（空 = 无定义会话）。
 // bizMeta 写进会话行的业务键（可空）。会话已存在返回 store.ErrConflict（protocol 2 session.create）。
 func (h *Host) Create(ctx context.Context, id, def string, bizMeta json.RawMessage) (Handle, error) {
+	return h.CreateIn(ctx, id, def, "", bizMeta)
+}
+
+// CreateIn 同 Create，带新会话的工作目录（原样保存；空 = 无目录会话，docs/89 §3.3）。
+func (h *Host) CreateIn(ctx context.Context, id, def, workdir string, bizMeta json.RawMessage) (Handle, error) {
 	if ok, err := h.DB.Exists(ctx, id); err != nil {
 		return Handle{}, err
 	} else if ok {
@@ -344,7 +345,9 @@ func (h *Host) Create(ctx context.Context, id, def string, bizMeta json.RawMessa
 		def = h.DefaultDef()
 	}
 	hd, err := h.open(ctx, id, def, h.New, func(ag *agent.Agent, cfg *session.Config) error {
-		_, err := ag.OpenAs(ctx, cfg, h.newMeta(ag, bizMeta))
+		m := h.newMeta(ag, bizMeta)
+		m.Workdir = workdir
+		_, err := ag.OpenAs(ctx, cfg, m)
 		return err
 	})
 	if err != nil {
@@ -357,10 +360,10 @@ func (h *Host) Create(ctx context.Context, id, def string, bizMeta json.RawMessa
 	return hd, nil
 }
 
-// newMeta 新建顶层会话的会话行字段：origin = new、当前工作区、智能体定义的 id 与版本。
+// newMeta 新建顶层会话的会话行字段：origin = new、智能体定义的 id 与版本（工作目录由调用方给，缺省为空）。
 // Create 与 Open 新建会话共用（客户端改进 M6 协议T5：CLI 走 Open 建的会话此前不记工作区）。
 func (h *Host) newMeta(ag *agent.Agent, bizMeta json.RawMessage) store.SessionMeta {
-	meta := store.SessionMeta{Meta: bizMeta, Workdir: h.Workspace}
+	meta := store.SessionMeta{Meta: bizMeta}
 	if ag.Cfg != nil {
 		meta.AgentID, meta.ConfigRef = ag.Cfg.Name, ag.CfgRef
 	}
@@ -393,9 +396,6 @@ func (h *Host) open(ctx context.Context, id, def string, f Factory, pre func(*ag
 		return Handle{a}, nil
 	}
 	h.mu.Unlock()
-	if err := h.checkWorkspace(ctx, id); err != nil {
-		return Handle{}, err
-	}
 
 	ag, cfg, err := f(id, def)
 	if err != nil {
@@ -486,25 +486,6 @@ func (h *Host) open(ctx context.Context, id, def string, f Factory, pre func(*ag
 	h.voidStale(ctx, id)
 	go a.run()
 	return Handle{a}, nil
-}
-
-// ErrOtherWorkspace 会话属于另一个工作区（Host.Workspace）。
-var ErrOtherWorkspace = errors.New("host: 会话属于另一个工作区")
-
-// checkWorkspace 已有会话不属于本宿主的工作区时拒绝打开；新会话照常（建行时由存储检查工作区必填）。
-// docs/63 W-2：空工作区不再表示「哪里都能开」。宿主没有工作区时只能打开同样没有工作区的会话（实际不存在）。
-func (h *Host) checkWorkspace(ctx context.Context, id string) error {
-	l, err := h.head(ctx, id)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if w := l.Meta.Workdir; !store.SameWorkdir(w, h.Workspace) {
-		return fmt.Errorf("%w（%s）：切到那个工作区再打开", ErrOtherWorkspace, w)
-	}
-	return nil
 }
 
 // leaseHolder 本实例的租约持有者标识（懒生成）。

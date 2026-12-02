@@ -348,7 +348,7 @@ func TestDeliverAgentCreatesAndReusesKey(t *testing.T) {
 	db := memstore.New()
 	t.Cleanup(func() { db.Close() })
 	var defs []string
-	h := &Host{Workspace: "w", DB: db, New: func(id, def string) (*agent.Agent, *session.Config, error) {
+	h := &Host{DB: db, New: func(id, def string) (*agent.Agent, *session.Config, error) {
 		defs = append(defs, def)
 		a := &agent.Agent{Store: db, SessionID: id, Model: &fakeModel{}}
 		cfg := &session.Config{Model: "m", Policy: session.DefaultPolicy()}

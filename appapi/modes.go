@@ -80,15 +80,13 @@ type Models interface {
 	Check(id string) error
 }
 
-// Workspaces 工作区切换（应用层的工作区管理器）。一个 App 只服务一个工作区：Open 在新目录上装配一套新的运行时
-// 并换上去，旧的（含本 App）随后关闭；调用方据此断开旧连接，客户端重连到新的 App。
+// Workspaces 应用层的运行时管理器（Mortise docs/89 K9：没有工作区切换，一套运行时服务所有目录的会话）。List 是最近打开的目录（菜单用）；
 type Workspaces interface {
 	List() []wire.WorkspaceInfo
-	Open(ctx context.Context, path string) (wire.WorkspaceInfo, error)
 }
 
 // Reloader Workspaces 的可选扩展（workspace.reload，客户端改进 M3）：在当前目录上重建运行时，重读 profile、
-// 插件包和插件读的外部配置（自定义模型、登录令牌等）。和 Open 一样先关旧的再开新的，换上后调用方断开旧连接。
+// 插件包和插件读的外部配置（自定义模型、登录令牌等）。先关旧的再开新的，换上后调用方断开旧连接。
 // 新配置起不来时回到上一次成功的配置，返回 *ReloadReverted；回也回不去时返回别的错误，这时没有当前工作区。
 // 实现了它，hello 才报 reload 能力（CLI 没有工作区管理器，不报）。
 type Reloader interface {

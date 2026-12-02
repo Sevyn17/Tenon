@@ -121,7 +121,6 @@ func init() {
 		"workspace.files":  bind((*App).WorkspaceFiles),
 		"models.list":      bind((*App).ModelsList),
 		"session.locate":   bind((*App).Locate),
-		"workspace.open":   bind((*App).WorkspaceOpen),
 		"workspace.reload": bind((*App).WorkspaceReload),
 	})
 }
@@ -144,9 +143,6 @@ func (a *App) Call(ctx context.Context, cmd string, args json.RawMessage) (any, 
 			return out, err
 		}
 		return nil, Errorf(wire.CodeUnsupported, "unknown command %q", cmd)
-	}
-	if err := a.readScope(ctx, cmd, args); err != nil { // docs/63 W-1：会话读取一律只读当前工作区
-		return nil, err
 	}
 	return h(ctx, a, args)
 }
@@ -181,8 +177,6 @@ func AsError(err error) *Error {
 		out.Code = wire.CodeNotFound
 	case errors.Is(err, host.ErrNotAllowed):
 		out.Code = wire.CodeDenied
-	case errors.Is(err, host.ErrOtherWorkspace): // 在别的工作区里打开它：工具会在错的目录里执行
-		out.Code = wire.CodeInvalid
 	case errors.Is(err, session.ErrNotIdle):
 		out.Code = wire.CodeNotIdle
 	case errors.Is(err, session.ErrNotWaiting): // steer 时没有进行中的回合：提示用户直接发送，不是"等一会再试"
@@ -220,13 +214,8 @@ func (v *App) Hello(_ context.Context, in wire.HelloArgs) (wire.HelloResult, err
 		return wire.HelloResult{}, Errorf(wire.CodeUnsupported, "protocol range [%d, %d] does not include server protocol %d", lo, hi, wire.Protocol)
 	}
 	o := v.o
-	ws := "" // 当前工作区的键（客户端改进 M7）：与 SessionInfo.workspace 同值，客户端据此判断 sessions.changed 的行属不属于缺省列表
-	if o.Host != nil {
-		ws = o.Host.Workspace
-	}
 	return wire.HelloResult{Protocol: wire.Protocol, Server: appid.Name(), Principal: LocalPrincipal,
-		Capabilities: v.capabilities(), Model: o.Model, Workdir: o.Workdir, MaxOutput: MaxWireText,
-		Workspace: ws, WorkspaceID: wire.WorkspaceID(ws), Extensions: v.extInfos()}, nil
+		Capabilities: v.capabilities(), Model: o.Model, Workdir: o.Workdir, MaxOutput: MaxWireText, Extensions: v.extInfos()}, nil
 }
 
 // capabilities 按装配了哪些部件列出可选功能，界面据此决定显示哪些入口。
@@ -252,7 +241,6 @@ func (v *App) capabilities() []string {
 		out = append(out, "models")
 	}
 	if o.Workspaces != nil {
-		out = append(out, "workspaces")
 		// reload（客户端改进 M3）：工作区管理器能在当前目录上重建运行时（workspace.reload）。CLI 没有管理器，不报。
 		if _, ok := o.Workspaces.(Reloader); ok {
 			out = append(out, "reload")
@@ -314,20 +302,8 @@ func (v *App) SessionsList(ctx context.Context, in wire.ListArgs) (wire.ListResu
 	if limit <= 0 || limit > 500 {
 		limit = 50
 	}
-	// Mortise docs/89 K2：本机操作者缺省列全部会话，可选 workdir（按 WorkdirKey 比较）或 workspace_id 过滤。
-	// docs/63 W-3：viewer 与扩展命令里的进程内调用仍只能看当前工作区：缺省按当前工作区过滤，指向别处返回 forbidden。
-	cur := v.o.Host.Workspace
+	// Mortise docs/89 K9：没有当前工作区，任何调用方都列全部会话；可选 workdir（按 WorkdirKey 比较）或 workspace_id 过滤。
 	ws, wsID := in.Workdir, in.WorkspaceID
-	if !mayAllWorkspaces(ctx) {
-		if (wsID != "" && wsID != wire.WorkspaceID(cur)) || (ws != "" && !store.SameWorkdir(ws, cur)) {
-			return wire.ListResult{}, Errorf(wire.CodeForbidden, "listing other workspaces is only available to the local operator")
-		}
-		ws = cur
-	}
-	// workspace_id 是当前工作区时按目录过滤，不要求存储支持 SessionQueryStore。
-	if wsID != "" && wsID == wire.WorkspaceID(cur) && (ws == "" || store.SameWorkdir(ws, cur)) {
-		ws, wsID = cur, ""
-	}
 	// query / parent / archived（客户端改进 M7 协议T13）：要存储实现 SessionQueryStore（能力 sessions.query）。
 	archived, err := archivedFilter(in.Archived)
 	if err != nil {
@@ -462,19 +438,16 @@ const MaxTitle = 200
 
 // SetWorkdir session.set_workdir（Mortise docs/89 §3.3）：改会话工作目录，原样保存（保留大小写）。
 // 回合进行中返回 not_idle；空闲时立即生效，并写一条系统条目。workdir 必须是绝对路径；
-// 空串（清除目录）暂时返回 invalid：组件仍按装配时的目录执行，K9 按会话取目录后再放开。
+// 空串 = 清除目录（无目录会话：相对路径起点为用户目录，写操作一律询问，docs/89 K9）。
 func (v *App) SetWorkdir(ctx context.Context, in wire.SetWorkdirArgs) (wire.Empty, error) {
 	if err := need(in.Session); err != nil {
 		return wire.Empty{}, err
 	}
-	if strings.TrimSpace(in.Workdir) == "" {
-		return wire.Empty{}, invalid("clearing the workdir is not supported yet (waits for per-session workdir, docs/89 K9)")
+	if strings.TrimSpace(in.Workdir) != in.Workdir {
+		return wire.Empty{}, invalid("workdir must not have leading or trailing spaces: %q", in.Workdir)
 	}
-	if !filepath.IsAbs(in.Workdir) {
+	if in.Workdir != "" && !filepath.IsAbs(in.Workdir) {
 		return wire.Empty{}, invalid("workdir must be an absolute path: %q", in.Workdir)
-	}
-	if err := v.inWorkspace(ctx, in.Session); err != nil {
-		return wire.Empty{}, err
 	}
 	if _, ok := v.o.DB.(store.SessionMetaStore); !ok {
 		return wire.Empty{}, Errorf(wire.CodeUnsupported, "store does not support changing the workdir")
@@ -804,7 +777,7 @@ func (v *App) Create(ctx context.Context, in wire.CreateArgs) (wire.SessionSnaps
 	if bm := createMeta(in); len(bm) > 0 {
 		meta, _ = json.Marshal(bm)
 	}
-	if _, err := v.o.Host.Create(ctx, id, in.Definition, meta); err != nil {
+	if _, err := v.o.Host.CreateIn(ctx, id, in.Definition, in.Workdir, meta); err != nil {
 		if !errors.Is(err, store.ErrConflict) {
 			return wire.SessionSnapshot{}, err
 		}
@@ -1046,9 +1019,6 @@ func (v *App) Send(ctx context.Context, in wire.SendArgs) (wire.SendResult, erro
 	if err := need(in.Session); err != nil {
 		return wire.SendResult{}, err
 	}
-	if err := v.inWorkspace(ctx, in.Session); err != nil {
-		return wire.SendResult{}, err
-	}
 	if err := needClientID(in.ClientID); err != nil {
 		return wire.SendResult{}, err
 	}
@@ -1136,9 +1106,6 @@ func (v *App) Steer(ctx context.Context, in wire.SteerArgs) (wire.Empty, error) 
 	if err := need(in.Session); err != nil {
 		return wire.Empty{}, err
 	}
-	if err := v.inWorkspace(ctx, in.Session); err != nil {
-		return wire.Empty{}, err
-	}
 	if err := needClientID(in.ClientID); err != nil {
 		return wire.Empty{}, err
 	}
@@ -1203,9 +1170,6 @@ func (v *App) Rewind(ctx context.Context, in wire.RewindArgs) (wire.RewindResult
 	if err := need(in.Session); err != nil {
 		return wire.RewindResult{}, err
 	}
-	if err := v.inWorkspace(ctx, in.Session); err != nil {
-		return wire.RewindResult{}, err
-	}
 	if in.ToTurn == 0 {
 		return wire.RewindResult{}, invalid("to_turn must be >= 1")
 	}
@@ -1223,9 +1187,6 @@ func (v *App) Rewind(ctx context.Context, in wire.RewindArgs) (wire.RewindResult
 // Compact 手动压缩到 upto（缺省按保留尾部规则选）；已压缩到该位置时直接返回那次压缩。需空闲；if_cursor 不符返回 conflict（stale）。
 func (v *App) Compact(ctx context.Context, in wire.CompactArgs) (wire.CompactResult, error) {
 	if err := need(in.Session); err != nil {
-		return wire.CompactResult{}, err
-	}
-	if err := v.inWorkspace(ctx, in.Session); err != nil {
 		return wire.CompactResult{}, err
 	}
 	if v.o.Compactor == nil {
@@ -1296,9 +1257,6 @@ func lastSummary(s session.Snapshot) string {
 // 都缺省时生成。来源须空闲；if_cursor 不符返回 conflict（stale）；目标已存在返回 conflict（exists）。
 func (v *App) Fork(ctx context.Context, in wire.ForkArgs) (wire.SessionSnapshot, error) {
 	if err := need(in.Session); err != nil {
-		return wire.SessionSnapshot{}, err
-	}
-	if err := v.inWorkspace(ctx, in.Session); err != nil {
 		return wire.SessionSnapshot{}, err
 	}
 	if in.Origin != "" && in.Origin != "fork" && in.Origin != "side" {
@@ -1446,9 +1404,6 @@ func (v *App) Settings(ctx context.Context, in wire.SettingsArgs) (wire.Settings
 	if err := need(in.Session); err != nil {
 		return wire.SettingsResult{}, err
 	}
-	if err := v.inWorkspace(ctx, in.Session); err != nil {
-		return wire.SettingsResult{}, err
-	}
 	l, err := host.LoadHead(ctx, v.o.DB, in.Session)
 	if err != nil {
 		return wire.SettingsResult{}, err
@@ -1488,36 +1443,6 @@ func (v *App) Settings(ctx context.Context, in wire.SettingsArgs) (wire.Settings
 		cur.Reasoning = *in.Reasoning
 	}
 	return wire.SettingsResult{Settings: cur, Committed: ok}, nil
-}
-
-// workspaceKey 当前工作区的键（Host.Workspace）；宿主不按工作区分时为空。
-func (v *App) workspaceKey() string {
-	if v.o.Host != nil {
-		return v.o.Host.Workspace
-	}
-	return ""
-}
-
-// selfWorkspace 没有工作区管理器时按本 App 的目录拼出当前工作区。id 按工作区键算（与 hello.workspace_id 一致），
-// 没有键时按工作目录算。
-func (v *App) selfWorkspace() wire.WorkspaceInfo {
-	key := v.workspaceKey()
-	if key == "" {
-		key = v.o.Workdir
-	}
-	return wire.WorkspaceInfo{ID: wire.WorkspaceID(key), Path: v.o.Workdir, Name: filepath.Base(v.o.Workdir), Current: true}
-}
-
-// currentWorkspace 管理器列表里的当前工作区；列不出来时按本 App 的目录拼一个。
-func (v *App) currentWorkspace() wire.WorkspaceInfo {
-	if v.o.Workspaces != nil {
-		for _, w := range v.o.Workspaces.List() {
-			if w.Current {
-				return w
-			}
-		}
-	}
-	return v.selfWorkspace()
 }
 
 // Locate session.locate（Mortise docs/72 B2）：会话所属工作区；给了 entry 时报它所在回合与是否已被回退。
@@ -1563,26 +1488,6 @@ func (v *App) entryTurn(ctx context.Context, id, entryID string) (uint32, bool, 
 	return 0, false, false, nil
 }
 
-// WorkspaceOpen 切换工作区。有会话正在跑回合时拒绝（not_idle）：切换会关掉本工作区的运行时，进行中的回合会被打断。
-func (v *App) WorkspaceOpen(ctx context.Context, in wire.WorkspaceOpenArgs) (wire.WorkspaceOpenResult, error) {
-	if v.o.Workspaces == nil {
-		return wire.WorkspaceOpenResult{}, Errorf(wire.CodeUnsupported, "this app does not support switching workspaces")
-	}
-	if strings.TrimSpace(in.Path) == "" {
-		return wire.WorkspaceOpenResult{}, invalid("path must not be empty")
-	}
-	if n, err := v.runningSessions(ctx); err != nil {
-		return wire.WorkspaceOpenResult{}, err
-	} else if n > 0 {
-		return wire.WorkspaceOpenResult{}, Errorf(wire.CodeNotIdle, "%d session(s) running: stop them or wait before switching workspaces", n)
-	}
-	ws, err := v.o.Workspaces.Open(ctx, in.Path)
-	if err != nil {
-		return wire.WorkspaceOpenResult{}, invalid("cannot open workspace: %v", err)
-	}
-	return wire.WorkspaceOpenResult{Workspace: ws}, nil
-}
-
 // runningSessions 正在跑回合的会话数（含子会话）。
 func (v *App) runningSessions(ctx context.Context) (int, error) {
 	ids, err := v.runningIDs(ctx)
@@ -1593,7 +1498,7 @@ func (v *App) runningSessions(ctx context.Context) (int, error) {
 func (v *App) runningIDs(ctx context.Context) ([]string, error) {
 	var out []string
 	for before := int64(0); ; {
-		rows, err := v.o.DB.ListSessionsIn(ctx, v.o.Host.Workspace, before, 200)
+		rows, err := v.o.DB.ListSessions(ctx, before, 200)
 		if err != nil {
 			return nil, err
 		}
@@ -1751,9 +1656,6 @@ func (v *App) ModeGet(ctx context.Context, in wire.SessionArgs) (wire.ModeSetRes
 // ModeSet 切换档位：立即对后续工具调用生效，持久化到顶层会话头。空闲时等落库，committed=true；
 // 回合中到步边界落库，committed=false，落库时发 session.mode_changed（10.2.2 规则 5）。
 func (v *App) ModeSet(ctx context.Context, in wire.ModeSetArgs) (wire.ModeSetResult, error) {
-	if err := v.inWorkspace(ctx, in.Session); err != nil { // 先于档位插件检查：跨工作区一律同一种错误
-		return wire.ModeSetResult{}, err
-	}
 	m, err := v.modes()
 	if err != nil {
 		return wire.ModeSetResult{}, err

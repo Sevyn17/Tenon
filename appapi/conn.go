@@ -170,17 +170,8 @@ func (c *Conn) Call(ctx context.Context, cmd string, args json.RawMessage) (resu
 	if c.p.Role != wire.RoleOperator && !viewerCommands[cmd] {
 		return nil, Errorf(wire.CodeForbidden, "principal %s (%s) may not run %s", c.p.ID, c.p.Role, cmd)
 	}
-	if c.p.Role != wire.RoleOperator {
-		if err := c.a.viewerScope(ctx, c.p, cmd, args); err != nil {
-			return nil, err
-		}
-	}
-	ctx = withPrincipal(ctx, c.p) // readScope 按连接身份判定 all_workspaces（docs/63 W-1）
 	switch cmd {
 	case "session.subscribe":
-		if err := c.a.readScope(ctx, cmd, args); err != nil {
-			return nil, err
-		}
 		return bind(func(_ *App, ctx context.Context, in wire.SubscribeArgs) (wire.Empty, error) {
 			return wire.Empty{}, c.Subscribe(ctx, in)
 		})(ctx, c.a, args)

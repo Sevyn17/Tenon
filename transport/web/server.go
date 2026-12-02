@@ -118,7 +118,7 @@ func (s *Server) SwapAPI(api *appapi.App) {
 	}
 	s.live = map[*conn]struct{}{}
 	s.mu.Unlock()
-	// 稍后再断：发起切换的那条 workspace.open 应答还要在旧连接上写回去。
+	// 稍后再断：发起重建的那条 workspace.reload 应答还要在旧连接上写回去。
 	time.AfterFunc(200*time.Millisecond, func() {
 		for _, c := range live {
 			c.mu.Lock()

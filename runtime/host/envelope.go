@@ -243,7 +243,7 @@ type CreateOptions struct {
 	Creator string // 创建者（人）；空 = 不限本机 human 投递
 	Key     string // 会话键；空 = 不带
 	BizMeta json.RawMessage
-	// Workdir 新会话的工作目录（docs/89 §3.3，create 不继承：调用方显式给）；空 = 宿主的工作目录。
+	// Workdir 新会话的工作目录（docs/89 §3.3，create 不继承：调用方显式给）；空 = 无目录会话。
 	Workdir string
 	// Envelope 非空时，建会话前按这封信（收件人改成新会话）过会话打开守卫、投递守卫与联系检查，被拒不留下空会话。
 	Envelope *mail.Envelope
@@ -261,9 +261,7 @@ func (h *Host) CreateWith(ctx context.Context, o CreateOptions) (Handle, error) 
 	}
 	meta := store.SessionMeta{ID: o.ID, AgentID: o.Def, Creator: o.Creator, SessionKey: o.Key,
 		Meta: o.BizMeta, Workdir: o.Workdir}
-	if meta.Workdir == "" {
-		meta.Workdir = h.Workspace
-	}
+
 	if o.Envelope != nil {
 		env := *o.Envelope
 		if v, why := h.evalGuard(ctx, component.GuardRequest{Point: component.GuardSessionOpen, Envelope: &env, Agent: o.Def}); v == component.Deny {

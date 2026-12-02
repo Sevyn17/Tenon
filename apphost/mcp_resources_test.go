@@ -169,7 +169,7 @@ func instancesOf(wm *WorkspaceManager, id string) (n, refs int) {
 	return
 }
 
-// MCP 实例只有全局一种（Mortise docs/89 §1.6）：切换工作区、重建运行时，服务进程都不重启（启动次数不变、同一个实例）。
+// MCP 实例只有全局一种（Mortise docs/89 §1.6）：重建运行时，服务进程都不重启（K9 起没有工作区切换）（启动次数不变、同一个实例）。
 // 旧配置里的 scope = "workspace" 按全局处理。
 func TestMCPGlobalSurvivesSwitch(t *testing.T) {
 	pidsG := filepath.Join(t.TempDir(), "g")
@@ -187,14 +187,11 @@ func TestMCPGlobalSurvivesSwitch(t *testing.T) {
 	for _, s := range mcpService(t, wm).Servers() {
 		keys[s.Name] = s.Instance
 	}
-	if _, err := wm.Open(context.Background(), e.b); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := wm.Reload(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if g, w := starts(t, pidsG), starts(t, pidsW); g != 1 || w != 1 {
-		t.Fatalf("切换 + 重建后：g 启动 %d 次、w 启动 %d 次（都应 1：只有全局实例）", g, w)
+		t.Fatalf("重建后：g 启动 %d 次、w 启动 %d 次（都应 1：只有全局实例）", g, w)
 	}
 	if got := mcpTools(t, wm); !slices.Equal(got, []string{"mcp__g__g_tool", "mcp__w__w_tool"}) {
 		t.Fatalf("B 的工具：%v", got)
@@ -231,7 +228,7 @@ func TestMCPEnabledGlobal(t *testing.T) {
 	wm := e.open(t, time.Hour)
 	for i, dir := range []string{e.a, e.b} {
 		if i > 0 {
-			if _, err := wm.Open(context.Background(), dir); err != nil {
+			if _, err := wm.Reload(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -256,9 +253,6 @@ func TestMCPIdleReclaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	wm := e.open(t, 150*time.Millisecond)
-	if _, err := wm.Open(context.Background(), e.b); err != nil {
-		t.Fatal(err)
-	}
 	time.Sleep(300 * time.Millisecond)
 	if g := starts(t, pidsG); g != 1 {
 		t.Fatalf("全局服务启动了 %d 次，切换的空档里不应被回收", g)
@@ -291,7 +285,7 @@ func TestMCPProjectFileNeverLoaded(t *testing.T) {
 	wm := e.open(t, time.Hour)
 	for i, dir := range []string{e.a, e.b} {
 		if i > 0 {
-			if _, err := wm.Open(context.Background(), dir); err != nil {
+			if _, err := wm.Reload(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 		}

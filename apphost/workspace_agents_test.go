@@ -45,8 +45,8 @@ func TestWorkspaceManagerDefaultAgent(t *testing.T) {
 		}
 	}
 	check("s1")
-	// 切换工作区：新 App 沿用同一组选项。
-	if _, err := wm.Open(context.Background(), t.TempDir()); err != nil {
+	// 重建运行时：新 App 沿用同一组选项（K9 起没有工作区切换）。
+	if _, err := wm.Reload(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	check("s2")

@@ -166,47 +166,8 @@ func (m *WorkspaceManager) startWith(dir string, pre *loaded) (*Workspace, error
 	return &Workspace{Runtime: rt, Built: built}, nil
 }
 
-// Open 切到 path：校验目录 → 关掉当前工作区 → 在新目录上装配 → 换上并通知传输层。
-// 会话库是用户级的、所有工作区共用：先关旧的再开新的，同一个库任何时候只有一套运行时在写。
-// 新目录装配失败时重新打开原来的目录（也通知传输层，旧 App 已经关了）。和当前工作区是同一个目录时什么也不做。
-// 发起切换的 workspace.open 命令跑在旧 App 上：旧运行时关了以后它照样能把结果交回去（只是返回值，不碰存储）。
-func (m *WorkspaceManager) Open(_ context.Context, path string) (wire.WorkspaceInfo, error) {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return wire.WorkspaceInfo{}, err
-	}
-	st, err := os.Stat(abs)
-	if err != nil {
-		return wire.WorkspaceInfo{}, fmt.Errorf("directory does not exist: %s", abs)
-	}
-	if !st.IsDir() {
-		return wire.WorkspaceInfo{}, fmt.Errorf("not a directory: %s", abs)
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.cur != nil && NormPath(m.curRoot) == NormPath(abs) {
-		return m.info(m.cur.Runtime.Root, true), nil
-	}
-	oldRoot := m.curRoot
-	// 旧运行时交还引用到新运行时取到之间不回收：全局范围的实例（如 MCP 进程）留给新工作区接着用。
-	defer m.hold()()
-	m.swap(nil, "")
-	ws, err := m.start(abs)
-	if err != nil {
-		back, err2 := m.start(oldRoot)
-		if err2 != nil {
-			return wire.WorkspaceInfo{}, fmt.Errorf("%v; reverting to the previous workspace also failed: %v", err, err2)
-		}
-		m.swap(back, back.Runtime.Root)
-		return wire.WorkspaceInfo{}, err
-	}
-	m.swap(ws, ws.Runtime.Root)
-	m.remember(ws.Runtime.Root)
-	return m.info(ws.Runtime.Root, true), nil
-}
-
 // Reload 在当前目录上重建运行时（appapi.Reloader，workspace.reload）：重读信任、各层 profile、插件包，插件 Setup
-// 读的外部配置（自定义模型、登录令牌等）也随之重读。和 Open 一样先关旧的再开新的（会话库同时只能有一套运行时在写），
+// 读的外部配置（自定义模型、登录令牌等）也随之重读。先关旧的再开新的（会话库同时只能有一套运行时在写），
 // 换上后通知传输层，客户端重连后重新 hello。
 // 新配置起不来时用上一次成功读到的信任与 profile 再开一次，返回 *appapi.ReloadReverted（运行时照常可用）；
 // 这也起不来就没有当前工作区，返回错误（只能重启进程）。有回合在跑时由调用方（appapi）先拦下或先取消。
@@ -217,7 +178,7 @@ func (m *WorkspaceManager) Reload(_ context.Context) (wire.WorkspaceInfo, error)
 		return wire.WorkspaceInfo{}, ErrNoWorkspace
 	}
 	root, prev := m.curRoot, m.cur.Runtime.loaded
-	defer m.hold()() // 同 Open：重建期间全局实例不回收
+	defer m.hold()() // 重建期间全局实例不回收
 	m.swap(nil, "")
 	ws, err := m.start(root)
 	if err != nil {

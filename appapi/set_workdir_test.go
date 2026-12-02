@@ -12,7 +12,7 @@ import (
 )
 
 // session.set_workdir（Mortise docs/89 §3.3、K2）：回合进行中返回 not_idle 且不改；空闲时立即生效，
-// 原样保存（保留大小写），并写一条系统条目；空串（K9 前）与相对路径返回 invalid。
+// 原样保存（保留大小写），并写一条系统条目；相对路径返回 invalid；空串清除目录（K9 放开）。
 func TestSetWorkdir(t *testing.T) {
 	app := newApp(t)
 	ctx := context.Background()
@@ -26,9 +26,7 @@ func TestSetWorkdir(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "MixedCase Dir")
 	args := func(d string) string { return `{"session":"s","workdir":` + quote(d) + `}` }
 
-	_, e := call2(t, app, "session.set_workdir", args(""))
-	wantCode(t, e, wire.CodeInvalid, "")
-	_, e = call2(t, app, "session.set_workdir", args("rel/dir"))
+	_, e := call2(t, app, "session.set_workdir", args("rel/dir"))
 	wantCode(t, e, wire.CodeInvalid, "")
 
 	// 回合进行中（停在工具确认上）：not_idle，会话行不变。
@@ -75,4 +73,29 @@ func TestSetWorkdir(t *testing.T) {
 
 func quote(s string) string {
 	return `"` + strings.ReplaceAll(strings.ReplaceAll(s, `\`, `\\`), `"`, `\"`) + `"`
+}
+
+// K9：set_workdir "" 清除目录，会话照常能打开、能对话（Mortise docs/89 §12.3a）。
+func TestSetWorkdirClear(t *testing.T) {
+	app := newApp(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	if _, e := call2(t, app, "session.create", `{"session":"s","workdir":`+quote(dir)+`}`); e != nil {
+		t.Fatal(e)
+	}
+	if l, _ := app.o.DB.Load(ctx, "s", nil); l.Meta.Workdir != dir {
+		t.Fatalf("session.create 应记 workdir：%q", l.Meta.Workdir)
+	}
+	if _, e := call2(t, app, "session.set_workdir", `{"session":"s","workdir":""}`); e != nil {
+		t.Fatalf("清除目录应成功：%v", e)
+	}
+	l, err := app.o.DB.Load(ctx, "s", nil)
+	if err != nil || l.Meta.Workdir != "" {
+		t.Fatalf("目录应为空：%q %v", l.Meta.Workdir, err)
+	}
+	if _, e := call2(t, app, "session.get", `{"session":"s"}`); e != nil {
+		t.Fatalf("空目录会话应能打开：%v", e)
+	}
+	c := subscribeLive(t, app, "s")
+	sendTurnEnded(t, app, c, "s", "你好")
 }

@@ -82,15 +82,14 @@ func storeSession(t *testing.T, app *App, m store.SessionMeta) {
 func TestSessionsChangedFullFields(t *testing.T) {
 	ctx := context.Background()
 	app := newApp(t)
-	app.o.Host.Workspace = "wa"
 	h, err := app.Hello(ctx, wire.HelloArgs{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if h.Workspace != "wa" || !slices.Contains(h.Capabilities, "sessions.query") || !slices.Contains(h.Capabilities, "sessions.changed.full") {
-		t.Fatalf("hello：workspace=%q capabilities=%v", h.Workspace, h.Capabilities)
+	if !slices.Contains(h.Capabilities, "sessions.query") || !slices.Contains(h.Capabilities, "sessions.changed.full") {
+		t.Fatalf("hello：capabilities=%v", h.Capabilities)
 	}
-	if _, e := call2(t, app, "session.create", `{"session":"a"}`); e != nil {
+	if _, e := call2(t, app, "session.create", `{"session":"a","workdir":"wa"}`); e != nil {
 		t.Fatal(e)
 	}
 	c := subscribeLive(t, app, "a")
@@ -128,7 +127,7 @@ func TestSessionsChangedFullFields(t *testing.T) {
 func TestSessionArchive(t *testing.T) {
 	app := newApp(t)
 	for _, id := range []string{"a", "b", "c"} {
-		if _, e := call2(t, app, "session.create", `{"session":"`+id+`"}`); e != nil {
+		if _, e := call2(t, app, "session.create", `{"session":"`+id+`","workdir":"wa"}`); e != nil {
 			t.Fatal(e)
 		}
 	}
@@ -207,9 +206,8 @@ func TestSessionArchive(t *testing.T) {
 // 协议T13：query 走到存储（标题、用户消息正文），工作区照常生效；parent 只列直接子会话、不看工作区；不合法的组合返回 invalid。
 func TestSessionsListQueryAndParent(t *testing.T) {
 	app := newApp(t)
-	app.o.Host.Workspace = "wa"
 	for _, id := range []string{"a", "b"} {
-		if _, e := call2(t, app, "session.create", `{"session":"`+id+`"}`); e != nil {
+		if _, e := call2(t, app, "session.create", `{"session":"`+id+`","workdir":"wa"}`); e != nil {
 			t.Fatal(e)
 		}
 	}
@@ -261,7 +259,7 @@ type metaOnlyStore struct {
 // 存储不支持查询：query / parent / archived 与归档返回 unsupported（不静默退回全量），不报 sessions.query；缺省列表照常。
 func TestSessionsQueryUnsupported(t *testing.T) {
 	app := newApp(t)
-	if _, e := call2(t, app, "session.create", `{"session":"a"}`); e != nil {
+	if _, e := call2(t, app, "session.create", `{"session":"a","workdir":"wa"}`); e != nil {
 		t.Fatal(e)
 	}
 	db := app.o.DB

@@ -114,7 +114,7 @@ type AppOptions struct {
 	Hooks func(*assemble.SessionCx) agent.Hooks
 	// Upload 传输层会挂 appapi.UploadHandler（网页服务、桌面端）：hello 报 upload 能力。
 	Upload bool
-	// Workspaces 工作区管理器（workspace.open）；nil = 不能切换。
+	// Workspaces 运行时管理器（workspace.reload）；nil = 不能重建。
 	Workspaces appapi.Workspaces
 	// Extensions 产品扩展（appapi.Options.Extensions，docs/61 第 3 节）；可空。
 	Extensions []appapi.Extension
@@ -167,9 +167,8 @@ func start(o StartOptions, pre *loaded) (*Runtime, error) {
 		ExtraProfile: o.Flags.Profile, BaseProfile: o.Flags.BaseProfile,
 		loaded: &loaded{p: p, c: c, notes: append([]string(nil), notes...)}}
 	opts := []tenon.Option{
+		// 启动目录：只作 hello.workdir 与新会话的缺省建议（客户端用），组件不再按它执行（docs/89 K9）。
 		tenon.WithProfile(p), tenon.WithWorkdir(root),
-		// 原样传路径（保留大小写，显示用）；比较一律经 store.WorkdirKey（Mortise docs/89 K2）。
-		tenon.WithWorkspace(root),
 		// 部署期配置从文件读（18 方案）：只有用户级 <home>。
 		tenon.WithLayeredConfig(configfile.New(Home())),
 		tenon.WithSleepAfter(o.SleepAfter),

@@ -71,7 +71,6 @@ type config struct {
 	// 应用宿主用的（host_options.go）。
 	profile   *component.Profile
 	services  map[string]any
-	workspace string
 	hooks     func(*assemble.SessionCx) agent.Hooks
 	protocol  []func(*appapi.Options)
 	readyErrs func([]error)
@@ -362,11 +361,7 @@ func prepareAssembly(c *config) (*assemblyInput, error) {
 	if err != nil {
 		return nil, err
 	}
-	ws := c.workspace
-	if ws == "" { // docs/63 W-2：会话恒属于某个工作区，没设时用工作目录
-		ws = workdir
-	}
-	h := &host.Host{Bus: b, Workspace: ws}
+	h := &host.Host{Bus: b}
 	h.SetDefaultDef(c.defaultAgent)
 	inject := buildInject(c, h, ui, workdir, handle, hasSQL)
 	inline, toolNames, extra, err := resolveDefinitionsAndTools(c)

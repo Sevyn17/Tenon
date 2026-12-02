@@ -33,7 +33,7 @@ func acceptStores(t *testing.T) map[string]func() acceptStore {
 
 // acceptHost 每个会话一个工具：id 以 "low" 开头的会话只有 read_file，其余有 echo。
 func acceptHost(db acceptStore, executed *int) *Host {
-	return &Host{Workspace: "w", DB: db, New: func(id, def string) (*agent.Agent, *session.Config, error) {
+	return &Host{DB: db, New: func(id, def string) (*agent.Agent, *session.Config, error) {
 		hub := toolhub.New(toolhub.Options{Store: agent.ToolStore{DB: db}})
 		name := "echo"
 		if strings.HasPrefix(id, "low") {
