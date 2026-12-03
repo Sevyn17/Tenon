@@ -234,3 +234,37 @@ func TestJobScopedToSession(t *testing.T) {
 		t.Fatalf("结束且读完的 job 应清理，还剩 %d 个", n)
 	}
 }
+
+// 进程已正常退出、残留子进程占着输出管道：WaitDelay 到点后返回已读到的输出与退出码 0，并注明可能不全，
+// 不报"无法执行命令"（docs/89 K12 压测 200 并发时偶见 exec: WaitDelay expired before I/O complete）。
+func TestShellWaitDelayKeepsOutput(t *testing.T) {
+	old := waitDelay
+	waitDelay = 300 * time.Millisecond
+	defer func() { waitDelay = old }()
+	// 残留子进程以该目录为当前目录：不用 t.TempDir（清理时目录被占用），自己等它退出后再删。
+	dir, err := os.MkdirTemp("", "shell-waitdelay-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for i := 0; i < 50 && os.RemoveAll(dir) != nil; i++ {
+			time.Sleep(200 * time.Millisecond)
+		}
+	})
+	s := NewShell(dir)
+	if runtime.GOOS == "windows" {
+		s.argv = func(string) []string {
+			return []string{"cmd", "/c", "start /b powershell -NoProfile -Command Start-Sleep -Seconds 4 & echo pipe-held"}
+		}
+	} else {
+		s.argv = func(string) []string { return []string{"sh", "-c", "sleep 4 & echo pipe-held"} }
+	}
+	start := time.Now()
+	out, isErr := callT(t, s, "shell", `{"command":"x"}`)
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("应在 WaitDelay 后返回：%v", d)
+	}
+	if isErr || !strings.Contains(out, "pipe-held") || !strings.Contains(out, "[退出码 0]") || !strings.Contains(out, "输出可能不全") {
+		t.Fatalf("应返回已读到的输出、退出码 0 并注明可能不全：%q", out)
+	}
+}

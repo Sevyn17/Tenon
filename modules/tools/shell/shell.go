@@ -273,9 +273,12 @@ func (s *Shell) command(ctx context.Context, cx *toolhub.Cx, command string, out
 	// 它到点会关掉管道，**可能截断最后一段还没读到的输出**——D3 的「等待结束后输出不全」
 	// 就是高负载下 2 秒不够、尾部被切断。放宽到 10 秒：正常情况进程退出后管道立刻 EOF，
 	// 不会等满；只有残留子进程才走这条路径，宁可多等也不要丢输出。
-	cmd.WaitDelay = 10 * time.Second
+	cmd.WaitDelay = waitDelay
 	return cmd
 }
+
+// waitDelay 见 command；变量便于测试缩短。
+var waitDelay = 10 * time.Second
 
 func (s *Shell) approved(cx *toolhub.Cx, raw json.RawMessage) bool {
 	if cx == nil {
@@ -351,11 +354,20 @@ func (s *Shell) callShell(ctx context.Context, cx *toolhub.Cx, raw json.RawMessa
 	stop := s.watch(cx, buf)
 	code, err := exitCode(cmd.Wait())
 	stop()
+	// ErrWaitDelay：进程已正常退出（退出码 0），只是残留子进程占着管道、WaitDelay 到点关了管道。
+	// 进程结果是确定的，返回已读到的输出并注明可能不全，而不是报"无法执行命令"（K12 压测 200 并发时偶见）。
+	pipeCut := errors.Is(err, exec.ErrWaitDelay)
+	if pipeCut {
+		code, err = 0, nil
+	}
 	text, total, dropped := buf.since(0)
 	_ = total
 	text = s.clean(text)
 	if dropped > 0 {
 		text = fmt.Sprintf("…（前 %d 字节已丢弃）\n", dropped) + text
+	}
+	if pipeCut {
+		text += fmt.Sprintf("\n[进程已退出，但输出管道在 %d 秒内未关闭（可能有残留子进程），输出可能不全]", int(waitDelay.Seconds()))
 	}
 	switch {
 	case errors.Is(rctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil:
