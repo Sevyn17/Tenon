@@ -189,7 +189,7 @@ func (p *Profile) Overlay(q *Profile) error {
 	return nil
 }
 
-// Strip 删掉某插件的若干配置键，返回实际删掉的键（配置层不能设的键，见 apphost.DenyProjectKeys）。
+// Strip 删掉某插件的若干配置键，返回实际删掉的键（配置层不能设的键，见 apphost.ReserveKeys）。
 func (p *Profile) Strip(name string, keys ...string) []string {
 	var got []string
 	for i := range p.Plugins {

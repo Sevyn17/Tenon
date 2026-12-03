@@ -118,10 +118,9 @@ func init() {
 		"trace.explain":    bind((*App).Trace),
 		"plugins.list":     bind((*App).PluginsList),
 		"plugins.set":      bind((*App).PluginsSet),
-		"workspace.files":  bind((*App).WorkspaceFiles),
 		"models.list":      bind((*App).ModelsList),
 		"session.locate":   bind((*App).Locate),
-		"workspace.reload": bind((*App).WorkspaceReload),
+		"runtime.reload":   bind((*App).RuntimeReload),
 	})
 }
 
@@ -234,14 +233,11 @@ func (v *App) capabilities() []string {
 	if o.Profile != nil {
 		out = append(out, "plugins")
 	}
-	if o.Files != nil {
-		out = append(out, "files")
-	}
 	if o.Models != nil {
 		out = append(out, "models")
 	}
 	if o.Reloader != nil {
-		// reload（客户端改进 M3）：运行时管理器能重建运行时（workspace.reload）。CLI 没有管理器，不报。
+		// reload（客户端改进 M3）：运行时管理器能重建运行时（runtime.reload）。CLI 没有管理器，不报。
 		out = append(out, "reload")
 	}
 	// 平台账号与按厂商管理的自定义模型（platform、providers 等）由产品扩展经 Extension.Capabilities 报（docs/61 T1、T2）。
@@ -1600,41 +1596,41 @@ func (v *App) runningIDs(ctx context.Context) ([]string, error) {
 	}
 }
 
-// reloadCancelWait workspace.reload {force} 取消回合后最多等多久让它们停下（等不到也照样重建：回合中断，
+// reloadCancelWait runtime.reload {force} 取消回合后最多等多久让它们停下（等不到也照样重建：回合中断，
 // 下次打开时按恢复机制处理）。测试调小。
 var reloadCancelWait = 5 * time.Second
 
-// WorkspaceReload 在当前目录上重建运行时（客户端改进 M3：改自定义模型、默认模型、登录退出、插件开关后生效，不用重启进程）。
+// RuntimeReload 在启动目录上重建运行时（客户端改进 M3：改自定义模型、默认模型、登录退出、插件开关后生效，不用重启进程）。
 // 有回合在跑时返回 not_idle（details.sessions 列出会话）；force 时先取消这些回合再重建。新配置起不来、回到了原来的
 // 配置时返回 invalid，details.reverted = true（运行时照常可用）。成功后旧连接随后断开，客户端重连并重新 hello。
-func (v *App) WorkspaceReload(ctx context.Context, in wire.WorkspaceReloadArgs) (wire.WorkspaceReloadResult, error) {
+func (v *App) RuntimeReload(ctx context.Context, in wire.RuntimeReloadArgs) (wire.RuntimeReloadResult, error) {
 	rl := v.o.Reloader
 	if rl == nil {
-		return wire.WorkspaceReloadResult{}, Errorf(wire.CodeUnsupported, "this app does not support rebuilding the runtime (CLI: exit and run again)")
+		return wire.RuntimeReloadResult{}, Errorf(wire.CodeUnsupported, "this app does not support rebuilding the runtime (CLI: exit and run again)")
 	}
 	ids, err := v.runningIDs(ctx)
 	if err != nil {
-		return wire.WorkspaceReloadResult{}, err
+		return wire.RuntimeReloadResult{}, err
 	}
 	if len(ids) > 0 {
 		if !in.Force {
 			e := Errorf(wire.CodeNotIdle, "%d session(s) running: rebuilding interrupts them (use force to cancel and rebuild)", len(ids))
 			e.Details = map[string]any{"running": len(ids), "sessions": ids}
-			return wire.WorkspaceReloadResult{}, e
+			return wire.RuntimeReloadResult{}, e
 		}
 		v.cancelAll(ctx, ids)
 	}
-	ws, err := rl.Reload(ctx)
+	dir, err := rl.Reload(ctx)
 	if err != nil {
 		var rv *ReloadReverted
 		if errors.As(err, &rv) {
 			e := Errorf(wire.CodeInvalid, "%s", rv.Error())
 			e.Details = map[string]any{"reverted": true}
-			return wire.WorkspaceReloadResult{}, e
+			return wire.RuntimeReloadResult{}, e
 		}
-		return wire.WorkspaceReloadResult{}, Errorf(wire.CodeInternal, "failed to rebuild runtime: %v", err)
+		return wire.RuntimeReloadResult{}, Errorf(wire.CodeInternal, "failed to rebuild runtime: %v", err)
 	}
-	return wire.WorkspaceReloadResult{Workspace: ws}, nil
+	return wire.RuntimeReloadResult{Workdir: dir}, nil
 }
 
 // cancelAll 取消这些会话的回合，最多等 reloadCancelWait 让它们都停下。
@@ -1852,7 +1848,7 @@ func (v *App) PluginsList(_ context.Context, _ wire.Empty) (wire.PluginsListResu
 	out := wire.PluginsListResult{Plugins: []wire.PluginInfo{}, Scopes: []wire.ProfileScope{}}
 	if pr := v.o.Profiles; pr != nil {
 		out.Scopes = pr.Scopes()
-		out.Denied = pr.Denied()
+		out.Reserved = pr.ReservedKeys()
 		next, _ = pr.Reload() // 文件读不出来就不报 pending（plugins.set 时会报错）
 	}
 	for _, st := range v.o.Profile.States() {
@@ -1977,31 +1973,6 @@ func (v *App) PluginsSet(_ context.Context, in wire.PluginsSetArgs) (wire.Plugin
 		}
 	}
 	return out, nil
-}
-
-// MaxFiles workspace.files 单次最多返回的文件数。
-const MaxFiles = 200
-
-// WorkspaceFiles 列工作区文件（界面 @ 文件的候选）。没有装配时返回 unsupported。
-func (v *App) WorkspaceFiles(ctx context.Context, in wire.FilesArgs) (wire.FilesResult, error) {
-	if v.o.Files == nil {
-		return wire.FilesResult{}, Errorf(wire.CodeUnsupported, "workspace file list not available")
-	}
-	limit := in.Limit
-	if limit <= 0 || limit > MaxFiles {
-		limit = 50
-	}
-	if len(in.Query) > 256 {
-		return wire.FilesResult{}, invalid("query exceeds 256 bytes")
-	}
-	fs, trunc, err := v.o.Files(ctx, in.Query, limit)
-	if err != nil {
-		return wire.FilesResult{}, err
-	}
-	if fs == nil {
-		fs = []wire.FileInfo{}
-	}
-	return wire.FilesResult{Files: fs, Truncated: trunc}, nil
 }
 
 // need 会话 id 必填。

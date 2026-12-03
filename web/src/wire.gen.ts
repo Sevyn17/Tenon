@@ -684,12 +684,12 @@ export interface LocateResult {
   rewound?: boolean;
 }
 
-export interface WorkspaceReloadArgs {
+export interface RuntimeReloadArgs {
   force?: boolean;
 }
 
-export interface WorkspaceReloadResult {
-  workspace: WorkspaceInfo;
+export interface RuntimeReloadResult {
+  workdir: string;
 }
 
 export interface Response {
@@ -796,22 +796,6 @@ export interface TraceListResult {
   cursor?: string;
 }
 
-export interface FilesArgs {
-  query?: string;
-  limit?: number;
-}
-
-export interface FileInfo {
-  path: string;
-  size: number;
-  mtime: number;
-}
-
-export interface FilesResult {
-  files: FileInfo[];
-  truncated: boolean;
-}
-
 export interface ConfigField {
   key: string;
   type: string;
@@ -854,7 +838,7 @@ export interface ProfileScope {
 export interface PluginsListResult {
   plugins: PluginInfo[];
   scopes: ProfileScope[];
-  denied?: Record<string, string[]>;
+  reserved?: Record<string, string[]>;
 }
 
 export interface PluginsSetArgs {

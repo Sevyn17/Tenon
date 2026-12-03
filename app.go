@@ -87,15 +87,14 @@ func (a *App) Start(ctx context.Context) (err error) {
 	if err != nil {
 		return fmt.Errorf("tenon: 接线: %w", err)
 	}
-	// 应用协议层：插件能力（模型列表、档位、追问、标题、文件、压缩、工件、删除清理）经 adapters 接上，
+	// 应用协议层：插件能力（模型列表、档位、追问、标题、压缩、工件、删除清理）经 adapters 接上，
 	// 与应用宿主（apphost）同一套；App.API() 交给 transport/web 或 transport/bind 就能接框架的前端。
 	ao := appapi.Options{Host: a.host, Bus: a.bus, DB: db, Builder: w.Builder,
 		Model: a.models.Model, Workdir: a.workdir, UI: a.pui}
 	for _, f := range a.protocol {
 		f(&ao)
 	}
-	if err := adapters.Fill(&ao, adapters.Parts{Asm: a.asm, Models: a.models, Blobs: a.handle.Blobs(),
-		Workdir: a.workdir}); err != nil {
+	if err := adapters.Fill(&ao, adapters.Parts{Asm: a.asm, Models: a.models, Blobs: a.handle.Blobs()}); err != nil {
 		return fmt.Errorf("tenon: 应用接口: %w", err)
 	}
 	api, err := appapi.New(ao)

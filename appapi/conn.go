@@ -44,7 +44,7 @@ const (
 var viewerCommands = map[string]bool{
 	"hello": true, "sessions.list": true, "session.get": true, "session.entries": true, "session.stats": true,
 	"session.subscribe": true, "session.unsubscribe": true, "mode.list": true, "mode.get": true, "mode.show": true,
-	"artifact.get": true, "trace.explain": true, "trace.list": true, "interactions.list": true, "plugins.list": true, "packages.list": true, "workspace.files": true, "models.list": true, "feedback.list": true, "session.followups": true,
+	"artifact.get": true, "trace.explain": true, "trace.list": true, "interactions.list": true, "plugins.list": true, "packages.list": true, "models.list": true, "feedback.list": true, "session.followups": true,
 	"mcp.list": true, // mcp.test 起进程，save / remove / setEnabled 写用户级文件并重建，只给 operator
 	// packages.list 在上面；packages.preview 读服务端本机任意路径、install / remove / setEnabled 改用户级插件包目录并重建，只给 operator
 }
@@ -73,7 +73,7 @@ type Conn struct {
 }
 
 // CapReconnectEvent 能力 reconnect_event（客户端改进 M5）：这条连接所在的传输在换运行时之后
-// （workspace.reload、切工作区，宿主调 SwapAPI）保证通知前端，前端 transport 随后发本地事件 local.reconnected，
+// （runtime.reload，宿主调 SwapAPI）保证通知前端，前端 transport 随后发本地事件 local.reconnected，
 // 上层据此重新 hello、重新订阅，不必整页刷新。网页端靠 WebSocket 断线重连做到，桌面端靠 bind 的
 // ReconnectedEvent。能力由传输层用 Conn.AddCapabilities 报，App 自己不报（CLI 等没有这个保证）。
 const CapReconnectEvent = "reconnect_event"

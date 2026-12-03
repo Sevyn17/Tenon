@@ -52,7 +52,7 @@ export interface WailsRuntime {
 }
 
 /**
- * 桌面端换了运行时（workspace.reload、切工作区，后端 bind.SwapAPI）之后发的 Wails 事件；与 Go 端 bind.ReconnectedEvent 同值。
+ * 桌面端换了运行时（runtime.reload，后端 bind.SwapAPI）之后发的 Wails 事件；与 Go 端 bind.ReconnectedEvent 同值。
  * 旧连接上的订阅已作废。传输层收到后按 WebSocket 重连的同一条路径通知上层：状态 reconnecting → open，再发 local.reconnected。
  * 后端在 hello 里报能力 reconnect_event 表示会发这个通知。
  */

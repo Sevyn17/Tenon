@@ -50,11 +50,11 @@ type Contrib struct {
 	Notes    []string
 }
 
-// ContribFunc 每次建运行时（启动、workspace.reload、切换工作区）调一次，读最新的产品贡献；nil = 没有。
+// ContribFunc 每次建运行时（启动、runtime.reload）调一次，读最新的产品贡献；nil = 没有。
 type ContribFunc func() (Contrib, error)
 
 // LoadProfiles 读各层 profile：base（产品内置；空 = DefaultProfileTOML）< layers < <home>/profile.toml < extra（-profile）。
-// layers 里不能设端点、凭据、存储位置（禁设键，见 DenyProjectKeys）：读的时候剥离并在 notes 里提示。
+// layers 里不能设端点、凭据、存储位置（保留键，见 ReserveKeys）：读的时候剥离并在 notes 里提示。
 func LoadProfiles(base, extra string, layers ...Layer) (*component.Profile, []string, error) {
 	if base == "" {
 		base = defaultProfileTOML
@@ -70,8 +70,8 @@ func LoadProfiles(base, extra string, layers ...Layer) (*component.Profile, []st
 			continue
 		}
 		q := l.Profile
-		for _, name := range deniedPlugins() {
-			for _, key := range q.Strip(name, deniedKeys(name)...) {
+		for _, name := range reservedPlugins() {
+			for _, key := range q.Strip(name, reservedOf(name)...) {
 				notes = append(notes, fmt.Sprintf("%s 不能设 %s，已忽略", l.Name, key))
 			}
 		}

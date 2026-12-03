@@ -53,7 +53,7 @@ func TestAPIServesProtocol(t *testing.T) {
 	c := api.NewConn(context.Background(), appapi.LocalPrincipal)
 	defer c.Close()
 	h := protoCall[wire.HelloResult](t, c, "hello", map[string]any{"protocol": map[string]int{"min": 2, "max": 2}})
-	for _, want := range []string{"models", "modes", "files", "followups", "compact", "artifacts"} {
+	for _, want := range []string{"models", "modes", "followups", "compact", "artifacts"} {
 		if !slices.Contains(h.Capabilities, want) {
 			t.Errorf("hello 应带 %s：%v", want, h.Capabilities)
 		}

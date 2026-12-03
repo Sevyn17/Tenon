@@ -300,7 +300,7 @@ type SettingsArgs struct {
 	Reasoning *string `json:"reasoning,omitempty"`
 }
 
-// WorkspaceInfo 一个工作区（项目目录）。workspace.reload 的结果、最近目录列表的一项。
+// WorkspaceInfo 一个目录（产品的最近目录列表等用）。
 type WorkspaceInfo struct {
 	// ID 稳定 id（WorkspaceID：工作区键的 sha256 前 16 位十六进制）。地址栏、链接用它，不暴露路径；目录改名即新工作区。
 	ID      string `json:"id"`
@@ -343,17 +343,17 @@ type LocateResult struct {
 	Rewound     bool   `json:"rewound,omitempty"`
 }
 
-// WorkspaceReloadArgs workspace.reload：在当前目录上重建运行时（重读 profile、插件包、插件读的外部配置）。
+// RuntimeReloadArgs runtime.reload：重建运行时（重读 profile、插件包、插件读的外部配置），不涉及会话目录。
 // 有会话正在跑回合时缺省返回 not_idle（details.running = 会话数，details.sessions = 会话 id）；
 // Force 时先取消这些回合再重建。成功后旧连接会被断开，客户端重连后重新 hello。
 // 新配置起不来时回到原来的配置，返回 invalid（details.reverted = true，运行时照常可用）。hello 能力 reload。
-type WorkspaceReloadArgs struct {
+type RuntimeReloadArgs struct {
 	Force bool `json:"force,omitempty"`
 }
 
-// WorkspaceReloadResult workspace.reload 的结果：重建后的工作区。
-type WorkspaceReloadResult struct {
-	Workspace WorkspaceInfo `json:"workspace"`
+// RuntimeReloadResult runtime.reload 的结果：重建后运行时的启动目录（同 hello.workdir）。
+type RuntimeReloadResult struct {
+	Workdir string `json:"workdir"`
 }
 
 // ModelInfo models.list 的一项。
@@ -545,25 +545,6 @@ type TraceListResult struct {
 // Empty 没有结果内容的命令用它占位。
 type Empty struct{}
 
-// FilesArgs workspace.files：query 为空时给最近修改的文件，否则模糊匹配路径。
-type FilesArgs struct {
-	Query string `json:"query,omitempty"`
-	Limit int    `json:"limit,omitempty"`
-}
-
-// FileInfo 工作区里的一个文件或目录。
-type FileInfo struct {
-	Path  string `json:"path"` // 相对工作目录，/ 分隔
-	Size  int64  `json:"size"`
-	MTime int64  `json:"mtime"` // Unix 毫秒
-}
-
-// FilesResult workspace.files 的结果：目录下的一页条目。
-type FilesResult struct {
-	Files     []FileInfo `json:"files"`
-	Truncated bool       `json:"truncated"` // 工作区文件太多，只看了前一部分
-}
-
 // ConfigField 插件配置项的 Schema（plugins.list）。
 type ConfigField struct {
 	Key         string `json:"key"`
@@ -623,8 +604,8 @@ type PluginsListResult struct {
 	Plugins []PluginInfo `json:"plugins"`
 	// Scopes 可写的 profile 层（没有时 plugins.set 返回 unsupported）。
 	Scopes []ProfileScope `json:"scopes"`
-	// Denied 项目层不能设的键（插件名 → 键），写项目层时会被拒绝。
-	Denied map[string][]string `json:"denied,omitempty"`
+	// Reserved 只能写在用户级配置里的键（插件名 → 键：端点 / 凭据 / 存储位置）；产品配置层、插件包设了会被剥离。
+	Reserved map[string][]string `json:"reserved,omitempty"`
 }
 
 // PluginsSetArgs 改一层 profile 里某插件的开关与配置：enabled 缺省不改；config 的键合并（值为 null 删除该键，

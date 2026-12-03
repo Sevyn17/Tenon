@@ -4,7 +4,7 @@ package appapi
 //
 // 规则（docs/61 3.2）：
 //   - 扩展命令名一律 <ns>.<域>.<动作>；只有冻结的「历史产品根」（platform.、models.providers.、changes.）允许不带命名空间。
-//   - 扩展命令不能落在 tenon 保留根下（session.、mode.、workspace. 等，见 reservedRoots），也不能与核心命令或别的扩展同名：
+//   - 扩展命令不能落在 tenon 保留根下（session.、mode.、runtime. 等，见 reservedRoots），也不能与核心命令或别的扩展同名：
 //     New 返回错误，启动失败。
 //   - 缺省只给 operator；ExtCommand.Viewer 打开 viewer。
 //   - 扩展能力并进 hello.capabilities；hello.extensions 列出 {namespace, version}（旧客户端忽略）。
@@ -80,7 +80,7 @@ func Bind[In, Out any](f func(context.Context, ExtCall, In) (Out, error)) ExtHan
 // reservedRoots tenon 保留的命令根（docs/61 3.2）：扩展命令不能以它们开头（历史产品根除外）。
 // 含 B 卡将要加的 terminal. 等。不带点的项按「等于或以它加点开头」判断（interaction 另外覆盖 interactions.）。
 var reservedRoots = []string{
-	"session.", "sessions.", "workspace.", "models.", "plugins.",
+	"session.", "sessions.", "runtime.", "models.", "plugins.",
 	"artifact.", "interaction", "trace.", "feedback.", "hello",
 	"terminal.", "browser.", "memory.", "agents.", "goal.", "tasks.", "git.",
 }

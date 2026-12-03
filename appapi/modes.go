@@ -70,8 +70,8 @@ type Profiles interface {
 	Edit(scope string, e component.PluginEdit, ifRevision *string) (string, error)
 	// Reload 按磁盘上的文件重新合并（重启后的样子）。
 	Reload() (*component.Profile, error)
-	// Denied 产品配置层、插件包不能设的键（端点 / 凭据 / 存储位置）。
-	Denied() map[string][]string
+	// ReservedKeys 只能写在用户级配置里的键（插件名 → 键：端点 / 凭据 / 存储位置），产品配置层、插件包设了会被剥离。
+	ReservedKeys() map[string][]string
 }
 
 // Models 可选模型（models 插件的目录适配）；Check 校验一个 id 能否设到会话上。
@@ -80,12 +80,13 @@ type Models interface {
 	Check(id string) error
 }
 
-// Reloader 应用层的运行时管理器（workspace.reload，客户端改进 M3；Mortise docs/89 K9：一套运行时服务所有目录的会话）：
+// Reloader 应用层的运行时管理器（runtime.reload，客户端改进 M3；Mortise docs/89 K9：一套运行时服务所有目录的会话）：
 // 在启动目录上重建运行时，重读 profile、插件包和插件读的外部配置（自定义模型、登录令牌等）。先关旧的再开新的，
 // 换上后调用方断开旧连接。新配置起不来时回到上一次成功的配置，返回 *ReloadReverted；回也回不去时返回别的错误，
 // 这时没有当前运行时。给了它，hello 才报 reload 能力（CLI 没有运行时管理器，不报）。
 type Reloader interface {
-	Reload(ctx context.Context) (wire.WorkspaceInfo, error)
+	// Reload 返回重建后运行时的启动目录。
+	Reload(ctx context.Context) (string, error)
 }
 
 // ReloadReverted 重建失败、已回到原来的配置（运行时照常可用）。Err 是新配置的错误。
@@ -98,9 +99,6 @@ func (e *ReloadReverted) Unwrap() error { return e.Err }
 
 // Followups 按一个回合的输入与回答生成建议追问（模型侧调用）；model 是会话的模型。
 type Followups func(ctx context.Context, model, input, answer string) ([]string, error)
-
-// Files 列工作区文件（fs 插件的 ListFiles 适配）：遵守 .gitignore，只读，不出工作目录。
-type Files func(ctx context.Context, query string, limit int) ([]wire.FileInfo, bool, error)
 
 // topOf 顶层会话 id（子会话 id 形如 "<顶层>/<子>"）；会话规则跟随顶层会话持久化。
 func topOf(id string) string {

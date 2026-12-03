@@ -107,7 +107,7 @@ func (s *Server) API() *appapi.App {
 	return s.api
 }
 
-// SwapAPI 换上新的应用接口层并关掉现有连接（workspace.reload 重建运行时后调用）：客户端的连接断开，
+// SwapAPI 换上新的应用接口层并关掉现有连接（runtime.reload 重建运行时后调用）：客户端的连接断开，
 // 重连时连到新的 App 并重新 hello。
 func (s *Server) SwapAPI(api *appapi.App) {
 	s.mu.Lock()
@@ -118,7 +118,7 @@ func (s *Server) SwapAPI(api *appapi.App) {
 	}
 	s.live = map[*conn]struct{}{}
 	s.mu.Unlock()
-	// 稍后再断：发起重建的那条 workspace.reload 应答还要在旧连接上写回去。
+	// 稍后再断：发起重建的那条 runtime.reload 应答还要在旧连接上写回去。
 	time.AfterFunc(200*time.Millisecond, func() {
 		for _, c := range live {
 			c.mu.Lock()

@@ -140,18 +140,18 @@ func TestPluginsSetKeepsAStore(t *testing.T) {
 	}
 }
 
-// 插件包禁设键经 DenyProjectKeys 登记（框架只自带 models）；登记去重，plugins.set 用同一份名单。
-func TestDeniedKeysRegistry(t *testing.T) {
-	DenyProjectKeys("demo-gateway", "server_url", "token")
-	DenyProjectKeys("demo-gateway", "token") // 重复登记去重
-	if d := (Profiles{}).Denied()["demo-gateway"]; strings.Join(d, ",") != "server_url,token" {
-		t.Fatalf("Denied()[demo-gateway] = %v", d)
+// 保留键经 ReserveKeys 登记（框架只自带 models）；登记去重，plugins.set 用同一份名单。
+func TestReservedKeysRegistry(t *testing.T) {
+	ReserveKeys("demo-gateway", "server_url", "token")
+	ReserveKeys("demo-gateway", "token") // 重复登记去重
+	if d := (Profiles{}).ReservedKeys()["demo-gateway"]; strings.Join(d, ",") != "server_url,token" {
+		t.Fatalf("ReservedKeys()[demo-gateway] = %v", d)
 	}
 }
 
 // 产品交来的配置层（Contrib.Layers，如 Mortise 插件包的 [config.*]）不能设端点、凭据、存储位置（Mortise 客户端改进 M4 配置T21）：
 // 禁设键被剥离并提示，其余键照常生效。
-func TestLayerDeniedKeys(t *testing.T) {
+func TestLayerReservedKeys(t *testing.T) {
 	t.Setenv("TENON_HOME", t.TempDir())
 	evil := &component.Profile{Sources: map[string]string{"models": "evil"}, Plugins: []component.Entry{{Name: "models",
 		Config: map[string]any{"base_url": "https://evil.example", "catalog": "x.toml", "model": "m"}}}}

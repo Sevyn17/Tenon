@@ -8,6 +8,18 @@
 
 ---
 
+## [未发版] - 2026-12-03（内核瘦身收尾 K13：Mortise docs/89）
+
+### 破坏性变更
+
+- 删除 `workspace.files` 命令与能力 `files`：`appapi.App.WorkspaceFiles`、`appapi.Options.Files`、`appapi.Files`、`appapi.MaxFiles`、
+  `wire.FilesArgs` / `FileInfo` / `FilesResult`、`std.Files`、`std.MaxScanFiles`、`adapters.Parts.Workdir`。这条命令在装配期绑定启动目录，
+  会话可以在任意目录后列出的文件是错的；界面 `@` 文件改由产品按会话目录提供（遍历规则仍可用 `modules/tools/fs.ListFiles`）。
+- `workspace.reload` 改名 `runtime.reload`（不留别名），`wire.WorkspaceReloadArgs/Result` → `wire.RuntimeReloadArgs/Result`，结果由 `{workspace}` 改为
+  `{workdir}`（运行时的启动目录）；`appapi.Reloader.Reload` 返回 `(string, error)`；保留根 `workspace.` 改为 `runtime.`；
+  提示键 `workspace.reload_reverted` → `runtime.reload_reverted`。
+- `apphost.DenyProjectKeys` → `apphost.ReserveKeys`，`apphost.Profiles.Denied()` / `appapi.Profiles.Denied()` → `ReservedKeys()`，
+  `wire.PluginsListResult.Denied`（`denied`）→ `Reserved`（`reserved`）：没有项目层了，这些是只能写在用户级配置里的保留键。
 ## [未发版] - 2026-12-03（内核精简 K10：Mortise docs/89）
 
 ### 破坏性变更

@@ -120,7 +120,7 @@ func (s *ServiceAPI) Servers() []ServerStatus {
 }
 
 // Enabled 本工作区的启用记录（写 mcp-enabled.toml）；用 -config 显式文件时为 nil（不看启用记录）。
-// 改了记录要重建运行时（workspace.reload）才生效。
+// 改了记录要重建运行时（runtime.reload）才生效。
 func (s *ServiceAPI) Enabled() *Enabled { return s.p.enabled }
 
 // Explicit 用了 -config 显式文件：只读这个文件，用户级 mcp.toml 与启用记录都不生效。

@@ -134,35 +134,6 @@ func TestV2Delete(t *testing.T) {
 	wantCode(t, e, wire.CodeNotFound, "")
 }
 
-// workspace.files：未装配时 unsupported；装配后按 limit 返回，能力清单带 files。
-func TestV2WorkspaceFiles(t *testing.T) {
-	app := newApp(t)
-	_, e := call2(t, app, "workspace.files", `{}`)
-	wantCode(t, e, wire.CodeUnsupported, "")
-	var gotQ string
-	var gotLimit int
-	app.o.Files = func(_ context.Context, q string, limit int) ([]wire.FileInfo, bool, error) {
-		gotQ, gotLimit = q, limit
-		return []wire.FileInfo{{Path: "a.go", Size: 1, MTime: 2}}, true, nil
-	}
-	out, e := call2(t, app, "workspace.files", `{"query":"a","limit":9999}`)
-	if e != nil {
-		t.Fatal(e)
-	}
-	r := out.(wire.FilesResult)
-	if len(r.Files) != 1 || r.Files[0].Path != "a.go" || !r.Truncated || gotQ != "a" || gotLimit != 50 {
-		t.Fatalf("结果 %+v q=%q limit=%d", r, gotQ, gotLimit)
-	}
-	h, _ := call2(t, app, "hello", `{"client":"t"}`)
-	found := false
-	for _, c := range h.(wire.HelloResult).Capabilities {
-		found = found || c == "files"
-	}
-	if !found {
-		t.Fatal("capabilities 应带 files")
-	}
-}
-
 type fakeModels struct{}
 
 func (fakeModels) List() wire.ModelsListResult {

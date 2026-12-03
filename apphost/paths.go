@@ -49,54 +49,54 @@ func CurrentPaths() Paths {
 
 var (
 	deniedMu sync.RWMutex
-	// projectDenied 产品配置层（Contrib.Layers）与插件包不能设的键（端点 / 凭据 / 存储位置），见 LoadProfiles。
-	// 框架只登记自己的 models；产品插件（存储、网关等）经 DenyProjectKeys 自己登记。
-	projectDenied = map[string][]string{
+	// reserved 只能写在用户级配置里的键（端点 / 凭据 / 存储位置）：产品配置层（Contrib.Layers）与插件包设了会被剥离，见 LoadProfiles。
+	// 框架只登记自己的 models；产品插件（存储、网关等）经 ReserveKeys 自己登记。
+	reserved = map[string][]string{
 		"models": {"base_url", "catalog"},
 	}
 )
 
-// DenyProjectKeys 登记插件 plugin 的配置键 keys：产品配置层、插件包都不能设（读的时候剥离并提示）。
+// ReserveKeys 登记插件 plugin 的保留配置键 keys：只能写在用户级配置里，产品配置层、插件包都不能设（读的时候剥离并提示）。
 // 用于端点、凭据、存储位置这类键。可多次调用，键去重追加；通常在插件包的 init 里调。
-func DenyProjectKeys(plugin string, keys ...string) {
+func ReserveKeys(plugin string, keys ...string) {
 	if plugin == "" || len(keys) == 0 {
 		return
 	}
 	deniedMu.Lock()
 	defer deniedMu.Unlock()
-	cur := projectDenied[plugin]
+	cur := reserved[plugin]
 	for _, k := range keys {
 		if k != "" && !slices.Contains(cur, k) {
 			cur = append(cur, k)
 		}
 	}
-	projectDenied[plugin] = cur
+	reserved[plugin] = cur
 }
 
-// deniedKeys plugin 的禁设键（副本）。
-func deniedKeys(plugin string) []string {
+// reservedOf plugin 的保留键（副本）。
+func reservedOf(plugin string) []string {
 	deniedMu.RLock()
 	defer deniedMu.RUnlock()
-	return append([]string(nil), projectDenied[plugin]...)
+	return append([]string(nil), reserved[plugin]...)
 }
 
-// deniedAll 禁设名单的副本。
-func deniedAll() map[string][]string {
+// reservedAll 保留键名单的副本。
+func reservedAll() map[string][]string {
 	deniedMu.RLock()
 	defer deniedMu.RUnlock()
-	out := make(map[string][]string, len(projectDenied))
-	for k, v := range projectDenied {
+	out := make(map[string][]string, len(reserved))
+	for k, v := range reserved {
 		out[k] = append([]string(nil), v...)
 	}
 	return out
 }
 
-// deniedPlugins 禁设名单的插件名（排序，提示顺序固定）。
-func deniedPlugins() []string {
+// reservedPlugins 保留键名单的插件名（排序，提示顺序固定）。
+func reservedPlugins() []string {
 	deniedMu.RLock()
 	defer deniedMu.RUnlock()
-	out := make([]string, 0, len(projectDenied))
-	for n := range projectDenied {
+	out := make([]string, 0, len(reserved))
+	for n := range reserved {
 		out = append(out, n)
 	}
 	sort.Strings(out)

@@ -1,7 +1,7 @@
 // Package adapters 把装配结果接成应用协议（appapi）的可选能力。本包只做与具体插件无关的通用部分：
 // 模型列表与切换、建议追问、手动压缩、工件、删除会话时的清理、扩展取装配服务。
 //
-// 依赖具体标准模块的适配（权限档位、技能、MCP、文件检查点、工作区文件列表）在 tenon/std 里，
+// 依赖具体标准模块的适配（权限档位）在 tenon/std 里，
 // 由 std 的 init 经 [Register] 登记（Mortise docs/62 K6）。只 import 根包、不导入 std 的应用拿到的就是
 // 「只有会话」的协议面，能力表里不报 modes、skills、mcp、changes。
 //
@@ -26,8 +26,6 @@ type Parts struct {
 	Asm    *component.Assembly
 	Models *assemble.Models  // 可空：没有就不提供模型列表、追问、标题
 	Blobs  toolhub.Artifacts // 可空：工件存储
-	// Workdir 工作目录（登记的适配用，如 std 的 workspace.files）；空 = 不提供文件列表。
-	Workdir string
 }
 
 // Adapter 登记的协议适配：按装配结果填 o 里还没设的能力。

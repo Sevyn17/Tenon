@@ -114,7 +114,7 @@ type AppOptions struct {
 	Hooks func(*assemble.SessionCx) agent.Hooks
 	// Upload 传输层会挂 appapi.UploadHandler（网页服务、桌面端）：hello 报 upload 能力。
 	Upload bool
-	// Reloader 运行时管理器（workspace.reload）；nil = 不能重建。
+	// Reloader 运行时管理器（runtime.reload）；nil = 不能重建。
 	Reloader appapi.Reloader
 	// Extensions 产品扩展（appapi.Options.Extensions，docs/61 第 3 节）；可空。
 	Extensions []appapi.Extension
@@ -130,7 +130,7 @@ type AppOptions struct {
 // 只读用户层与全局配置，不读工作目录里的任何项目配置（docs/89 K1）。失败时已建的资源全部回收。
 func Start(o StartOptions) (*Runtime, error) { return start(o, nil) }
 
-// loaded 已经读好的 profile（workspace.reload 新配置起不来时，用上一次成功的这份再开一次）。
+// loaded 已经读好的 profile（runtime.reload 新配置起不来时，用上一次成功的这份再开一次）。
 type loaded struct {
 	p     *component.Profile
 	c     Contrib

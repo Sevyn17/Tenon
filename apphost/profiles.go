@@ -88,6 +88,7 @@ func (p Profiles) Reload() (*component.Profile, error) {
 	return q, err
 }
 
-func (p Profiles) Denied() map[string][]string {
-	return deniedAll()
+// ReservedKeys 保留配置键（插件名 → 键）：只能写在用户级配置里，见 ReserveKeys。
+func (p Profiles) ReservedKeys() map[string][]string {
+	return reservedAll()
 }

@@ -1,7 +1,7 @@
 package apphost
 
 // 运行时管理器（appapi.Reloader）：一个进程里一套运行时服务所有目录的会话（Mortise docs/89 K9：组件按会话取工作目录）。
-// 重建 = 关掉旧的运行时，在启动目录上重新 Start + BuildApp，换上新的应用接口层（workspace.reload：改了 profile、
+// 重建 = 关掉旧的运行时，在启动目录上重新 Start + BuildApp，换上新的应用接口层（runtime.reload：改了 profile、
 // 插件包、模型等之后不重启进程就生效）。
 //
 // 传输层（网页服务 / 桌面端）通过 Current 取当前的 App；OnRebuild 在换上新 App 之后调用，传输层据此断开旧连接，
@@ -162,16 +162,16 @@ func (m *RuntimeManager) startWith(dir string, pre *loaded) (*Running, error) {
 	return &Running{Runtime: rt, Built: built}, nil
 }
 
-// Reload 在启动目录上重建运行时（appapi.Reloader，workspace.reload）：重读各层 profile、插件包，插件 Setup
+// Reload 在启动目录上重建运行时（appapi.Reloader，runtime.reload）：重读各层 profile、插件包，插件 Setup
 // 读的外部配置（自定义模型、登录令牌等）也随之重读。先关旧的再开新的（会话库同时只能有一套运行时在写），
 // 换上后通知传输层，客户端重连后重新 hello。
 // 新配置起不来时用上一次成功读到的 profile 再开一次，返回 *appapi.ReloadReverted（运行时照常可用）；
 // 这也起不来就没有当前运行时，返回错误（只能重启进程）。有回合在跑时由调用方（appapi）先拦下或先取消。
-func (m *RuntimeManager) Reload(_ context.Context) (wire.WorkspaceInfo, error) {
+func (m *RuntimeManager) Reload(_ context.Context) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.cur == nil {
-		return wire.WorkspaceInfo{}, ErrNoRuntime
+		return "", ErrNoRuntime
 	}
 	root, prev := m.curRoot, m.cur.Runtime.loaded
 	defer m.hold()() // 重建期间全局实例不回收
@@ -179,19 +179,19 @@ func (m *RuntimeManager) Reload(_ context.Context) (wire.WorkspaceInfo, error) {
 	ws, err := m.start(root)
 	if err != nil {
 		if prev == nil {
-			return wire.WorkspaceInfo{}, err
+			return "", err
 		}
 		back, err2 := m.startWith(root, prev)
 		if err2 != nil {
-			return wire.WorkspaceInfo{}, fmt.Errorf("%v; reverting to the previous config also failed: %v", err, err2)
+			return "", fmt.Errorf("%v; reverting to the previous config also failed: %v", err, err2)
 		}
 		back.Built.API.NoticeKey("", wire.NoticeWarn, "runtime", appapi.NoticeKeyReloadReverted, map[string]string{"error": err.Error()},
 			"runtime rebuild failed, reverted to the previous config: "+err.Error())
 		m.swap(back, back.Runtime.Root)
-		return wire.WorkspaceInfo{}, &appapi.ReloadReverted{Err: err}
+		return "", &appapi.ReloadReverted{Err: err}
 	}
 	m.swap(ws, ws.Runtime.Root)
-	return m.info(ws.Runtime.Root, true), nil
+	return ws.Runtime.Root, nil
 }
 
 // swap 关掉当前运行时（若有），换上 ws（nil = 暂时没有）；换上新的时通知传输层。调用方持有 m.mu。
@@ -209,10 +209,6 @@ func (m *RuntimeManager) swap(ws *Running, root string) {
 	if ws != nil && m.o.OnRebuild != nil {
 		m.o.OnRebuild(ws.Built.API)
 	}
-}
-
-func (m *RuntimeManager) info(path string, current bool) wire.WorkspaceInfo {
-	return wire.WorkspaceInfo{ID: wire.WorkspaceID(WorkspaceKey(path)), Path: path, Name: filepath.Base(path), Current: current}
 }
 
 // —— 最近列表 ——

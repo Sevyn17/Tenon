@@ -46,14 +46,12 @@ type Options struct {
 	Artifacts toolhub.Artifacts
 	// Models 可选模型（models.list、session.settings {model}）；nil = 不能换模型。
 	Models Models
-	// Reloader 运行时管理器（workspace.reload）；nil = 不能重建（CLI）。
+	// Reloader 运行时管理器（runtime.reload）；nil = 不能重建（CLI）。
 	Reloader Reloader
 	// Profiles 可写的 profile 层（plugins.set）；nil = 只读（plugins.set 返回 unsupported）。
 	Profiles Profiles
 	// Followups 生成建议追问（session.followups）；nil = 不提供。
 	Followups Followups
-	// Files 列工作区文件（workspace.files，界面 @ 文件用）；nil = 不提供。
-	Files Files
 	// Upload 传输层挂了 UploadHandler（HTTP 上传大附件）：hello 的能力清单带 upload。
 	Upload bool
 	// Cleaners 删除会话时依次调用的插件清理回调（on_session_delete 点位）；可空。

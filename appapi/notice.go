@@ -107,7 +107,7 @@ const (
 const (
 	NoticeKeyRulesSaveFailed    = "permission.rules_save_failed"
 	NoticeKeySettingsSaveFailed = "settings.save_failed"
-	NoticeKeyReloadReverted     = "workspace.reload_reverted"
+	NoticeKeyReloadReverted     = "runtime.reload_reverted"
 	NoticeKeyReadyFailed        = "ready.failed"
 )
 
