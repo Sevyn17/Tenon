@@ -124,7 +124,7 @@ func WriteAtomic(p string, data []byte) error {
 		return err
 	}
 	_ = os.Chmod(tmp, mode)
-	if err := os.Rename(tmp, p); err != nil {
+	if err := rename(tmp, p); err != nil {
 		os.Remove(tmp)
 		return err
 	}
