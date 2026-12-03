@@ -14,7 +14,7 @@ import (
 	"github.com/Sevyn17/tenon/runtime/toolhub"
 )
 
-// Config 权限配置文件（用户级 ~/.tenon/permissions.toml、项目级 <dir>/.tenon/permissions.toml）。
+// Config 权限配置文件（用户级 <home>/permissions.toml）。
 //
 //	mode  = "workspace"                    # 新会话缺省档位
 //	ask   = ["shell(git push:*)"]
@@ -78,19 +78,6 @@ func (c Config) Parsed() ([]Rule, error) {
 		}
 	}
 	return rs, nil
-}
-
-// Merge 后者的 mode 覆盖前者；规则累加（deny 优先级由 Decide 保证，项目级无法放宽用户级 deny）。
-func Merge(cs ...Config) Config {
-	var out Config
-	for _, c := range cs {
-		if c.Mode != "" {
-			out.Mode = c.Mode
-		}
-		out.Ask = append(out.Ask, c.Ask...)
-		out.Deny = append(out.Deny, c.Deny...)
-	}
-	return out
 }
 
 // Ext 键：会话档位与“本次会话内都允许”的规则存进会话 Ext，重启后仍生效。
@@ -275,13 +262,6 @@ func rank(m Mode) int {
 	return -1
 }
 
-// itemsSnapshot 权限项注册表（首个会话装配时登记）；未登记时为空，Widened 只看档位自身写的项。
-func (s *Sessions) itemsSnapshot() []toolhub.Item {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]toolhub.Item(nil), s.items...)
-}
-
 // Registry 档位注册表。
 func (s *Sessions) Registry() *Registry { return s.reg() }
 
@@ -407,13 +387,11 @@ func (s *Sessions) Policy(id string) Policy {
 // AllowsSandbox 实现 toolhub.SandboxApprover：没有 deny / ask 规则命中，且某条带沙箱模式的 allow 规则覆盖本次申请。
 func (s *Sessions) AllowsSandbox(id, tool string, args json.RawMessage, req toolhub.SandboxMode) bool {
 	p := s.Policy(id)
-	all := p.allRules()
-	for _, r := range all {
+	for _, r := range p.Rules {
 		if (r.Action == Deny || r.Action == AskUser) && p.hit(r, tool, args) {
 			return false
 		}
 	}
-	p.Rules = all
 	return p.AllowsSandbox(tool, args, req)
 }
 

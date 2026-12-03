@@ -397,17 +397,6 @@ func (r *Runner) AfterTurn(id string, end session.EndReason) {
 // Wait 等进行中的 stop 钩子结束（组件关闭时调用）。
 func (r *Runner) Wait() { r.stops.Wait() }
 
-// total 层超时 = 该事件全部钩子超时之和 + 余量（层超时不得早于钩子自身超时）。
-func (r *Runner) total(event string) time.Duration {
-	var d time.Duration
-	for i := range r.Cfg.Hook {
-		if r.Cfg.Hook[i].Event == event {
-			d += r.Cfg.Hook[i].timeout()
-		}
-	}
-	return d + 5*time.Second
-}
-
 func textOf(c session.Content) string {
 	var b strings.Builder
 	for _, p := range c {

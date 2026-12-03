@@ -19,7 +19,7 @@ func TestHelloWorkdirIsStartDirNoInherit(t *testing.T) {
 	t.Setenv("TENON_BASE_URL", "")
 	t.Setenv("TENON_MODEL", "")
 	root := t.TempDir()
-	wm, err := OpenWorkspaceManager(WorkspaceOptions{Flags: Flags{Workdir: root, MaxSteps: -1},
+	wm, err := OpenRuntimeManager(ManagerOptions{Flags: Flags{Workdir: root, MaxSteps: -1},
 		RecentPath: filepath.Join(home, "recent.json")})
 	if err != nil {
 		t.Fatal(err)

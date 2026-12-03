@@ -1,13 +1,33 @@
 package permission
 
-// 档位（06 - 工具权限设计方案 §9.4）：内置档位 read-only / ask / workspace / full 不是文件，
-// 各权限项的取值由插件建议值生成（封顶表约束，见 caps.go）；自定义档位放在用户级 ~/.tenon/modes/
-// 与受信项目的 <项目>/.tenon/modes/，只写覆盖项（[items]），可用 base 继承。
+// 档位（Mortise docs/89 §3.6）：档位就是一份配置文件 —— 规则表（权限项 → allow / ask / deny）加一个缺省动作。
+//
+// 内置档位 read-only / ask / workspace / full 也是配置文件：随程序发布、写死（builtin/*.toml，go:embed）。
+// 产品可经 service:permission.builtins 交一份自己的内置档位（fs.FS，同样的文件），整套替换内核这份。
+// 自定义档位放在用户级 <home>/modes/，格式与内置档位相同，可写 base 继承一层（base 档位自身不能再有 base）。
+//
+// 文件格式：
+//
+//	name        = "显示名"
+//	description = "说明"
+//	base        = "workspace"   # 可空；只能继承一层
+//	default     = "ask"         # 缺省动作：规则表里找不到的权限项取它；不写 = ask（base 有就沿用 base 的）
+//
+//	[items]
+//	"shell.exec"    = { default = "allow", outside = "ask", allow = ["go test:*"], deny = ["rm -rf:*"] }
+//	"mcp.*"         = { default = "ask" }            # 键可写通配，精确键优先，其次最长的通配键
+//	"sandbox.level" = { level = "workspace-write" }
+//
+// outside 是"目录外"条件（§3.6 新条件）：本次调用写的路径在会话工作目录外、或会话没有工作目录时，
+// 该项取 default 与 outside 里更严的那个。
 
 import (
+	"embed"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -20,64 +40,53 @@ import (
 	"github.com/Sevyn17/tenon/runtime/toolhub"
 )
 
-// MaxBaseDepth base 继承链上限。
-const MaxBaseDepth = 8
+//go:embed builtin/*.toml
+var builtinFiles embed.FS
+
+// BuiltinFS 内核自带的内置档位文件（根目录下 <档位名>.toml）。
+func BuiltinFS() fs.FS {
+	sub, err := fs.Sub(builtinFiles, "builtin")
+	if err != nil {
+		panic(err)
+	}
+	return sub
+}
 
 // ItemSandbox 沙箱级别权限项（level 型，由本插件登记）：会话里起子进程的工具（shell 等）用的沙箱。
 const ItemSandbox = "sandbox.level"
 
-// builtinMeta 内置档位的显示名与说明。
-var builtinMeta = map[Mode][2]string{
-	ReadOnly:  {"Read only", "Read and search run directly; workspace and collaboration writes are denied; commands, network and MCP ask"},
-	Ask:       {"Ask every time", "Read and search run directly; writes, commands, network and MCP ask every time"},
-	Workspace: {"Workspace", "Workspace reads, writes and commands run directly; network and MCP ask"},
-	Full:      {"Full access", "Everything runs directly; commands are not sandboxed"},
-}
-
-// builtinSandbox 内置档位的沙箱级别建议（sandbox.level 项的 SuggestLevel）。
-var builtinSandbox = map[Mode]toolhub.SandboxMode{
-	ReadOnly:  toolhub.SandboxReadOnly,
-	Ask:       toolhub.SandboxWorkspaceWrite,
-	Workspace: toolhub.SandboxWorkspaceWrite,
-	Full:      toolhub.SandboxFull,
-}
-
-// SandboxItem 沙箱级别权限项（本插件登记到注册表）。
+// SandboxItem 沙箱级别权限项（本插件登记到注册表）。取值写在档位的 [items] "sandbox.level" 里。
 func SandboxItem() toolhub.Item {
-	sl := map[string]string{}
-	for m, v := range builtinSandbox {
-		sl[string(m)] = string(v)
-	}
 	return toolhub.Item{ID: ItemSandbox, Title: "Command sandbox level", Type: toolhub.ItemLevel, Class: toolhub.EffectExec,
-		Levels:       []string{string(toolhub.SandboxReadOnly), string(toolhub.SandboxWorkspaceWrite), string(toolhub.SandboxFull)},
-		SuggestLevel: sl, Owner: "permission"}
+		Levels: []string{string(toolhub.SandboxReadOnly), string(toolhub.SandboxWorkspaceWrite), string(toolhub.SandboxFull)},
+		Owner:  "permission"}
 }
 
-// ModeFile 档位文件格式。只认 name / base / description / [items]，其余键报错。
+// ModeFile 档位文件格式。只认 name / base / description / default / [items]，其余键报错。
 type ModeFile struct {
 	Name        string `toml:"name"` // 显示名
 	Base        string `toml:"base"`
 	Description string `toml:"description"`
-	// Items 按权限项取值（§9.4）：键是注册表里的项 id。
+	// Default 缺省动作：[items] 里找不到的权限项取它。
+	Default string `toml:"default"`
+	// Items 按权限项取值：键是注册表里的项 id，可写通配（"mcp.*"）。
 	Items map[string]ItemFile `toml:"items"`
 }
 
-// ItemFile 档位文件 [items] 段里一项的写法：
-//
-//	[items]
-//	"shell.exec"    = { default = "ask", allow = ["go test:*"], deny = ["rm -rf:*"] }
-//	"sandbox.level" = { level = "workspace-write" }
+// ItemFile 档位文件 [items] 段里一项的写法。
 type ItemFile struct {
 	Default string   `toml:"default"` // 未命中任何模式时的取值（switch 型就是整项取值）
+	Outside string   `toml:"outside"` // 目录外条件成立时的取值（与 Default 取更严）；空 = 不看目录
 	Level   string   `toml:"level"`   // 仅 level 型
 	Allow   []string `toml:"allow"`
 	Ask     []string `toml:"ask"`
 	Deny    []string `toml:"deny"`
 }
 
-// ItemSetting 一个权限项在某档位的取值（含继承合并结果）。
+// ItemSetting 一个权限项在某档位的取值（含 base 合并结果）。
 type ItemSetting struct {
 	Default toolhub.ItemAction
+	Outside toolhub.ItemAction
 	Level   string
 	Allow   []string
 	Ask     []string
@@ -92,68 +101,130 @@ func (s ItemSetting) clone() ItemSetting {
 	return c
 }
 
-// ModeDef 解析完（含继承）的档位。
+// ModeDef 解析完（含 base）的档位。
 type ModeDef struct {
 	ID          Mode   // 文件名（不含 .toml），会话里存的就是它
 	Title       string // 显示名
 	Description string
-	Source      string // builtin / 文件路径
-	// Builtin 是否内置档位。与 Source == "builtin" 同义，但两者用途不同：
-	// Source 用于 Refresh 时的来源比对（需要原始字符串），Builtin 是对外协议字段
-	// （appapi.ModeInfo.Builtin → 前端 UI 标「内置」）。赋值点只有 load 一处。
-	//
-	// 2026-11-12（M6）：核查后不改——不是「同一事实两处存储」的隐患，而是
-	// 「内部来源字符串」与「对外布尔」两个用途。删 Builtin 会让前端协议丢字段。
+	Source      string // builtin:<文件名> / 文件路径
+	// Builtin 是否内置档位（对外协议字段 appapi.ModeInfo.Builtin，界面标「内置」）。
 	Builtin bool
-	// Items 按权限项取值（§9.4）：键是项 id。取不到的项由判定方回落到建议值。
+	// Base 继承的档位（空 = 没有）。
+	Base Mode
+	// Default 缺省动作：规则表里找不到的权限项取它。
+	Default toolhub.ItemAction
+	// Items 规则表：键是项 id 或通配键。
 	Items map[string]ItemSetting
-	// Root 继承链上最近的内置档位（内置档位就是自己）；链上没有内置档位时为空，
-	// 取不到值的项回落到“询问”（§9.4：不回落 allow）。
-	Root Mode
-	File ModeFile // 本文件原文（未合并 base）
+	File  ModeFile // 本文件原文（未合并 base）
+
+	base *ModeDef
 }
 
-// ItemOf 档位里某权限项的取值；档位没写该项时 ok=false（判定方回落建议值）。
-func (d *ModeDef) ItemOf(id string) (ItemSetting, bool) {
-	s, ok := d.Items[id]
-	return s, ok
+// ItemOf 档位规则表里某权限项的取值：精确键优先，其次最长的通配键。ok=false = 规则表里没有（取缺省动作）。
+// key 是命中的键。
+func (d *ModeDef) ItemOf(id string) (s ItemSetting, key string, ok bool) {
+	if s, ok := d.Items[id]; ok {
+		return s, id, true
+	}
+	best := ""
+	for k := range d.Items {
+		if strings.Contains(k, "*") && Glob(k, id) && (len(k) > len(best) || (len(k) == len(best) && k < best)) {
+			best = k
+		}
+	}
+	if best == "" {
+		return ItemSetting{}, "", false
+	}
+	return d.Items[best], best, true
 }
 
-// SandboxLevel 本档的命令沙箱级别：[items] "sandbox.level" → 最近内置档位的建议 → workspace-write。
+// SandboxLevel 本档的命令沙箱级别：[items] "sandbox.level"，没写为 workspace-write。
 func (d *ModeDef) SandboxLevel() toolhub.SandboxMode {
 	if s, ok := d.Items[ItemSandbox]; ok && s.Level != "" {
 		return toolhub.SandboxMode(s.Level)
 	}
-	if m, ok := builtinSandbox[d.Root]; ok {
-		return m
-	}
 	return toolhub.SandboxWorkspaceWrite
 }
 
-// Registry 全部档位。Dirs 是自定义档位目录（用户级，见 ModeDirs）。
+// root 档位所属的内置档位：内置档位是自己，base 是内置档位时是 base，否则为空。
+func (d *ModeDef) root() Mode {
+	if d.Builtin {
+		return d.ID
+	}
+	if d.base != nil && d.base.Builtin {
+		return d.base.ID
+	}
+	return ""
+}
+
+// Registry 全部档位：内置档位（Builtin，空 = 内核自带）+ Dirs 下的自定义档位（用户级，见 ModeDirs）。
 type Registry struct {
-	Dirs []string
+	Builtin fs.FS
+	Dirs    []string
 
 	mu     sync.Mutex
 	defs   map[Mode]*ModeDef
 	stamps map[string]time.Time // 自定义档位文件 → mtime
 }
 
-// NewRegistry 读内置档位与 dirs 下的自定义档位。
-func NewRegistry(dirs ...string) (*Registry, error) {
-	r := &Registry{Dirs: dirs}
+// NewRegistry 读内核自带的内置档位与 dirs 下的自定义档位。
+func NewRegistry(dirs ...string) (*Registry, error) { return NewRegistryFS(nil, dirs...) }
+
+// NewRegistryFS 同 NewRegistry，内置档位取 builtin（nil = 内核自带）。builtin 里必须有 Builtins 列的四个档位。
+func NewRegistryFS(builtin fs.FS, dirs ...string) (*Registry, error) {
+	r := &Registry{Builtin: builtin, Dirs: dirs}
 	if err := r.load(); err != nil {
 		return nil, err
 	}
 	return r, nil
 }
 
+func decodeMode(where string, b []byte) (ModeFile, error) {
+	var f ModeFile
+	md, err := toml.Decode(string(b), &f)
+	if err != nil {
+		return f, fmt.Errorf("permission: %s：%w", where, err)
+	}
+	if un := md.Undecoded(); len(un) > 0 {
+		return f, fmt.Errorf("permission: %s：不认识的键 %s（档位文件只有 name / base / description / default / [items]）", where, un[0])
+	}
+	return f, nil
+}
+
 func (r *Registry) load() error {
 	files := map[Mode]ModeFile{}
 	src := map[Mode]string{}
 	builtin := map[Mode]bool{}
-	for _, id := range Builtins { // 内置档位没有文件：取值全部回落插件建议值
-		files[id], src[id], builtin[id] = ModeFile{Name: builtinMeta[id][0], Description: builtinMeta[id][1]}, "builtin", true
+	bfs := r.Builtin
+	if bfs == nil {
+		bfs = BuiltinFS()
+	}
+	ents, err := fs.ReadDir(bfs, ".")
+	if err != nil {
+		return fmt.Errorf("permission: 读内置档位：%w", err)
+	}
+	for _, e := range ents {
+		if e.IsDir() || path.Ext(e.Name()) != ".toml" {
+			continue
+		}
+		id := Mode(strings.TrimSuffix(e.Name(), ".toml"))
+		if err := checkID(string(id)); err != nil {
+			return fmt.Errorf("permission: 内置档位 %s：%w", e.Name(), err)
+		}
+		b, err := fs.ReadFile(bfs, e.Name())
+		if err != nil {
+			return err
+		}
+		f, err := decodeMode("内置档位 "+e.Name(), b)
+		if err != nil {
+			return err
+		}
+		files[id], src[id], builtin[id] = f, "builtin:"+e.Name(), true
+	}
+	for _, id := range Builtins {
+		if !builtin[id] {
+			return fmt.Errorf("permission: 内置档位缺 %s.toml", id)
+		}
 	}
 	stamps := map[string]time.Time{}
 	for _, dir := range r.Dirs {
@@ -183,13 +254,9 @@ func (r *Registry) load() error {
 			if err != nil {
 				return err
 			}
-			var f ModeFile
-			md, err := toml.Decode(string(b), &f)
+			f, err := decodeMode(p, b)
 			if err != nil {
-				return fmt.Errorf("permission: %s：%w", p, err)
-			}
-			if un := md.Undecoded(); len(un) > 0 {
-				return fmt.Errorf("permission: %s：不认识的键 %s（档位文件只有 name / base / description / [items]）", p, un[0])
+				return err
 			}
 			if fi, err := e.Info(); err == nil {
 				stamps[p] = fi.ModTime()
@@ -197,14 +264,37 @@ func (r *Registry) load() error {
 			files[id], src[id] = f, p
 		}
 	}
+	// 先解析没有 base 的档位，再解析带 base 的（base 只能指向没有 base 的档位）。
 	defs := map[Mode]*ModeDef{}
-	for id := range files {
-		d, err := resolve(id, files, 0)
+	for id, f := range files {
+		if f.Base != "" {
+			continue
+		}
+		d, err := resolve(id, f, nil)
 		if err != nil {
 			return fmt.Errorf("permission: 档位 %s（%s）：%w", id, src[id], err)
 		}
-		d.Source, d.Builtin, d.File = src[id], builtin[id], files[id]
 		defs[id] = d
+	}
+	for id, f := range files {
+		if f.Base == "" {
+			continue
+		}
+		bf, ok := files[Mode(f.Base)]
+		if !ok {
+			return fmt.Errorf("permission: 档位 %s（%s）：base 档位 %s 不存在", id, src[id], f.Base)
+		}
+		if bf.Base != "" {
+			return fmt.Errorf("permission: 档位 %s（%s）：base 只能继承一层，%s 自己还有 base %s", id, src[id], f.Base, bf.Base)
+		}
+		d, err := resolve(id, f, defs[Mode(f.Base)])
+		if err != nil {
+			return fmt.Errorf("permission: 档位 %s（%s）：%w", id, src[id], err)
+		}
+		defs[id] = d
+	}
+	for id, d := range defs {
+		d.Source, d.Builtin, d.File = src[id], builtin[id], files[id]
 	}
 	r.mu.Lock()
 	r.defs, r.stamps = defs, stamps
@@ -219,29 +309,27 @@ func checkID(s string) error {
 	return nil
 }
 
-func resolve(id Mode, files map[Mode]ModeFile, depth int) (*ModeDef, error) {
-	if depth >= MaxBaseDepth {
-		return nil, fmt.Errorf("base 继承超过 %d 层或有环", MaxBaseDepth)
+func parseAction(what, v string) (toolhub.ItemAction, error) {
+	if v == "" {
+		return "", nil
 	}
-	f, ok := files[id]
-	if !ok {
-		return nil, fmt.Errorf("base 档位 %s 不存在", id)
+	a, err := toolhub.ParseAction(v)
+	if err != nil {
+		return "", fmt.Errorf("%s：%w", what, err)
 	}
-	d := &ModeDef{ID: id, Items: map[string]ItemSetting{}}
-	if f.Base != "" {
-		b, err := resolve(Mode(f.Base), files, depth+1)
-		if err != nil {
-			return nil, err
-		}
-		for k, v := range b.Items {
+	return a, nil
+}
+
+// resolve 合并 base（可空）与本文件。
+func resolve(id Mode, f ModeFile, base *ModeDef) (*ModeDef, error) {
+	d := &ModeDef{ID: id, Items: map[string]ItemSetting{}, Default: toolhub.ActionAsk, base: base}
+	if base != nil {
+		for k, v := range base.Items {
 			d.Items[k] = v.clone()
 		}
-		d.Title, d.Description = b.Title, b.Description
-		d.Root = b.Root
-	} else if _, ok := Caps[id]; ok {
-		d.Root = id
+		d.Title, d.Description, d.Default, d.Base = base.Title, base.Description, base.Default, base.ID
 	}
-	if f.Name != "" || f.Base != "" {
+	if f.Name != "" || base != nil {
 		d.Title = f.Name
 	}
 	if f.Description != "" {
@@ -250,14 +338,27 @@ func resolve(id Mode, files map[Mode]ModeFile, depth int) (*ModeDef, error) {
 	if d.Title == "" {
 		d.Title = string(id)
 	}
+	a, err := parseAction("default", f.Default)
+	if err != nil {
+		return nil, err
+	}
+	if a != "" {
+		d.Default = a
+	}
 	for k, v := range f.Items {
+		if k == "" {
+			return nil, fmt.Errorf("[items] 有空键")
+		}
 		s := d.Items[k] // base 的取值；没有就是零值
-		if v.Default != "" {
-			a, err := toolhub.ParseAction(v.Default)
-			if err != nil {
-				return nil, fmt.Errorf("[items] %s default：%w", k, err)
-			}
+		if a, err := parseAction("[items] "+k+" default", v.Default); err != nil {
+			return nil, err
+		} else if a != "" {
 			s.Default = a
+		}
+		if a, err := parseAction("[items] "+k+" outside", v.Outside); err != nil {
+			return nil, err
+		} else if a != "" {
+			s.Outside = a
 		}
 		if v.Level != "" {
 			s.Level = v.Level
@@ -279,24 +380,31 @@ func (r *Registry) Get(id Mode) (*ModeDef, bool) {
 	return d, ok
 }
 
-// List 全部档位：内置按固定顺序在前，自定义按名字排序。
+// List 全部档位：Builtins 按固定顺序在前，其余内置与自定义档位按名字排序。
 func (r *Registry) List() []*ModeDef {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var out []*ModeDef
+	fixed := map[Mode]bool{}
 	for _, id := range Builtins {
 		if d := r.defs[id]; d != nil {
 			out = append(out, d)
+			fixed[id] = true
 		}
 	}
-	var custom []*ModeDef
+	var rest []*ModeDef
 	for _, d := range r.defs {
-		if !d.Builtin {
-			custom = append(custom, d)
+		if !fixed[d.ID] {
+			rest = append(rest, d)
 		}
 	}
-	sort.Slice(custom, func(i, j int) bool { return custom[i].ID < custom[j].ID })
-	return append(out, custom...)
+	sort.Slice(rest, func(i, j int) bool {
+		if rest[i].Builtin != rest[j].Builtin {
+			return rest[i].Builtin
+		}
+		return rest[i].ID < rest[j].ID
+	})
+	return append(out, rest...)
 }
 
 // Refresh 自定义档位文件有增删改时重读，返回变化的档位名。重读失败保留旧定义并返回错误。
@@ -337,7 +445,9 @@ func (r *Registry) Refresh() ([]Mode, error) {
 	defer r.mu.Unlock()
 	var changed []Mode
 	for id, d := range r.defs {
-		if o := old[id]; o == nil || o.Source != d.Source || !oldStamps[d.Source].Equal(r.stamps[d.Source]) {
+		o := old[id]
+		if o == nil || o.Source != d.Source || !oldStamps[d.Source].Equal(r.stamps[d.Source]) ||
+			(d.Base != "" && !oldStamps[r.defs[d.Base].Source].Equal(r.stamps[r.defs[d.Base].Source])) {
 			changed = append(changed, id)
 		}
 	}
@@ -350,7 +460,8 @@ func (r *Registry) Refresh() ([]Mode, error) {
 	return changed, nil
 }
 
-// Copy 把档位 src 复制成 dir 下的 <dst>.toml：写 base = src 与完整的 [effects]、[sandbox] 表。返回文件路径。
+// Copy 把档位 src 复制成 dir 下的 <dst>.toml。src 没有 base 时新档位写 base = src；
+// src 自己有 base 时（只能继承一层）新档位继承 src 的 base，并原样写入 src 自己的取值。返回文件路径。
 func (r *Registry) Copy(src, dst Mode, dir string) (string, error) {
 	d, ok := r.Get(src)
 	if !ok {
@@ -365,19 +476,26 @@ func (r *Registry) Copy(src, dst Mode, dir string) (string, error) {
 	if dir == "" {
 		return "", fmt.Errorf("permission: 没有可写的档位目录")
 	}
+	base, own := src, map[string]ItemFile(nil)
+	if d.Base != "" {
+		base, own = d.Base, d.File.Items
+	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "name = %q\nbase = %q\ndescription = %q\n\n", string(dst), string(src), "复制自 "+d.Title)
-	b.WriteString("# 只写要覆盖的权限项；没写的项沿 base 继承（" + appid.Command("mode show") + " " + string(src) + " 看完整取值表）。\n[items]\n")
-	ids := make([]string, 0, len(d.Items))
-	for id := range d.Items {
+	fmt.Fprintf(&b, "name = %q\nbase = %q\ndescription = %q\n", string(dst), string(base), "复制自 "+d.Title)
+	if d.Base != "" && d.File.Default != "" {
+		fmt.Fprintf(&b, "default = %q\n", d.File.Default)
+	}
+	b.WriteString("\n# 只写要覆盖的权限项；没写的项沿 base 继承（" + appid.Command("mode list") + " 看全部档位）。\n[items]\n")
+	ids := make([]string, 0, len(own))
+	for id := range own {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
 	for _, id := range ids {
-		fmt.Fprintf(&b, "# %q = %s\n", id, itemLine(d.Items[id]))
+		fmt.Fprintf(&b, "%q = %s\n", id, ItemLine(own[id]))
 	}
 	b.WriteString("# \"shell.exec\"    = { default = \"ask\", allow = [\"go test:*\"], deny = [\"rm -rf:*\"] }\n")
-	b.WriteString("# \"web.fetch\"     = { default = \"ask\", allow = [\"pkg.go.dev\"] }\n")
+	b.WriteString("# \"fs.write\"      = { default = \"allow\", outside = \"ask\" }\n")
 	b.WriteString("# \"sandbox.level\" = { level = \"workspace-write\" }\n")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
@@ -395,7 +513,7 @@ func (r *Registry) Copy(src, dst Mode, dir string) (string, error) {
 	return p, nil
 }
 
-// builtinReg 只含内置档位的注册表（Policy.Def 为空时兜底）。
+// builtinReg 只含内核内置档位的注册表（Policy.Def 为空时兜底）。
 var builtinReg = sync.OnceValue(func() *Registry {
 	r, err := NewRegistry()
 	if err != nil {
@@ -409,19 +527,18 @@ func builtinDef(id Mode) *ModeDef {
 	return d
 }
 
-// itemLine 一项取值的 TOML 内联表写法（Copy 模板注释用）。
-func itemLine(s ItemSetting) string {
+// ItemLine 一项取值的 TOML 内联表写法（档位文件里的一行）。
+func ItemLine(v ItemFile) string {
 	var parts []string
-	if s.Default != "" {
-		parts = append(parts, fmt.Sprintf("default = %q", string(s.Default)))
-	}
-	if s.Level != "" {
-		parts = append(parts, fmt.Sprintf("level = %q", s.Level))
+	for _, kv := range [][2]string{{"default", v.Default}, {"outside", v.Outside}, {"level", v.Level}} {
+		if kv[1] != "" {
+			parts = append(parts, fmt.Sprintf("%s = %q", kv[0], kv[1]))
+		}
 	}
 	for _, g := range []struct {
 		k string
 		v []string
-	}{{"allow", s.Allow}, {"ask", s.Ask}, {"deny", s.Deny}} {
+	}{{"allow", v.Allow}, {"ask", v.Ask}, {"deny", v.Deny}} {
 		if len(g.v) > 0 {
 			q := make([]string, len(g.v))
 			for i, x := range g.v {

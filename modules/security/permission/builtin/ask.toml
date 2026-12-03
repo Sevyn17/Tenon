@@ -1,0 +1,15 @@
+# 内置档位（随程序发布，写死；格式同用户自定义档位，见 modes.go）。
+# 产品可经 service:permission.builtins 整套换成自己的一份（必须含 read-only / ask / workspace / full）。
+name = "Ask every time"
+description = "Read and search run directly; writes, commands, network and MCP ask every time"
+default = "ask"
+
+[items]
+"fs.read"       = { default = "allow" }
+"fs.write"      = { default = "ask" }
+"shell.exec"    = { default = "ask" }
+"shell.job"     = { default = "allow" }
+"web.fetch"     = { default = "ask" }
+"web.search"    = { default = "ask" }
+"mcp.*"         = { default = "ask" }
+"sandbox.level" = { level = "workspace-write" }

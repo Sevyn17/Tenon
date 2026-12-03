@@ -1,6 +1,6 @@
 package apphost
 
-// T-6 / T-7（Mortise docs/67）：WorkspaceManager 透传 DefaultAgent、StoreAgents、Agents：
+// T-6 / T-7（Mortise docs/67）：RuntimeManager 透传 DefaultAgent、StoreAgents、Agents：
 // 产品内置定义经内存来源进运行时，新建顶层会话绑定缺省定义；切换工作区后仍然生效。
 
 import (
@@ -13,7 +13,7 @@ import (
 	"github.com/Sevyn17/tenon/tenontest/cfgtest"
 )
 
-func TestWorkspaceManagerDefaultAgent(t *testing.T) {
+func TestRuntimeManagerDefaultAgent(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("TENON_HOME", home)
 	t.Setenv("TENON_BASE_URL", "")
@@ -23,7 +23,7 @@ func TestWorkspaceManagerDefaultAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
-	wm, err := OpenWorkspaceManager(WorkspaceOptions{Flags: Flags{Workdir: root, MaxSteps: -1},
+	wm, err := OpenRuntimeManager(ManagerOptions{Flags: Flags{Workdir: root, MaxSteps: -1},
 		RecentPath: filepath.Join(home, "recent.json"), DefaultAgent: "main",
 		Agents: []sessioncfg.Resolver{defs}})
 	if err != nil {

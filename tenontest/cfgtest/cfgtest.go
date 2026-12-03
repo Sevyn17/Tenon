@@ -93,17 +93,3 @@ type TB interface {
 	Helper()
 	Fatalf(format string, args ...any)
 }
-
-// Static 名字 → agent.toml 文本，解析成 sessioncfg.Static；解析失败即 Fatalf。
-func Static(t TB, defs map[string]string) sessioncfg.Static {
-	t.Helper()
-	out := sessioncfg.Static{}
-	for name, body := range defs {
-		c, err := Parse(name, body)
-		if err != nil {
-			t.Fatalf("%v", err)
-		}
-		out[name] = c
-	}
-	return out
-}

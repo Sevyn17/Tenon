@@ -25,9 +25,6 @@ func Resolve(root, p string) (string, error) {
 // Windows 上 filepath.Rel 按不区分大小写比较卷名与路径段。
 func Within(root, p string) bool { return wsfs.Within(filepath.Clean(root), filepath.Clean(p)) }
 
-// RealPath 解析绝对路径的真实位置（逐段跟随符号链接与 junction；不存在的尾部原样接上）。
-func RealPath(p string) (string, error) { return wsfs.RealPath(p) }
-
 // WriteAtomic 原子写文件：同目录临时文件 + rename，保留原文件权限，自动建父目录。
 func WriteAtomic(p string, data []byte) error { return wsfs.WriteAtomic(p, data) }
 

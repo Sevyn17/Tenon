@@ -34,10 +34,10 @@ func WithProfile(p *component.Profile) Option {
 
 // reserved 由别的选项管的服务键：用 WithService 设它们会和对应选项冲突。
 var reserved = map[string]string{
-	assemble.ServiceHost:       "（SDK 自己建宿主）",
-	assemble.ServiceUI:         "WithUI / WithProtocolUI",
-	assemble.ServiceDB:         "WithStore",
-	component.KeyLayers.Name(): "WithLayeredConfig",
+	assemble.ServiceHost:           "（SDK 自己建宿主）",
+	assemble.ServiceUI:             "WithUI / WithProtocolUI",
+	assemble.ServiceDB:             "WithStore",
+	component.KeyUserConfig.Name(): "WithUserConfig",
 }
 
 // WithService 给组件预置一项服务（装配时按服务键注入，产品把组件要的外部配置经这里交给组件）。

@@ -1,0 +1,15 @@
+# 内置档位（随程序发布，写死；格式同用户自定义档位，见 modes.go）。
+# 产品可经 service:permission.builtins 整套换成自己的一份（必须含 read-only / ask / workspace / full）。
+name = "Workspace"
+description = "Reads, writes and commands inside the session folder run directly; outside it, network and MCP ask"
+default = "ask"
+
+[items]
+"fs.read"       = { default = "allow" }
+"fs.write"      = { default = "allow", outside = "ask" }
+"shell.exec"    = { default = "allow", outside = "ask" }
+"shell.job"     = { default = "allow" }
+"web.fetch"     = { default = "ask" }
+"web.search"    = { default = "ask" }
+"mcp.*"         = { default = "ask" }
+"sandbox.level" = { level = "workspace-write" }

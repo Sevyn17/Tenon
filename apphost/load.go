@@ -20,10 +20,6 @@ import (
 //go:embed profile.toml
 var defaultProfileTOML string
 
-// DefaultProfileTOML 框架缺省的 base profile 原文（只写强制插件）。产品有自己的内置 profile 时
-// 经 Flags.BaseProfile / LoadProfiles 的 base 传入，代替它。
-func DefaultProfileTOML() string { return defaultProfileTOML }
-
 // Home 用户级目录：$<前缀>_HOME，缺省 ~/<数据目录>（应用身份见 tenon.SetAppID，缺省 $TENON_HOME、~/.tenon）；取不到返回空。
 func Home() string { return appid.Home() }
 

@@ -240,11 +240,9 @@ func (v *App) capabilities() []string {
 	if o.Models != nil {
 		out = append(out, "models")
 	}
-	if o.Workspaces != nil {
-		// reload（客户端改进 M3）：工作区管理器能在当前目录上重建运行时（workspace.reload）。CLI 没有管理器，不报。
-		if _, ok := o.Workspaces.(Reloader); ok {
-			out = append(out, "reload")
-		}
+	if o.Reloader != nil {
+		// reload（客户端改进 M3）：运行时管理器能重建运行时（workspace.reload）。CLI 没有管理器，不报。
+		out = append(out, "reload")
 	}
 	// 平台账号与按厂商管理的自定义模型（platform、providers 等）由产品扩展经 Extension.Capabilities 报（docs/61 T1、T2）。
 	if o.Followups != nil {
@@ -1610,8 +1608,8 @@ var reloadCancelWait = 5 * time.Second
 // 有回合在跑时返回 not_idle（details.sessions 列出会话）；force 时先取消这些回合再重建。新配置起不来、回到了原来的
 // 配置时返回 invalid，details.reverted = true（运行时照常可用）。成功后旧连接随后断开，客户端重连并重新 hello。
 func (v *App) WorkspaceReload(ctx context.Context, in wire.WorkspaceReloadArgs) (wire.WorkspaceReloadResult, error) {
-	rl, ok := v.o.Workspaces.(Reloader)
-	if v.o.Workspaces == nil || !ok {
+	rl := v.o.Reloader
+	if rl == nil {
 		return wire.WorkspaceReloadResult{}, Errorf(wire.CodeUnsupported, "this app does not support rebuilding the runtime (CLI: exit and run again)")
 	}
 	ids, err := v.runningIDs(ctx)
@@ -1911,7 +1909,7 @@ func jsonEqual(a, b any) bool {
 }
 
 // PluginsSet 改一层 profile 里某插件的开关与配置，按 if_revision 条件写，重启后生效。
-// 校验：插件已登记、配置键与类型合 Schema、强制插件不能停用、项目层不能设 Denied 的键、项目未受信时项目层不可写。
+// 校验：插件已登记、配置键与类型合 Schema、强制插件不能停用。
 // 写完按全部层重新合并一次，合并失败（如关掉了下层设成强制的插件）时还原文件并返回 invalid。
 func (v *App) PluginsSet(_ context.Context, in wire.PluginsSetArgs) (wire.PluginsSetResult, error) {
 	pr := v.o.Profiles

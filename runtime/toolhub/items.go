@@ -2,10 +2,10 @@ package toolhub
 
 // 权限项注册表（06 - 工具权限设计方案 §9.3）。
 //
-// 三层词汇：类别（Effect*，宿主写死，只用于给内置档位封顶）→ 权限项（插件注册工具时声明，
-// 宿主汇总成注册表，是判定与配置的单位）→ 取值（档位表给每项赋值，由权限插件解析）。
+// 两层词汇：权限项（插件注册工具时声明，宿主汇总成注册表，是判定与配置的单位）→ 取值（档位的规则表给每项赋值，
+// 由权限插件解析）。类别（Effect*）只用于界面分组。
 //
-// 工具管理器只负责注册表的结构与校验，不解释取值：档位、封顶表、判定顺序都在权限插件。
+// 工具管理器只负责注册表的结构与校验，不解释取值：档位与判定顺序都在权限插件。
 
 import (
 	"encoding/json"
@@ -61,7 +61,7 @@ type Item struct {
 	ID    string // "shell.exec"、"web.fetch"、"sandbox.level"
 	Title string // 面板显示名
 	Type  ItemType
-	Class string // 所属类别（Effect* 之一），权限插件据此查封顶表
+	Class string // 所属类别（Effect* 之一），界面按它分组
 	// Levels 仅 level 型：可取的级别，第一个为缺省。
 	Levels []string
 	// Bounded 仅 match 型：匹配是否构成边界。
@@ -72,10 +72,9 @@ type Item struct {
 	// 由声明该项的插件提供：shell 插件知道怎么把命令拆段、MCP 插件知道怎么从工具名取方法名，
 	// 权限插件不需要知道。
 	Subject func(tool string, args json.RawMessage) ([]string, error)
-	// Suggest 各内置档位的建议值，键是内置档位 id。缺某档位时由权限插件按封顶值回落。
-	Suggest map[string]ItemAction
-	// SuggestLevel 仅 level 型：各内置档位的建议级别，键是内置档位 id，取值须在 Levels 内。
-	SuggestLevel map[string]string
+	// Same 可空：档位规则表里没写本项时，借用另一项（id）的取值（缺省值与目录外取值，不借模式清单）。
+	// 只许一跳：被借的项自己不能再有 Same（权限插件装配期校验）。MCP 服务的 trust 用它（readonly → fs.read）。
+	Same string
 	// Owner 声明来源（插件名），`tenon mode show` 标注用；由注册方填写。
 	Owner string
 	// NoSessionAllow 仅 match 型、可空：哪些匹配对象永不能被“本次会话内都允许”生成的规则放行
@@ -83,7 +82,7 @@ type Item struct {
 	NoSessionAllow func(subject string) bool
 }
 
-// Validate 结构校验（不含封顶校验，那是权限插件的事）。
+// Validate 结构校验（Same 的一跳校验要看整个注册表，在权限插件里）。
 func (it Item) Validate() error {
 	if it.ID == "" {
 		return fmt.Errorf("toolhub: 权限项缺 ID")
@@ -110,53 +109,14 @@ func (it Item) Validate() error {
 	default:
 		return fmt.Errorf("toolhub: 权限项 %s 的类型 %q 非法（switch / match / level）", it.ID, it.Type)
 	}
-	for mode, a := range it.Suggest {
-		if a.Severity() < 0 {
-			return fmt.Errorf("toolhub: 权限项 %s 在档位 %s 的建议值 %q 非法", it.ID, mode, a)
-		}
-	}
-	for mode, lv := range it.SuggestLevel {
-		if it.Type != ItemLevel {
-			return fmt.Errorf("toolhub: 权限项 %s 不是 level 型，不应带 SuggestLevel", it.ID)
-		}
-		if !hasLevel(it.Levels, lv) {
-			return fmt.Errorf("toolhub: 权限项 %s 在档位 %s 的建议级别 %q 不在 Levels 内", it.ID, mode, lv)
-		}
+	if it.Same == it.ID && it.Same != "" {
+		return fmt.Errorf("toolhub: 权限项 %s 的 Same 不能是自己", it.ID)
 	}
 	return nil
 }
 
 // NeedsLevel 该项的取值是不是「级别」而不是「动作」（switch / match 用动作，level 用级别）。
-//
-// 2026-11-12（M2）：原来调用方到处写 `it.Type == ItemLevel` 来选字段，
-// 与 `Item.Validate()` 里那 4 条「不应带 / 必须提供」检查是同源问题——
-// 一个 Type 决定哪些字段有意义。把判断收进这里，调用方只问语义，不再问类型。
 func (it Item) NeedsLevel() bool { return it.Type == ItemLevel }
-
-// DefaultLevel 该型在没写值时的建议级别（level 型：插件建议 → 第一个级别；其它型返回空）。
-//
-// 把「按型回落」的逻辑收进类型自身，`eval.ItemValue` 里那个三重取反条件就消失了。
-func (it Item) DefaultLevel(mode string) string {
-	if it.Type != ItemLevel {
-		return ""
-	}
-	if lv, ok := it.SuggestLevel[mode]; ok {
-		return lv
-	}
-	if len(it.Levels) > 0 {
-		return it.Levels[0]
-	}
-	return ""
-}
-
-func hasLevel(levels []string, v string) bool {
-	for _, l := range levels {
-		if l == v {
-			return true
-		}
-	}
-	return false
-}
 
 func validClass(c string) bool {
 	for _, e := range Effects {

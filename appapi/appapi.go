@@ -46,8 +46,8 @@ type Options struct {
 	Artifacts toolhub.Artifacts
 	// Models 可选模型（models.list、session.settings {model}）；nil = 不能换模型。
 	Models Models
-	// Workspaces 运行时管理器（最近目录、workspace.reload）；nil = 不能重建（CLI）。
-	Workspaces Workspaces
+	// Reloader 运行时管理器（workspace.reload）；nil = 不能重建（CLI）。
+	Reloader Reloader
 	// Profiles 可写的 profile 层（plugins.set）；nil = 只读（plugins.set 返回 unsupported）。
 	Profiles Profiles
 	// Followups 生成建议追问（session.followups）；nil = 不提供。

@@ -30,24 +30,12 @@ func Items() []toolhub.Item {
 			Class:   toolhub.EffectNetwork,
 			Bounded: true,
 			Subject: fetchSubjects,
-			Suggest: map[string]toolhub.ItemAction{
-				"read-only": toolhub.ActionAsk,
-				"ask":       toolhub.ActionAsk,
-				"workspace": toolhub.ActionAsk,
-				"full":      toolhub.ActionAllow,
-			},
 		},
 		{
 			ID:    ItemSearch,
 			Title: "搜索网页",
 			Type:  toolhub.ItemSwitch,
 			Class: toolhub.EffectNetwork,
-			Suggest: map[string]toolhub.ItemAction{
-				"read-only": toolhub.ActionAsk,
-				"ask":       toolhub.ActionAsk,
-				"workspace": toolhub.ActionAsk,
-				"full":      toolhub.ActionAllow,
-			},
 		},
 	}
 }

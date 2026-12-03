@@ -112,15 +112,6 @@ func lookup(name string) (Factory, bool) {
 	return f, ok
 }
 
-// Instantiate 实例化一个已登记的插件（应用预设按名字取内置组件用）；未登记返回 false。
-func Instantiate(name string) (Component, bool) {
-	f, ok := lookup(name)
-	if !ok {
-		return nil, false
-	}
-	return f(), true
-}
-
 // —— 装配期上下文 ——//
 
 // Registrar 插件 Setup 时拿到的登记入口。

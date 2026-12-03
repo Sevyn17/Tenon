@@ -45,13 +45,12 @@ type Server struct {
 	URL     string            `toml:"url"`
 	Headers map[string]string `toml:"headers"`
 	Timeout int               `toml:"timeout"` // 秒；0 = 60
-	// Trust 对本服务工具的信任："ask"（缺省，按档位 external 效果）/ "readonly"（按读）/ "trusted"（按写工作区）。
+	// Trust 对本服务工具的信任："ask"（缺省，按档位里的 mcp.* 规则）/ "readonly"（同 fs.read 的取值）/ "trusted"（同 fs.write 的取值）。
 	Trust string `toml:"trust"`
 	// Sandbox stdio 子进程的沙箱：read-only / workspace-write / danger-full-access；空 = 缺省档位的 [sandbox]。
 	Sandbox string `toml:"sandbox"`
-	// Scope 实例能共享到的范围（docs/50 5.1）：global = 所有工作区共用一份，切换工作区不重启；
-	// workspace（缺省）= 每个工作区各起一份，stdio 服务的工作目录缺省为项目根。
-	// 只有用户级定义（~/.<应用>/mcp.toml、用户级插件包）能写 global；项目定义一律按工作区。
+	// Scope 实例范围：只有 global（所有会话共用一份进程，Mortise docs/89 §1.6）；空 = global。
+	// 旧写法 workspace 报错。
 	Scope string `toml:"scope"`
 	// Source 定义来源：user / project / package:<包名> / config（-config 显式文件）。由插件填，不从文件读。
 	Source string `toml:"-"`
@@ -124,7 +123,9 @@ func checkServers(ss []Server) error {
 			}
 		}
 		switch s.Scope {
-		case "", ScopeGlobal, legacyScopeWorkspace: // 旧值 workspace 照常读入，装配时按全局处理（placeServers）
+		case "", ScopeGlobal:
+		case legacyScopeWorkspace:
+			return fmt.Errorf("服务 %s 的 scope = \"workspace\" 已不支持（MCP 实例只有全局一种）：删掉这一行或改成 \"global\"", s.Name)
 		default:
 			return fmt.Errorf("服务 %s 的 scope %q 不合法（只有 global）", s.Name, s.Scope)
 		}
@@ -135,7 +136,7 @@ func checkServers(ss []Server) error {
 // ScopeGlobal 实例范围（Server.Scope）：只有全局一种，所有会话共用一份进程（Mortise docs/89 §1.6）。
 const ScopeGlobal = "global"
 
-// legacyScopeWorkspace 旧配置里的按工作区范围：读入时不报错，装配时按全局处理。
+// legacyScopeWorkspace 旧配置里的按工作区范围：读到即报错（Mortise docs/89 K10）。
 const legacyScopeWorkspace = "workspace"
 
 // 定义来源（Server.Source）。
@@ -183,13 +184,9 @@ type RemoteTool struct {
 	Description string          `json:"description"`
 	InputSchema json.RawMessage `json:"inputSchema"`
 	Annotations struct {
-		ReadOnlyHint    *bool `json:"readOnlyHint"`
-		DestructiveHint *bool `json:"destructiveHint"`
+		ReadOnlyHint *bool `json:"readOnlyHint"`
 	} `json:"annotations"`
 }
-
-// AttrDestructive 与权限插件约定的属性名：服务端声明工具有破坏性。
-const AttrDestructive = "destructive"
 
 // Client 一个服务的连接。
 type Client struct {
@@ -405,9 +402,7 @@ func (c *Client) Tools(remote []RemoteTool) []*toolhub.Tool {
 		if risk != toolhub.Read {
 			attrs[toolhub.AttrMayWrite] = true // 进程外执行，可能改工作区任意文件（检查点扫描用）
 		}
-		if h := rt.Annotations.DestructiveHint; h != nil && *h && c.Server.Trust != TrustReadonly {
-			attrs[AttrDestructive] = true
-		}
+
 		// 只读工具断线后可以安全重发（2026-11-04 审查 P1-8：原先所有调用都重连重发）。
 		readOnly := c.Server.Trust == TrustReadonly || (rt.Annotations.ReadOnlyHint != nil && *rt.Annotations.ReadOnlyHint)
 		out = append(out, &toolhub.Tool{
@@ -523,10 +518,6 @@ func renderResult(res json.RawMessage, put func(mime string, data []byte) (sessi
 
 // scrubEnv 去掉名字像密钥的环境变量、TENON_* 与应用前缀的变量（DSH 同规则）。
 var secretName = regexp.MustCompile(`(?i)KEY|PASSWORD|SECRET|TOKEN`)
-
-func scrubEnv(environ []string, extra map[string]string) []string {
-	return scrubEnvWith(environ, extra, os.ExpandEnv)
-}
 
 // scrubEnvWith 同 scrubEnv，extra 的值用 expand 展开（插件包来源传原样函数）。
 func scrubEnvWith(environ []string, extra map[string]string, expand func(string) string) []string {

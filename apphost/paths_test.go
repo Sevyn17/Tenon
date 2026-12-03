@@ -33,7 +33,7 @@ func TestPathsDefaultsAndOverride(t *testing.T) {
 		t.Fatalf("没设的项应保持缺省：%+v", got)
 	}
 	if recentFile(filepath.Join(o, "x.json")) != filepath.Join(o, "x.json") {
-		t.Fatal("WorkspaceOptions.RecentPath 应优先")
+		t.Fatal("ManagerOptions.RecentPath 应优先")
 	}
 
 	SetPaths(Paths{})

@@ -1,6 +1,6 @@
 package apphost
 
-// M11 验收（docs/50 5.1，配置T14）：MCP 经统一资源管理器分配实例，走真实的 OpenWorkspaceManager。
+// M11 验收（docs/50 5.1，配置T14）：MCP 经统一资源管理器分配实例，走真实的 OpenRuntimeManager。
 // 假 stdio MCP 服务就是本测试二进制自己（TestMain 见 FAKE_MCP=1 时当服务跑），每次启动往 FAKE_PID_FILE 追加一行 pid。
 
 import (
@@ -85,7 +85,7 @@ func starts(t *testing.T, pidFile string) int {
 }
 
 // mcpTools 当前工作区会话能看到的 MCP 工具名。
-func mcpTools(t *testing.T, wm *WorkspaceManager) []string {
+func mcpTools(t *testing.T, wm *RuntimeManager) []string {
 	t.Helper()
 	c, err := assemble.Collect(wm.Current().Runtime.App.Internals().Assembly)
 	if err != nil {
@@ -103,7 +103,7 @@ func mcpTools(t *testing.T, wm *WorkspaceManager) []string {
 	return out
 }
 
-func mcpService(t *testing.T, wm *WorkspaceManager) *mcp.ServiceAPI {
+func mcpService(t *testing.T, wm *RuntimeManager) *mcp.ServiceAPI {
 	t.Helper()
 	v, ok := wm.Current().Runtime.App.Internals().Assembly.Value(mcp.Service)
 	if !ok {
@@ -148,9 +148,9 @@ func newMCPEnv(t *testing.T, userTOML string) *mcpEnv {
 	return e
 }
 
-func (e *mcpEnv) open(t *testing.T, idle time.Duration) *WorkspaceManager {
+func (e *mcpEnv) open(t *testing.T, idle time.Duration) *RuntimeManager {
 	t.Helper()
-	wm, err := OpenWorkspaceManager(WorkspaceOptions{Flags: Flags{Workdir: e.a, Profile: e.profile, Yes: true, MaxSteps: -1},
+	wm, err := OpenRuntimeManager(ManagerOptions{Flags: Flags{Workdir: e.a, Profile: e.profile, Yes: true, MaxSteps: -1},
 		RecentPath: filepath.Join(e.home, "recent.json"), ResourceIdle: idle})
 	if err != nil {
 		t.Fatal(err)
@@ -159,7 +159,7 @@ func (e *mcpEnv) open(t *testing.T, idle time.Duration) *WorkspaceManager {
 	return wm
 }
 
-func instancesOf(wm *WorkspaceManager, id string) (n, refs int) {
+func instancesOf(wm *RuntimeManager, id string) (n, refs int) {
 	for _, in := range wm.Resources().List() {
 		if in.Key.Kind == mcp.ResourceKind && in.Name == id {
 			n++
@@ -169,14 +169,14 @@ func instancesOf(wm *WorkspaceManager, id string) (n, refs int) {
 	return
 }
 
-// MCP 实例只有全局一种（Mortise docs/89 §1.6）：重建运行时，服务进程都不重启（K9 起没有工作区切换）（启动次数不变、同一个实例）。
-// 旧配置里的 scope = "workspace" 按全局处理。
-func TestMCPGlobalSurvivesSwitch(t *testing.T) {
+// MCP 实例只有全局一种（Mortise docs/89 §1.6）：重建运行时，服务进程都不重启（启动次数不变、同一个实例）。
+// 不写 scope 也是全局（旧的 scope = "workspace" 报错，见 mcp 包的测试）。
+func TestMCPGlobalSurvivesRebuild(t *testing.T) {
 	pidsG := filepath.Join(t.TempDir(), "g")
 	pidsW := filepath.Join(t.TempDir(), "w")
 	e := newMCPEnv(t, "")
 	if err := os.WriteFile(filepath.Join(e.home, "mcp.toml"),
-		[]byte(fakeServerTOML(t, "g", "global", pidsG)+fakeServerTOML(t, "w", "workspace", pidsW)), 0o644); err != nil {
+		[]byte(fakeServerTOML(t, "g", "global", pidsG)+fakeServerTOML(t, "w", "", pidsW)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	wm := e.open(t, time.Hour)

@@ -90,12 +90,6 @@ var reservedRoots = []string{
 // 只有这两个根允许不带命名空间。冻结：不要再加。
 var legacyRoots = []string{"platform.", "models.providers.", "changes.", "skills.", "mcp.", "packages.", "mode."}
 
-// ReservedRoots tenon 保留的命令根（只读副本，产品自己的一致性测试用）。
-func ReservedRoots() []string { return slices.Clone(reservedRoots) }
-
-// LegacyRoots 冻结的历史产品根（只读副本）。
-func LegacyRoots() []string { return slices.Clone(legacyRoots) }
-
 func hasRoot(name, root string) bool {
 	if strings.HasSuffix(root, ".") || root == "interaction" {
 		return strings.HasPrefix(name, root)
@@ -320,22 +314,19 @@ func (c *Conn) watchExt(sub *bus.Sub) {
 
 // —— 重建 ——
 
-// CanRebuild 能否在当前目录上重建运行时（有能重建的工作区管理器；CLI 没有）。Rebuild 在不能时什么也不做。
-func (a *App) CanRebuild() bool {
-	_, ok := a.o.Workspaces.(Reloader)
-	return a.o.Workspaces != nil && ok
-}
+// CanRebuild 能否重建运行时（有运行时管理器；CLI 没有）。Rebuild 在不能时什么也不做。
+func (a *App) CanRebuild() bool { return a.o.Reloader != nil }
 
 // Rebuild 产品命令改了运行时依赖的配置后重建运行时（复用 mcp / providers 的「先写、判空闲、重建、失败回滚」）。
 // 调用方先写好磁盘，再调 Rebuild；undo 把磁盘改回（可空）。
-//   - 没有能重建的工作区管理器（CLI）：什么也不做，返回 nil（下次运行生效）。
+//   - 没有运行时管理器（CLI）：什么也不做，返回 nil（下次运行生效）。
 //   - 有回合在跑且没带 force：调 undo，返回 not_idle（details.running / sessions）；带 force 先取消再重建。
 //   - 重建失败：调 undo；回到了原配置返回 invalid（details.reverted = true），否则 internal。
 //
 // 成功后本 App 已被新 App 替换（旧连接随后断开）。
 func (a *App) Rebuild(ctx context.Context, force bool, undo func() error) error {
-	rl, ok := a.o.Workspaces.(Reloader)
-	if a.o.Workspaces == nil || !ok {
+	rl := a.o.Reloader
+	if rl == nil {
 		return nil
 	}
 	fail := func(e *Error) error {

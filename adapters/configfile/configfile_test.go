@@ -24,14 +24,14 @@ func TestUserLayerOnly(t *testing.T) {
 	home := t.TempDir()
 	write(t, home, "hooks.toml", "[[hook]]\nevent = \"stop\"\ncommand = \"u\"\n")
 
-	layers, err := New(home).Layers(context.Background())
+	files, err := New(home).Load(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(layers) != 1 || layers[0].Origin != component.OriginUser {
-		t.Fatalf("应只有一层用户层：%+v", layers)
+	if files.Where != home {
+		t.Fatalf("Where 应是用户目录：%+v", files)
 	}
-	if layers[0].File("hooks") == nil || layers[0].File("permissions") != nil {
+	if files.File("hooks") == nil || files.File("permissions") != nil {
 		t.Fatal("用户层应只有 hooks")
 	}
 	// 往返解码应还原成组件认得的结构。
@@ -41,7 +41,7 @@ func TestUserLayerOnly(t *testing.T) {
 			Command string `toml:"command"`
 		} `toml:"hook"`
 	}
-	if err := component.DecodeValue(layers[0].File("hooks"), &decoded); err != nil {
+	if err := component.DecodeValue(files.File("hooks"), &decoded); err != nil {
 		t.Fatal(err)
 	}
 	if len(decoded.Hook) != 1 || decoded.Hook[0].Command != "u" {
@@ -50,22 +50,22 @@ func TestUserLayerOnly(t *testing.T) {
 }
 
 func TestMissingFilesAreAbsent(t *testing.T) {
-	layers, err := New(t.TempDir()).Layers(context.Background())
+	files, err := New(t.TempDir()).Load(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(layers) != 0 {
-		t.Fatalf("没有配置文件时不应有层，得 %d", len(layers))
+	if len(files.Values) != 0 {
+		t.Fatalf("没有配置文件时不应有值，得 %v", files.Values)
 	}
-	if layers, err := New("").Layers(context.Background()); err != nil || len(layers) != 0 {
-		t.Fatalf("没有用户目录时不应有层：%v %v", layers, err)
+	if files, err := New("").Load(context.Background()); err != nil || len(files.Values) != 0 {
+		t.Fatalf("没有用户目录时不应有值：%v %v", files, err)
 	}
 }
 
 func TestBadFileReportsPath(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, "mcp.toml", "[[server]\n")
-	if _, err := New(dir).Layers(context.Background()); err == nil {
+	if _, err := New(dir).Load(context.Background()); err == nil {
 		t.Fatal("语法错误应报错")
 	}
 }

@@ -1,6 +1,6 @@
 package apphost
 
-// 用户级文件位置与「受信项目也不能设的键」由宿主注入（docs 底座边界 T4）。
+// 用户级文件位置与「配置层不能设的键」由宿主注入（docs 底座边界 T4）。
 // 都是进程级设置，与 tenon.SetAppID 一样在装配前调用；不调用时一切照旧：
 // 文件都在用户级目录（Home）下、名字不变，禁设名单只有框架自己的 models.base_url / catalog。
 
@@ -15,7 +15,7 @@ import (
 // Paths 用户级文件与目录的位置。空字段 = 缺省 <Home>/<缺省名>（workspaces.json、skills.toml、
 // mcp-enabled.toml、plugins-enabled.toml、modes/、permissions.toml）。值应是绝对路径。
 type Paths struct {
-	Recent         string // 最近工作区（WorkspaceOptions.RecentPath 非空时以它为准）
+	Recent         string // 最近工作区（ManagerOptions.RecentPath 非空时以它为准）
 	Skills         string // 技能启停记录
 	MCPEnabled     string // MCP 服务启用记录
 	PluginsEnabled string // 插件包启停记录
@@ -49,15 +49,15 @@ func CurrentPaths() Paths {
 
 var (
 	deniedMu sync.RWMutex
-	// projectDenied 受信项目也不能设的键（端点 / 凭据 / 存储位置）。产品配置层（Contrib.Layers）同样不能设，见 LoadProfiles。
+	// projectDenied 产品配置层（Contrib.Layers）与插件包不能设的键（端点 / 凭据 / 存储位置），见 LoadProfiles。
 	// 框架只登记自己的 models；产品插件（存储、网关等）经 DenyProjectKeys 自己登记。
 	projectDenied = map[string][]string{
 		"models": {"base_url", "catalog"},
 	}
 )
 
-// DenyProjectKeys 登记插件 plugin 的配置键 keys：受信项目的 profile、插件包都不能设（读的时候剥离并提示，
-// plugins.set 写项目层被拒）。用于端点、凭据、存储位置这类键。可多次调用，键去重追加；通常在插件包的 init 里调。
+// DenyProjectKeys 登记插件 plugin 的配置键 keys：产品配置层、插件包都不能设（读的时候剥离并提示）。
+// 用于端点、凭据、存储位置这类键。可多次调用，键去重追加；通常在插件包的 init 里调。
 func DenyProjectKeys(plugin string, keys ...string) {
 	if plugin == "" || len(keys) == 0 {
 		return

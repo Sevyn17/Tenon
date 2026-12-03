@@ -70,7 +70,7 @@ type Profiles interface {
 	Edit(scope string, e component.PluginEdit, ifRevision *string) (string, error)
 	// Reload 按磁盘上的文件重新合并（重启后的样子）。
 	Reload() (*component.Profile, error)
-	// Denied 项目层不能设的键。
+	// Denied 产品配置层、插件包不能设的键（端点 / 凭据 / 存储位置）。
 	Denied() map[string][]string
 }
 
@@ -80,15 +80,10 @@ type Models interface {
 	Check(id string) error
 }
 
-// Workspaces 应用层的运行时管理器（Mortise docs/89 K9：没有工作区切换，一套运行时服务所有目录的会话）。List 是最近打开的目录（菜单用）；
-type Workspaces interface {
-	List() []wire.WorkspaceInfo
-}
-
-// Reloader Workspaces 的可选扩展（workspace.reload，客户端改进 M3）：在当前目录上重建运行时，重读 profile、
-// 插件包和插件读的外部配置（自定义模型、登录令牌等）。先关旧的再开新的，换上后调用方断开旧连接。
-// 新配置起不来时回到上一次成功的配置，返回 *ReloadReverted；回也回不去时返回别的错误，这时没有当前工作区。
-// 实现了它，hello 才报 reload 能力（CLI 没有工作区管理器，不报）。
+// Reloader 应用层的运行时管理器（workspace.reload，客户端改进 M3；Mortise docs/89 K9：一套运行时服务所有目录的会话）：
+// 在启动目录上重建运行时，重读 profile、插件包和插件读的外部配置（自定义模型、登录令牌等）。先关旧的再开新的，
+// 换上后调用方断开旧连接。新配置起不来时回到上一次成功的配置，返回 *ReloadReverted；回也回不去时返回别的错误，
+// 这时没有当前运行时。给了它，hello 才报 reload 能力（CLI 没有运行时管理器，不报）。
 type Reloader interface {
 	Reload(ctx context.Context) (wire.WorkspaceInfo, error)
 }

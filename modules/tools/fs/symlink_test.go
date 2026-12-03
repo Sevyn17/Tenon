@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/Sevyn17/tenon/runtime/session"
-	"github.com/Sevyn17/tenon/runtime/toolhub"
 )
 
 // link 在工作目录里建一个指向 target 的目录链接：Unix 用符号链接，Windows 用 junction
@@ -41,11 +40,6 @@ func TestFileToolsFollowLink(t *testing.T) {
 	if o := callFileTool(t, WriteFile(root), `{"path":"sub/new.txt","content":"ok"}`); o.Status != session.ToolOK {
 		t.Fatalf("工作目录内写新文件应成功：%s", outText(o))
 	}
-}
-
-// fileReaders 按 path 参数读文件内容的工具。
-func fileReaders(root string) []*toolhub.Tool {
-	return []*toolhub.Tool{ReadFile(root), Grep(root), Edit(root)}
 }
 
 // 工作目录本身经链接打开（常见：用户把项目放在链接目录下）时，目录内的操作照常。

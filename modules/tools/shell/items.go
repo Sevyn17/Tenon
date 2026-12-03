@@ -38,26 +38,13 @@ func Items() []toolhub.Item {
 			Subject: execSubjects,
 			// 停止线：启动器类命令的前缀规则等于放行任意程序，“本次会话内都允许”不为它们生成规则。
 			NoSessionAllow: Launcher,
-			Suggest: map[string]toolhub.ItemAction{
-				"read-only": toolhub.ActionAsk,
-				"ask":       toolhub.ActionAsk,
-				"workspace": toolhub.ActionAllow,
-				"full":      toolhub.ActionAllow,
-			},
 		},
 		{
 			ID:    ItemJob,
 			Title: "管理后台任务",
 			Type:  toolhub.ItemSwitch,
-			// 只读取 / 终止本进程已起的 job（起 job 本身已经过 shell.exec 判定），不引入新行为，
-			// 按读类封顶；若归 exec 类，只读与询问档会被封顶为 ask，读输出也要逐次确认。
+			// 只读取 / 终止本进程已起的 job（起 job 本身已经过 shell.exec 判定），不引入新行为，归读类。
 			Class: toolhub.EffectRead,
-			Suggest: map[string]toolhub.ItemAction{
-				"read-only": toolhub.ActionAllow,
-				"ask":       toolhub.ActionAllow,
-				"workspace": toolhub.ActionAllow,
-				"full":      toolhub.ActionAllow,
-			},
 		},
 	}
 }

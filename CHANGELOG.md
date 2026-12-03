@@ -8,6 +8,27 @@
 
 ---
 
+## [未发版] - 2026-12-03（内核精简 K10：Mortise docs/89）
+
+### 破坏性变更
+
+- 权限：内置 4 档（read-only / ask / workspace / full）改为随程序发布的 TOML（`modules/security/permission/builtin/*.toml`，go:embed），格式同用户档位。
+  `[items]` 键可写通配（`"mcp.*"`），精确键 > 最长通配 > 档位 `default`；新增 `outside` 取值（路径在会话工作目录外或会话没有目录时，与 `default` 取更严），替代 K9 的目录外特判。
+  `base` 只许继承一层。产品可经可选服务 `service:permission.builtins`（`fs.FS`）整套替换内置档位，没提供用内核自带的。
+- 删除封顶表 `caps.go`、`toolhub.Item` 的 `Suggest` / `SuggestLevel` / `DefaultLevel` 与回落链；删除不可信输入降级与 MCP `destructiveHint` 降级
+  （`toolhub.ReasonDetail.Untrusted`、`wire.ApprovalDetail.untrusted` 一并删除）。MCP 缺省询问写进内置档位 `"mcp.*" = ask`；
+  `trust = readonly / trusted` 改为权限项 `Same` 跟随 `fs.read` / `fs.write`，只许一跳，目标项自己也有 `Same` 时启动报错。
+- read-only 档位 `shell.exec = deny`（Mortise docs/89 §12.3b）。
+- apphost 改名：`WorkspaceManager` → `RuntimeManager`、`WorkspaceOptions` → `ManagerOptions`、`Workspace` → `Running`、`OnSwitch` → `OnRebuild`、`ErrNoWorkspace` → `ErrNoRuntime`。
+  删除 `appapi.Workspaces` 接口（Options 只留 `Reloader`）。
+- resmgr 删除 `ScopeWorkspace` 与 `Owner.Workspace` / `Key.Workspace`，空范围即 global，写 `"workspace"` 报错。
+- 部署期配置只剩用户层一层：`component.UserConfig`，`tenon.WithLayeredConfig` → `tenon.WithUserConfig`；hooks 去掉按来源层脱敏。
+- mcp.toml 的 `scope = "workspace"` 由忽略改为报错。
+
+### 删除
+
+- 两仓合并调用面上无人调用的导出 / 未导出函数（deadcode 核对）。
+
 ## [未发版] - 2026-11-22（按需导入与委派参数：Mortise docs/62 K6、K5）
 
 ### 破坏性变更（K6：`tenon/std` 套装与按需导入）

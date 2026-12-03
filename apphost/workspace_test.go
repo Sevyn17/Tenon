@@ -46,7 +46,7 @@ func TestRecentWorkspaces(t *testing.T) {
 func TestRecentWorkspacesRemember(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "sub", "workspaces.json") // 目录不存在时 remember 自己建
-	m := &WorkspaceManager{o: WorkspaceOptions{RecentPath: p}}
+	m := &RuntimeManager{o: ManagerOptions{RecentPath: p}}
 	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
 	m.remember(a)
 	m.remember(b)

@@ -21,7 +21,7 @@ func TestDecisionDetail(t *testing.T) {
 		t.Fatalf("确认应带结构化原因与文本兜底：%+v", d)
 	}
 	x := d.Detail
-	if x.Mode != string(Ask) || !x.ModeBuiltin || x.Item != "t.write_file" || x.Action != string(AskUser) {
+	if x.Mode != string(Ask) || !x.ModeBuiltin || x.Item != "fs.write" || x.Action != string(AskUser) {
 		t.Fatalf("结构化原因字段不对：%+v", x)
 	}
 	// 智能体上限更严：detail 标出上限档位

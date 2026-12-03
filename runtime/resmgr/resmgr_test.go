@@ -41,7 +41,7 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-var wsA, wsB = Owner{Workspace: "a"}, Owner{Workspace: "b"}
+var wsA, wsB = Owner{Session: "a"}, Owner{Session: "b"}
 
 func TestSameKeyReused(t *testing.T) {
 	m := New(Options{Idle: time.Hour})
@@ -59,7 +59,7 @@ func TestSameKeyReused(t *testing.T) {
 	if c.opens.Load() != 1 || l1.Value() != l2.Value() {
 		t.Fatalf("同键应复用：opens=%d %v %v", c.opens.Load(), l1.Value(), l2.Value())
 	}
-	if ls := m.List(); len(ls) != 1 || ls[0].Refs != 2 || ls[0].Key.Scope != ScopeWorkspace || ls[0].Key.Tenant != LocalTenant {
+	if ls := m.List(); len(ls) != 1 || ls[0].Refs != 2 || ls[0].Key.Scope != ScopeGlobal || ls[0].Key.Tenant != "" {
 		t.Fatalf("List = %+v", ls)
 	}
 	l1.Release()
@@ -69,33 +69,32 @@ func TestSameKeyReused(t *testing.T) {
 	}
 }
 
-func TestWorkspaceScopePerWorkspace(t *testing.T) {
+func TestSessionScopePerSession(t *testing.T) {
 	m := New(Options{Idle: time.Hour})
 	defer m.Close()
 	c := &counter{}
-	d := c.def("x", ScopeWorkspace)
+	d := c.def("x", ScopeSession)
 	la, _ := m.Acquire(context.Background(), d, wsA)
 	lb, _ := m.Acquire(context.Background(), d, wsB)
 	if c.opens.Load() != 2 || la.Value() == lb.Value() {
-		t.Fatalf("不同工作区应各一份：opens=%d", c.opens.Load())
+		t.Fatalf("不同会话应各一份：opens=%d", c.opens.Load())
 	}
-	if ls := m.List(); len(ls) != 2 || ls[0].Key.Workspace != "a" || ls[1].Key.Workspace != "b" {
+	if ls := m.List(); len(ls) != 2 || ls[0].Key.Session != "a" || ls[1].Key.Session != "b" {
 		t.Fatalf("List = %+v", ls)
 	}
 }
-
 func TestGlobalScopeShared(t *testing.T) {
 	m := New(Options{Idle: time.Hour})
 	defer m.Close()
 	c := &counter{}
 	d := c.def("g", ScopeGlobal)
 	la, _ := m.Acquire(context.Background(), d, wsA)
-	lb, _ := m.Acquire(context.Background(), d, Owner{Workspace: "b", Tenant: "t2"})
+	lb, _ := m.Acquire(context.Background(), d, Owner{Session: "b", Tenant: "t2"})
 	if c.opens.Load() != 1 || la.Value() != lb.Value() {
-		t.Fatalf("全局范围应跨工作区共用：opens=%d", c.opens.Load())
+		t.Fatalf("全局范围应跨会话共用：opens=%d", c.opens.Load())
 	}
-	if k := la.Key(); k.Workspace != "" || k.Tenant != "" {
-		t.Fatalf("全局键不应带工作区 / 租户：%+v", k)
+	if k := la.Key(); k.Session != "" || k.Tenant != "" {
+		t.Fatalf("全局键不应带会话 / 租户：%+v", k)
 	}
 }
 
@@ -106,19 +105,21 @@ func TestTenantAndSessionScope(t *testing.T) {
 	dt := c.def("t", ScopeTenant)
 	m.Acquire(context.Background(), dt, wsA)
 	m.Acquire(context.Background(), dt, wsB) // 同租户 local：共用
-	m.Acquire(context.Background(), dt, Owner{Tenant: "other", Workspace: "a"})
+	m.Acquire(context.Background(), dt, Owner{Tenant: "other", Session: "a"})
 	if n := c.opens.Load(); n != 2 {
 		t.Fatalf("租户范围：opens=%d，应 2", n)
 	}
 	ds := (&counter{}).def("s", ScopeSession)
-	if _, err := m.Acquire(context.Background(), ds, wsA); err == nil {
+	if _, err := m.Acquire(context.Background(), ds, Owner{}); err == nil {
 		t.Fatal("会话范围没有会话应报错")
 	}
-	if _, err := m.Acquire(context.Background(), (&counter{}).def("w", ""), Owner{}); err == nil {
-		t.Fatal("工作区范围没有工作区应报错")
+	for _, bad := range []string{"bogus", "workspace"} { // 按工作区的范围已删（docs/89 K10）
+		if _, err := ParseScope(bad); err == nil {
+			t.Fatalf("范围 %q 应报错", bad)
+		}
 	}
-	if _, err := ParseScope("bogus"); err == nil {
-		t.Fatal("非法范围应报错")
+	if sc, err := ParseScope(""); err != nil || sc != ScopeGlobal {
+		t.Fatalf("空范围应为全局：%s %v", sc, err)
 	}
 }
 
@@ -205,7 +206,7 @@ func TestBoundCloseReleases(t *testing.T) {
 	c := &counter{}
 	ba, bb := m.Bind(wsA), m.Bind(wsB)
 	g := c.def("g", ScopeGlobal)
-	w := c.def("w", ScopeWorkspace)
+	w := c.def("w", ScopeSession)
 	for _, b := range []*Bound{ba, bb} {
 		if _, err := b.Acquire(context.Background(), g); err != nil {
 			t.Fatal(err)
@@ -214,14 +215,14 @@ func TestBoundCloseReleases(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if c.opens.Load() != 3 { // g 一份，w 两份
+	if c.opens.Load() != 3 { // g 一份，w 按会话两份
 		t.Fatalf("opens=%d", c.opens.Load())
 	}
 	ba.Close()
 	if _, err := ba.Acquire(context.Background(), g); !errors.Is(err, ErrClosed) {
 		t.Fatalf("关了的视图应报 ErrClosed，得 %v", err)
 	}
-	waitFor(t, "A 的工作区实例回收", func() bool { return c.closes.Load() == 1 })
+	waitFor(t, "A 的会话实例回收", func() bool { return c.closes.Load() == 1 })
 	ls := m.List()
 	if len(ls) != 2 {
 		t.Fatalf("应剩全局一份 + B 一份：%+v", ls)
@@ -237,7 +238,7 @@ func TestBoundCloseReleases(t *testing.T) {
 func TestConcurrent(t *testing.T) {
 	m := New(Options{Idle: -1})
 	c := &counter{delay: 20 * time.Millisecond}
-	defs := []Def{c.def("g", ScopeGlobal), c.def("w", ScopeWorkspace)}
+	defs := []Def{c.def("g", ScopeGlobal), c.def("w", ScopeSession)}
 	var wg sync.WaitGroup
 	start := make(chan struct{})
 	vals := make([]any, 64)
@@ -253,7 +254,7 @@ func TestConcurrent(t *testing.T) {
 				return
 			}
 			vals[i], hold[i] = l.Value(), l
-			lw, err := m.Acquire(context.Background(), defs[1], Owner{Workspace: fmt.Sprint(i % 4)})
+			lw, err := m.Acquire(context.Background(), defs[1], Owner{Session: fmt.Sprint(i % 4)})
 			if err != nil {
 				t.Error(err)
 				return
@@ -284,7 +285,7 @@ func TestConcurrent(t *testing.T) {
 	}
 }
 
-// Hold 期间引用归零也不回收（切换工作区的空档）；结束后仍空闲的按空闲时长回收（<0 立即）。
+// Hold 期间引用归零也不回收（重建运行时的空档）；结束后仍空闲的按空闲时长回收（<0 立即）。
 func TestHold(t *testing.T) {
 	m := New(Options{Idle: -1})
 	defer m.Close()

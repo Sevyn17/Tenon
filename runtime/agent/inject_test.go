@@ -41,12 +41,6 @@ func (m *recordModel) last() session.Request {
 	return m.reqs[len(m.reqs)-1]
 }
 
-func (m *recordModel) count() int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return len(m.reqs)
-}
-
 // requestText 拼出请求里全部消息文本，便于断言注入内容确实被模型看到。
 func requestText(req session.Request) string {
 	var b strings.Builder

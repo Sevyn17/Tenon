@@ -115,24 +115,26 @@ func (s *Sessions) Items() []toolhub.Item {
 	return append([]toolhub.Item(nil), s.items...)
 }
 
-// Widened 自定义档位相对其基础内置档位放宽的权限项 id（内置档位返回空）。
-// 放宽 = 缺省取值比基础档位建议值宽，或加了 allow 模式。
+// Widened 自定义档位相对其 base 放宽的权限项 id（内置档位返回空）。
+// 放宽 = 缺省取值比 base 的宽、去掉了 base 的目录外条件，或加了 allow 模式；没有 base 时与内置 ask 档位比。
 func Widened(d *ModeDef, items []toolhub.Item) []string {
 	if d == nil || d.Builtin {
 		return nil
 	}
+	base := d.base
+	if base == nil {
+		base = builtinDef(Ask)
+	}
 	var out []string
 	for _, it := range items {
-		s, ok := d.ItemOf(it.ID)
-		if !ok || it.Type == toolhub.ItemLevel {
+		if it.Type == toolhub.ItemLevel {
 			continue
 		}
-		base := suggest(it, d.Root)
-		cur := s.Default
-		if cur == "" {
-			cur = base
-		}
-		if cur.Severity() < base.Severity() || len(s.Allow) > 0 {
+		cur, _ := ItemValue(d, it)
+		was, _ := ItemValue(base, it)
+		_, own := d.File.Items[it.ID]
+		if cur.Default.Severity() < was.Default.Severity() || (was.Outside != "" && cur.Outside.Severity() < was.Outside.Severity()) ||
+			(own && len(d.File.Items[it.ID].Allow) > 0) {
 			out = append(out, it.ID)
 		}
 	}
@@ -141,7 +143,7 @@ func Widened(d *ModeDef, items []toolhub.Item) []string {
 }
 
 // Label 档位的显示名：自定义档位带基础档位与放宽清单，如
-// “local（基于 workspace，放宽 2 项：shell.exec、web.fetch）”。
+// "local（基于 workspace，放宽 2 项：shell.exec、web.fetch）"。
 func Label(d *ModeDef, items []toolhub.Item) string {
 	if d == nil {
 		return ""
@@ -153,11 +155,9 @@ func Label(d *ModeDef, items []toolhub.Item) string {
 	if d.Builtin {
 		return name
 	}
-	base := string(d.Root)
-	if base == "" {
-		base = "无内置基础档位"
-	} else {
-		base = "基于 " + base
+	base := "无基础档位"
+	if d.Base != "" {
+		base = "基于 " + string(d.Base)
 	}
 	w := Widened(d, items)
 	if len(w) == 0 {
@@ -167,7 +167,7 @@ func Label(d *ModeDef, items []toolhub.Item) string {
 }
 
 // Short 档位的简称（工具栏等窄处显示）：显示名与 id 不同时用显示名，否则用 id。
-// 内置档位的显示名是中文短名（仅可查看、每次询问、工作区允许、完全权限）。
+// 内置档位的显示名写在内置档位文件的 name 里。
 func Short(d *ModeDef) string {
 	if d == nil {
 		return ""

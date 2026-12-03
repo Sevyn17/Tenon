@@ -6,7 +6,6 @@ import (
 	"context"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/Sevyn17/tenon/runtime/store"
 )
@@ -45,18 +44,6 @@ func replyHeaderEntry(body string) string {
 		return ""
 	}
 	return strings.TrimSuffix(head[i+len(mark):], "]")
-}
-
-// truncateBytes 按字节截断（不切断 UTF-8 字符），截断时末尾加"…"。
-func truncateBytes(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	s = s[:n]
-	for len(s) > 0 && !utf8.ValidString(s) {
-		s = s[:len(s)-1]
-	}
-	return s + "…"
 }
 
 // ScanMail 启动扫描（docs/76 §4.5）：打开信箱里有可唤醒信件（input / notice / queued）、未删除的会话，不论状态。

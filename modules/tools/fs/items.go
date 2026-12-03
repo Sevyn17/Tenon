@@ -29,12 +29,6 @@ func Items(root string) []toolhub.Item {
 			Title: "读取工作目录内的文件",
 			Type:  toolhub.ItemSwitch,
 			Class: toolhub.EffectRead,
-			Suggest: map[string]toolhub.ItemAction{
-				"read-only": toolhub.ActionAllow,
-				"ask":       toolhub.ActionAllow,
-				"workspace": toolhub.ActionAllow,
-				"full":      toolhub.ActionAllow,
-			},
 		},
 		{
 			ID:      ItemWrite,
@@ -43,12 +37,6 @@ func Items(root string) []toolhub.Item {
 			Class:   toolhub.EffectWrite,
 			Bounded: true,
 			Subject: func(_ string, args json.RawMessage) ([]string, error) { return writeSubjects(root, args) },
-			Suggest: map[string]toolhub.ItemAction{
-				"read-only": toolhub.ActionDeny,
-				"ask":       toolhub.ActionAsk,
-				"workspace": toolhub.ActionAllow,
-				"full":      toolhub.ActionAllow,
-			},
 		},
 	}
 }

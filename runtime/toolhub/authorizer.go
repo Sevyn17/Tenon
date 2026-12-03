@@ -34,7 +34,6 @@ type ReasonDetail struct {
 	Subject     string `json:"subject,omitempty"`      // match 型的匹配对象（命令、路径）
 	Pattern     string `json:"pattern,omitempty"`      // 命中的规则模式
 	Cap         string `json:"cap,omitempty"`          // 由智能体权限上限判定时：上限档位 id
-	Untrusted   bool   `json:"untrusted,omitempty"`    // 输入不可信降级为确认
 }
 
 // DecisionAction 判定动作。

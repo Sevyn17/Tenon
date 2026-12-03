@@ -463,20 +463,6 @@ func TestOutboxDispatchedAfterCommit(t *testing.T) {
 	}
 }
 
-// toolResults 把历史里的工具结果文本拼起来（caps 测试用）。
-func toolResults(a *agent.Agent) string {
-	var b strings.Builder
-	for _, m := range a.CommittedHistory() {
-		if m.Role != "tool" {
-			continue
-		}
-		for _, p := range m.Content {
-			b.WriteString(p.Text)
-		}
-	}
-	return b.String()
-}
-
 // 09 9.6 ⑤：两个并发 agent: 投递同一 key，只建一个会话（B19）。
 func TestConcurrentAgentKeyOneSession(t *testing.T) {
 	ctx := context.Background()

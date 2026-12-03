@@ -103,24 +103,3 @@ func TestExternalTurnMarksCtxUntrusted(t *testing.T) {
 		t.Fatalf("外部来源回合应标不可信、下一个可信回合重设：%v", seen)
 	}
 }
-
-// capsHost 带一个 echo 工具（只读）的宿主；fakeModel 收到 "tool" 时调 echo。
-func capsHost(t *testing.T) (*Host, *int) {
-	t.Helper()
-	db := memstore.New()
-	t.Cleanup(func() { db.Close() })
-	executed := new(int)
-	h := &Host{DB: db, New: func(id, def string) (*agent.Agent, *session.Config, error) {
-		hub := toolhub.New(toolhub.Options{Store: agent.ToolStore{DB: db}})
-		if err := hub.Register(&toolhub.Tool{Spec: session.ToolSpec{Name: "echo", Schema: json.RawMessage(`{"type":"object"}`)},
-			Risk: toolhub.Read, Call: func(context.Context, *toolhub.Cx, json.RawMessage) (toolhub.Output, error) {
-				*executed++
-				return toolhub.Text("echoed"), nil
-			}}); err != nil {
-			return nil, nil, err
-		}
-		a := &agent.Agent{Store: db, SessionID: id, Model: &fakeModel{}, Hub: hub}
-		return a, &session.Config{Model: "m", Tools: hub.Exposed(hub.SpecsFor(nil)), Policy: session.DefaultPolicy()}, nil
-	}}
-	return h, executed
-}

@@ -185,7 +185,6 @@ type ApprovalDetail struct {
 	Subject     string `json:"subject,omitempty"`
 	Pattern     string `json:"pattern,omitempty"`
 	Cap         string `json:"cap,omitempty"`
-	Untrusted   bool   `json:"untrusted,omitempty"`
 }
 
 // Question 提问的内容。

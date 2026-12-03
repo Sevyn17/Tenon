@@ -1,14 +1,14 @@
 package permission
 
-// 插件登记（thin-kernel-plan §2.2）：部署期配置层（只有用户级，docs/89 K1）→ 插件配置覆盖（命令行）→ 会话 Ext 持久状态。
-// permissions.toml 不自己读文件，从 component.KeyLayers 按层取（18 方案第四节）。
-// 没注入配置来源（嵌入场景的缺省）就没有外部规则。自定义档位目录（modes/）是一整个目录，
-// 不是一份配置文件，仍由 ModeDirs 读，随第 4 步一起移出。
-// 提供 service:permission（*Sessions，同时满足 toolhub.SandboxPolicy），登记 Guard 层。
+// 插件登记：用户级 permissions.toml（经 component.KeyUserConfig 取，不自己读文件）→ 插件配置覆盖（命令行）→ 会话 Ext 持久状态。
+// 内置档位缺省用内核自带的一份（builtin/*.toml）；产品经 ServiceBuiltins 交自己的一份时整套替换（Mortise docs/89 §3.6）。
+// 自定义档位目录（<home>/modes）由 ModeDirs 读。
+// 提供 service:permission（*Sessions，同时满足 toolhub.SandboxPolicy），登记授权判定。
 
 import (
 	"context"
 	"fmt"
+	"io/fs"
 
 	"github.com/Sevyn17/tenon/runtime/appid"
 	"github.com/Sevyn17/tenon/runtime/assemble"
@@ -20,6 +20,10 @@ import (
 
 // Service 本插件提供的服务键。
 const Service = ext.ServicePermission
+
+// ServiceBuiltins 可选注入：产品的内置档位文件（fs.FS，根目录下 <档位名>.toml，格式同自定义档位，
+// 必须含 read-only / ask / workspace / full）。没给就用内核自带的（BuiltinFS）。
+const ServiceBuiltins = "service:permission.builtins"
 
 // UseConfig 定义里的 [use.permission]（03 3.2、08 8.3）：这个智能体的权限上限。
 // 只收窄、不放宽——每次调用按会话当前档位与这里的档位各判一次，取更严的结论。
@@ -49,7 +53,7 @@ func checkDefault(reg *Registry, def, cap string) error {
 	if !ok {
 		c = builtinDef(ReadOnly)
 	}
-	if rank(d.Root) > rank(c.Root) {
+	if rank(d.root()) > rank(c.root()) {
 		return fmt.Errorf("permission: [use.permission] default %q 宽于上限 mode %q", def, cap)
 	}
 	return nil
@@ -67,7 +71,7 @@ func init() { component.Register("permission", func() component.Component { retu
 
 func (*plug) Meta() component.Meta {
 	return component.Meta{Name: "permission", Version: "0.1.0", Description: "Permission modes: allow, ask or deny tool calls by mode and rules", Default: true, Config: &PluginConfig{},
-		Requires: []string{assemble.ServiceDB, component.KeyLayers.Maybe()}, Provides: []string{Service}}
+		Requires: []string{assemble.ServiceDB, component.KeyUserConfig.Maybe(), "?" + ServiceBuiltins}, Provides: []string{Service}}
 }
 
 func (*plug) Setup(cx *component.Registrar) error {
@@ -80,16 +84,20 @@ func (*plug) Setup(cx *component.Registrar) error {
 	if err != nil {
 		return err
 	}
-	cfgs, lay, err := configsFromLayers(cx)
+	ucfg, hasUser, err := configFromUser(cx)
 	if err != nil {
 		return err
 	}
-	s, err := open(root, cfgs, cfg.ForceMode, cfg.Sandbox, store.DB)
+	builtins, _, err := component.UseOptional[fs.FS](cx, ServiceBuiltins)
 	if err != nil {
 		return err
 	}
-	// 界面里编辑档位（edit.go）：只有配置来源里有用户层时才可写——写进去的 permissions.toml 下次启动才会被读到。
-	if lay.user {
+	s, err := open(root, ucfg, cfg.ForceMode, cfg.Sandbox, store.DB, builtins)
+	if err != nil {
+		return err
+	}
+	// 产品编辑档位（写 <home>/modes 与 permissions.toml）：只有注入了用户层配置来源时才可写——写进去的下次启动才会被读到。
+	if hasUser {
 		s.UserHome = userHome()
 	}
 	// 应用 home 恒受保护（会话库、密钥、配置、记忆），与是否可编辑档位无关（Mortise docs/63 W-6）。
@@ -116,7 +124,7 @@ func (*plug) Setup(cx *component.Registrar) error {
 				}
 				return hub.ItemsOf(t)
 			})
-			// §9.2：插件建议值越过封顶表 → 拒绝启动。
+			// 权限项的 Same 只许一跳（指向的项自己不能再有 Same）。
 			if err := CheckItems(hub.Items()); err != nil {
 				return err
 			}
@@ -148,16 +156,10 @@ func (*plug) Setup(cx *component.Registrar) error {
 			capDefs := func() []*ModeDef {
 				var u UseConfig
 				if sc.Ctx != nil {
-					// 按本轮触发者的用户层上限重解（T4f，08 8.3）：多人会话里低权限成员的消息
-					// 触发不了高权限工具。没触发者时退回会话算好的那份。
-					if v, ok := sc.Ctx.UseForTrigger("permission"); ok {
-						applyUse(&u, v)
-					} else {
-						_ = sc.Ctx.Config("permission", &u)
-					}
+					_ = sc.Ctx.Config("permission", &u)
 				}
 				var out []*ModeDef
-				if d := lookup(u.Mode); d != nil { // 会话算好的（冻结或按触发者重解）
+				if d := lookup(u.Mode); d != nil { // 会话算好的（冻结）
 					out = append(out, d)
 				}
 				// 定义当前的 [use.permission] 也作为一层（Mortise docs/63 F1）：没装重解能力时上面只有冻结值，
@@ -188,8 +190,6 @@ func (*plug) Setup(cx *component.Registrar) error {
 			}
 			policy := func(sid string) Policy {
 				p := s.Policy(sid)
-				// 不可信输入回合（外部入口、不可信来源的信封）：allow 降为询问（由内核按回合标记）。
-				p.Untrusted = func(cx *toolhub.Cx) bool { return cx.Ctx != nil && cx.Ctx.Untrusted() }
 				// 上限档位串成链：每一层都判一次，取最严（见 Policy.Decide）。
 				caps := capDefs()
 				for i := len(caps) - 1; i >= 0; i-- {
@@ -207,68 +207,24 @@ func (*plug) Setup(cx *component.Registrar) error {
 
 func (*plug) Start(*component.Scope) error { return nil }
 
-// configsFromLayers 从部署期配置来源取各层的 permissions。
-// 没注入来源返回空：嵌入场景缺省不读 ~/.tenon/permissions.toml（18 方案第七节）。
-// 来源只给用户层（docs/89 K1：不读工作目录里的 permissions.toml）。
-func configsFromLayers(cx *component.Registrar) ([]Config, layerInfo, error) {
-	var info layerInfo
-	src, ok, err := component.GetOptional(cx, component.KeyLayers)
+// configFromUser 从用户层配置来源取 permissions.toml。没注入来源（嵌入场景的缺省）返回空配置与 false。
+func configFromUser(cx *component.Registrar) (Config, bool, error) {
+	src, ok, err := component.GetOptional(cx, component.KeyUserConfig)
 	if err != nil || !ok {
-		return nil, info, err
+		return Config{}, false, err
 	}
-	// 有配置来源就当有用户层（文件来源的用户层在文件不存在时不出现，但写了之后下次启动会读到）。
-	info.user = true
-	layers, err := src.Layers(context.Background())
+	files, err := src.Load(context.Background())
 	if err != nil {
-		return nil, info, err
+		return Config{}, true, err
 	}
-	var cs []Config
-	for _, l := range layers {
-		var c Config
-		if err := component.DecodeValue(l.File("permissions"), &c); err != nil {
-			return nil, info, fmt.Errorf("permission: %s: %w", layerWhere(l), err)
-		}
-		if err := checkConfig(c, layerWhere(l)); err != nil {
-			return nil, info, err
-		}
-		cs = append(cs, c)
+	var c Config
+	if err := component.DecodeValue(files.File("permissions"), &c); err != nil {
+		return Config{}, true, fmt.Errorf("permission: %s: %w", files.Where, err)
 	}
-	return cs, info, nil
-}
-
-// layerInfo 配置来源的概况（界面编辑档位用）。
-type layerInfo struct {
-	user bool // 注入了配置来源（用户层可写）
-}
-
-// layerWhere 报错时指给用户看的位置；来源没给就用层名。
-func layerWhere(l component.ConfigLayer) string {
-	if l.Where != "" {
-		return l.Where
+	if err := checkConfig(c, files.Where); err != nil {
+		return Config{}, true, err
 	}
-	if l.Name != "" {
-		return l.Name
-	}
-	return l.Origin
-}
-
-// applyUse 把使用配置（map 或已解码结构体）套到 u 上。
-func applyUse(u *UseConfig, v any) {
-	switch x := v.(type) {
-	case UseConfig:
-		*u = x
-	case *UseConfig:
-		if x != nil {
-			*u = *x
-		}
-	case map[string]any:
-		if m, ok := x["mode"].(string); ok {
-			u.Mode = m
-		}
-		if m, ok := x["default"].(string); ok {
-			u.Default = m
-		}
-	}
+	return c, true, nil
 }
 
 // userHome 用户全局目录：应用的用户级目录（appid.Home）；取不到返回空。
@@ -283,16 +239,15 @@ func ModeDirs() []string {
 	return nil
 }
 
-// open 用已合并的配置建会话状态：读档位注册表，套用强制档位 / 固定沙箱，
+// open 用用户层配置建会话状态：读档位注册表，套用强制档位 / 固定沙箱，
 // 会话首次用到时经 db 读取其 Ext 里的档位与会话规则（db 返回 nil 时不读）。
 // 配置从哪来由调用方决定：Setup 从配置层取，测试直接读文件。
-func open(root string, cfgs []Config, force, fixedSandbox string, db func() store.Store) (*Sessions, error) {
-	cfg := Merge(cfgs...)
+func open(root string, cfg Config, force, fixedSandbox string, db func() store.Store, builtins fs.FS) (*Sessions, error) {
 	rules, err := cfg.Parsed()
 	if err != nil {
 		return nil, err
 	}
-	reg, err := NewRegistry(ModeDirs()...)
+	reg, err := NewRegistryFS(builtins, ModeDirs()...)
 	if err != nil {
 		return nil, err
 	}

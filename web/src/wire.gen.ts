@@ -160,7 +160,6 @@ export interface ApprovalDetail {
   subject?: string;
   pattern?: string;
   cap?: string;
-  untrusted?: boolean;
 }
 
 export interface Question {

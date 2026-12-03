@@ -58,14 +58,6 @@ func collectOne(t *testing.T, ch <-chan modelhub.Event) (text string, term model
 	return sb.String(), term
 }
 
-func baseReq() *modelhub.Request {
-	return &modelhub.Request{RequestID: "r1", SessionKey: "sess-key", Req: session.Request{
-		System:   []session.SystemBlock{{Text: "sys", Breakpoint: true}},
-		Messages: []session.Message{{Role: "user", Content: session.Content{session.NewTextPart("hi")}}},
-		Tools:    []session.ToolSpec{{Name: "echo", Schema: json.RawMessage(`{"type":"object"}`)}},
-	}}
-}
-
 func sse(events ...string) string {
 	var b strings.Builder
 	for _, e := range events {

@@ -3,11 +3,11 @@ package mcp
 // 插件登记（thin-kernel-plan §2.2）：MCP 客户端。运行时启动时取连接，工具列表此后不变（T3）。
 //
 // 定义（Mortise 客户端改进 M11，docs/50 5.1 决定 5；推翻 18 方案第七节「不加用户级」）：
-//   - 用户级 <home>/mcp.toml：全局定义，对所有工作区可见；实例只有全局一种（所有会话共用一份进程，Mortise docs/89 §1.6）；
-//     旧配置里的 scope = "workspace" 按全局处理并告警。
+//   - 用户级 <home>/mcp.toml：全局定义，对所有会话可见；实例只有全局一种（所有会话共用一份进程，Mortise docs/89 §1.6）；
+//     旧配置里的 scope = "workspace" 报错（docs/89 K10）。
 //   - 不读工作目录里的任何 mcp 定义（docs/89 K1）。
 //   - 产品经 ServiceExtraServers 额外交来的定义（如插件包里的服务）：按第三方来源处理；与上面重名报错。
-//   - 命令行 -config 给的显式路径直接读文件，不看分层。
+//   - 命令行 -config 给的显式路径直接读文件，不看用户层。
 //
 // 使用分开：每个工作区按名字启用哪些服务记在用户级 mcp-enabled.toml（见 enabled.go），停用的服务不连、不出工具。
 // 实例经统一资源管理器（runtime/resmgr，apphost 注入 service:resources）按 (定义指纹, 范围) 分配；
@@ -19,7 +19,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"os/exec"
 	"path/filepath"
 	"sync"
@@ -74,7 +73,7 @@ func init() { component.Register("mcp", func() component.Component { return &plu
 
 func (*plug) Meta() component.Meta {
 	return component.Meta{Name: "mcp", Version: "0.2.0", Description: "Connect external MCP servers and expose their tools to the model", Effects: []string{component.EffectTools, component.EffectExec, component.EffectNetwork}, Config: &PluginConfig{},
-		Requires: []string{assemble.ServiceUI, component.KeyLayers.Maybe(), toolhub.KeySandbox.Maybe(), toolhub.KeySandboxPolicy.Maybe(), "?" + ServiceExtraServers, resmgr.KeyBound.Maybe()},
+		Requires: []string{assemble.ServiceUI, component.KeyUserConfig.Maybe(), toolhub.KeySandbox.Maybe(), toolhub.KeySandboxPolicy.Maybe(), "?" + ServiceExtraServers, resmgr.KeyBound.Maybe()},
 		Provides: []string{Service}}
 }
 
@@ -92,7 +91,6 @@ func (p *plug) Setup(cx *component.Registrar) error {
 	} else if ok {
 		p.bound = b
 	}
-	var warns []string
 	p.explicit = pc.Config != ""
 	if pc.Config != "" {
 		// 显式路径（命令行 -config）：调用方点名要读这个文件，路径按原样用，不看来源，也不看启用记录。
@@ -102,15 +100,13 @@ func (p *plug) Setup(cx *component.Registrar) error {
 		for i := range p.cfg.Server {
 			p.cfg.Server[i].Source = SourceConfig
 		}
-	} else if p.cfg, warns, err = configFromLayers(cx); err != nil {
+	} else if p.cfg, err = configFromUser(cx); err != nil {
 		return err
 	}
 	if err := p.addExtra(cx); err != nil {
 		return err
 	}
-	for _, w := range warns {
-		p.ui.Warn("MCP", w)
-	}
+
 	p.placeServers()
 	p.all = append([]Server(nil), p.cfg.Server...)
 	if pc.Config == "" {
@@ -136,14 +132,9 @@ func (p *plug) Setup(cx *component.Registrar) error {
 }
 
 // placeServers MCP 实例只有全局一种（Mortise docs/89 §1.6）：所有服务按全局分配。
-// 旧配置里写了 scope = "workspace" 的按全局处理并记一条告警。
 func (p *plug) placeServers() {
 	for i := range p.cfg.Server {
-		s := &p.cfg.Server[i]
-		if s.Scope == legacyScopeWorkspace {
-			slog.Warn("mcp: scope = \"workspace\" 已不支持，按全局处理", "server", s.Name)
-		}
-		s.Scope = ScopeGlobal
+		p.cfg.Server[i].Scope = ScopeGlobal
 	}
 }
 
@@ -234,7 +225,7 @@ func (p *plug) Start(sc *component.Scope) error {
 	b := p.bound
 	if b == nil { // 没有应用级资源管理器：本运行时自己的，引用归零立即关（与原来「运行时关掉就断开」相同）
 		p.local = resmgr.New(resmgr.Options{Idle: -1})
-		b = p.local.Bind(resmgr.Owner{Workspace: "local"}) // 管理器只属于本运行时，持有者键随意取定值
+		b = p.local.Bind(resmgr.Owner{}) // 管理器只属于本运行时
 	}
 	type result struct {
 		l   *resmgr.Lease
@@ -288,51 +279,27 @@ func (p *plug) release() {
 	}
 }
 
-// configFromLayers 从部署期配置来源取 mcp 定义（只有用户层，docs/89 K1）。后面的层与前面重名时覆盖并提示。
-// 没注入来源返回空配置。
-func configFromLayers(cx *component.Registrar) (Config, []string, error) {
-	src, ok, err := component.GetOptional(cx, component.KeyLayers)
+// configFromUser 从用户层配置来源取 mcp 定义（docs/89 K1：没有项目层）。没注入来源返回空配置。
+func configFromUser(cx *component.Registrar) (Config, error) {
+	src, ok, err := component.GetOptional(cx, component.KeyUserConfig)
 	if err != nil || !ok {
-		return Config{}, nil, err
+		return Config{}, err
 	}
-	layers, err := src.Layers(context.Background())
+	files, err := src.Load(context.Background())
 	if err != nil {
-		return Config{}, nil, err
+		return Config{}, err
 	}
-	var out Config
-	var warns []string
-	at := map[string]int{} // 服务名 → out.Server 下标
-	for _, l := range layers {
-		source := SourceUser
-		var c Config
-		if err := component.DecodeValue(l.File("mcp"), &c); err != nil {
-			return Config{}, nil, fmt.Errorf("mcp: %s: %w", mcpWhere(l), err)
-		}
-		if err := checkServers(c.Server); err != nil {
-			return Config{}, nil, fmt.Errorf("mcp: %s: %w", mcpWhere(l), err)
-		}
-		for _, s := range c.Server {
-			s.Source = source
-			if i, dup := at[s.Name]; dup {
-				warns = append(warns, fmt.Sprintf("MCP 服务 %s 覆盖了前面的同名服务（%s）", s.Name, mcpWhere(l)))
-				out.Server[i] = s
-				continue
-			}
-			at[s.Name] = len(out.Server)
-			out.Server = append(out.Server, s)
-		}
+	var c Config
+	if err := component.DecodeValue(files.File("mcp"), &c); err != nil {
+		return Config{}, fmt.Errorf("mcp: %s: %w", files.Where, err)
 	}
-	return out, warns, nil
-}
-
-func mcpWhere(l component.ConfigLayer) string {
-	if l.Where != "" {
-		return l.Where
+	if err := checkServers(c.Server); err != nil {
+		return Config{}, fmt.Errorf("mcp: %s: %w", files.Where, err)
 	}
-	if l.Name != "" {
-		return l.Name
+	for i := range c.Server {
+		c.Server[i].Source = SourceUser
 	}
-	return l.Origin
+	return c, nil
 }
 
 // defaultSandbox 权限插件提供的“缺省档位下某工具的沙箱”（不 import 权限插件）。

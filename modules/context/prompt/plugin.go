@@ -41,26 +41,12 @@ func (*plug) Meta() component.Meta {
 		Requires: []string{"?" + ServiceExtraBlocks}, Config: &Config{}}
 }
 
-// Text 按配置算出系统提示词。root 为会话工作目录（空 = 无目录会话）；file 的相对路径按 base 解析。
-func Text(c Config, root string) (string, error) { return textFor(c, root, root) }
-
 // WorkdirLine 提示词末尾的工作目录行（docs/89 §3.3：无目录会话的相对路径起点是用户目录）。
 func WorkdirLine(root string) string {
 	if root == "" {
 		return "\n工作目录：（无，相对路径以用户目录为起点）"
 	}
 	return "\n工作目录：" + root
-}
-
-func textFor(c Config, root, base string) (string, error) {
-	t, err := baseText(c, base)
-	if err != nil {
-		return "", err
-	}
-	if c.Workdir {
-		t += WorkdirLine(root)
-	}
-	return t, nil
 }
 
 // baseText 不含工作目录行的提示词正文（装配期读一次）。

@@ -92,7 +92,9 @@ func TestT0BuiltinModeMatrix(t *testing.T) {
 		{permission.ReadOnly, "read_file", "读文件", readIn, allow},
 		{permission.ReadOnly, "write_file", "写工作目录内", writeIn, deny},
 		{permission.ReadOnly, "write_file", "写工作目录外", writeOut, deny},
-		{permission.ReadOnly, "shell", "shell", sh, ask},
+		// K10 有意改动（Mortise docs/89 §12.3b 第 1 条）：read-only 档位写明 shell.exec = deny（原为 ask：
+		// 来自封顶表与 shell 建议值，写操作靠 read-only 沙箱挡；没有沙箱的平台批准后可写）。
+		{permission.ReadOnly, "shell", "shell", sh, deny},
 		{permission.ReadOnly, mcpTool, "MCP（trust 缺省）", map[string]any{}, ask},
 		// ask
 		{permission.Ask, "read_file", "读文件", readIn, allow},

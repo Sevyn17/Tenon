@@ -40,8 +40,7 @@ func TestItemValidate(t *testing.T) {
 		{"level 缺 Levels", Item{ID: "a.b", Title: "甲", Type: ItemLevel, Class: EffectExec}, "必须提供 Levels"},
 		{"level 合法", Item{ID: "a.b", Title: "甲", Type: ItemLevel, Class: EffectExec, Levels: []string{"off", "on"}}, ""},
 		{"类型非法", Item{ID: "a.b", Title: "甲", Type: "weird", Class: EffectExec}, "非法"},
-		{"建议值非法", Item{ID: "a.b", Title: "甲", Type: ItemSwitch, Class: EffectWrite,
-			Suggest: map[string]ItemAction{"workspace": "yolo"}}, "建议值"},
+		{"Same 指向自己", Item{ID: "a.b", Title: "甲", Type: ItemSwitch, Class: EffectWrite, Same: "a.b"}, "不能是自己"},
 	}
 	for _, c := range cases {
 		err := c.it.Validate()

@@ -381,13 +381,6 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
-func failNow(f *Failure) <-chan Event {
-	ch := make(chan Event, 1)
-	ch <- Event{Failed: f}
-	close(ch)
-	return ch
-}
-
 func drainUntilClosed(ch <-chan Event) {
 	go func() {
 		for range ch {

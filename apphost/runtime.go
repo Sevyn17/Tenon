@@ -68,7 +68,7 @@ func Overrides(f Flags, root string) map[string]map[string]any {
 	return ov
 }
 
-// Runtime 打开了的工作区：建在 SDK 的 tenon.App 上（计划/07 阶段三），这里加上 profile 分层、
+// Runtime 一套运行时：建在 SDK 的 tenon.App 上（计划/07 阶段三），这里加上 profile 分层、
 // 插件包与命令行覆盖。组件已启动（存储已打开）；跑会话要再调 BuildApp。用完调 Close。
 type Runtime struct {
 	App     *tenon.App
@@ -88,7 +88,7 @@ type Runtime struct {
 	BaseProfile string
 
 	readyErrs []error       // ready 点位的错误（BuildApp 时跑，Built.Ready 交出）
-	loaded    *loaded       // 这次读到的 profile（WorkspaceManager.Reload 回落用）
+	loaded    *loaded       // 这次读到的 profile（RuntimeManager.Reload 回落用）
 	resources *resmgr.Bound // StartOptions.resources（Close 时交还引用）
 }
 
@@ -102,7 +102,7 @@ type StartOptions struct {
 	// App 跑会话时的选项（BuildApp 用；会话钩子等要在装配时给，所以放在这里）。
 	App AppOptions
 
-	// resources 本工作区在统一资源管理器里的视图（WorkspaceManager 给；空 = 组件自己管实例）。
+	// resources 本运行时在统一资源管理器里的视图（RuntimeManager 给；空 = 组件自己管实例）。
 	// 注入为 service:resources；Runtime.Close 时交还它取过的全部引用。
 	resources *resmgr.Bound
 }
@@ -114,8 +114,8 @@ type AppOptions struct {
 	Hooks func(*assemble.SessionCx) agent.Hooks
 	// Upload 传输层会挂 appapi.UploadHandler（网页服务、桌面端）：hello 报 upload 能力。
 	Upload bool
-	// Workspaces 运行时管理器（workspace.reload）；nil = 不能重建。
-	Workspaces appapi.Workspaces
+	// Reloader 运行时管理器（workspace.reload）；nil = 不能重建。
+	Reloader appapi.Reloader
 	// Extensions 产品扩展（appapi.Options.Extensions，docs/61 第 3 节）；可空。
 	Extensions []appapi.Extension
 	// DefaultAgent 新建顶层会话没给定义名时用的定义（tenon.WithDefaultAgent）；空 = 无定义会话。
@@ -170,13 +170,13 @@ func start(o StartOptions, pre *loaded) (*Runtime, error) {
 		// 启动目录：只作 hello.workdir 与新会话的缺省建议（客户端用），组件不再按它执行（docs/89 K9）。
 		tenon.WithProfile(p), tenon.WithWorkdir(root),
 		// 部署期配置从文件读（18 方案）：只有用户级 <home>。
-		tenon.WithLayeredConfig(configfile.New(Home())),
+		tenon.WithUserConfig(configfile.New(Home())),
 		tenon.WithSleepAfter(o.SleepAfter),
 		tenon.WithReadyErrors(func(errs []error) { r.readyErrs = errs }),
 		tenon.WithProtocolOptions(func(ao *appapi.Options) {
 			ao.Profile = p
 			ao.Profiles = Profiles{Base: o.Flags.BaseProfile, Extra: o.Flags.Profile, Layers: c.Layers}
-			ao.Upload, ao.Workspaces = o.App.Upload, o.App.Workspaces
+			ao.Upload, ao.Reloader = o.App.Upload, o.App.Reloader
 			ao.Extensions = o.App.Extensions
 		}),
 	}

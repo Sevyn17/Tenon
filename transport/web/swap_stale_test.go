@@ -30,7 +30,7 @@ func TestStaleConnAfterSwapUsesCurrentApp(t *testing.T) {
 	if m := c.call(1, "hello", map[string]any{"client": "test", "protocol": map[string]int{"min": 2, "max": 2}}); string(m["ok"]) != "true" {
 		t.Fatalf("hello：%s", m["error"])
 	}
-	// 同 apphost.WorkspaceManager.Reload：先关旧运行时（存储随之关闭），再换上新 App。
+	// 同 apphost.RuntimeManager.Reload：先关旧运行时（存储随之关闭），再换上新 App。
 	_ = db1.Close()
 	srv.SwapAPI(app2)
 	// 旧连接还没断（SwapAPI 延后约 200ms 才关）：这时发的命令要落到新 App 上。

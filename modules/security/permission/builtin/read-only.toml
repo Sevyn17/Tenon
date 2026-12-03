@@ -1,0 +1,15 @@
+# 内置档位（随程序发布，写死；格式同用户自定义档位，见 modes.go）。
+# 产品可经 service:permission.builtins 整套换成自己的一份（必须含 read-only / ask / workspace / full）。
+name = "Read only"
+description = "Read and search run directly; file writes and commands are denied; network and MCP ask"
+default = "ask"
+
+[items]
+"fs.read"       = { default = "allow" }
+"fs.write"      = { default = "deny" }
+"shell.exec"    = { default = "deny" } # Mortise docs/89 §12.3b：没有沙箱的平台上批准了也能写，只读档位直接拒绝
+"shell.job"     = { default = "allow" }
+"web.fetch"     = { default = "ask" }
+"web.search"    = { default = "ask" }
+"mcp.*"         = { default = "ask" }
+"sandbox.level" = { level = "read-only" }

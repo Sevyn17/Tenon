@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Sevyn17/tenon/runtime/callctx"
 	"github.com/Sevyn17/tenon/runtime/session"
 	"github.com/Sevyn17/tenon/runtime/store"
 	"github.com/Sevyn17/tenon/runtime/toolhub"
@@ -19,16 +18,16 @@ func cx(name string, r toolhub.Risk) *toolhub.Cx {
 	return &toolhub.Cx{SessionID: "s", CallID: "c1", Tool: &toolhub.Tool{Spec: session.ToolSpec{Name: name}, Risk: r}}
 }
 
-func cxAttr(name string, r toolhub.Risk, key string) *toolhub.Cx {
-	c := cx(name, r)
-	c.Tool.Attrs = map[string]any{key: true}
-	return c
+// effItem 测试工具按类别借用内置档位里的权限项（内置档位文件只写了这些项）。
+var effItem = map[string]string{
+	toolhub.EffectRead: "fs.read", toolhub.EffectWrite: "fs.write", toolhub.EffectExec: "shell.exec",
+	toolhub.EffectNetwork: "web.fetch", toolhub.EffectExternal: "mcp.test",
 }
 
 func eff(name string, r toolhub.Risk, e string, attrs ...string) *toolhub.Cx {
 	c := cx(name, r)
-	// 测试工具声明一个与效果同类别的 switch 项（无建议值 → 按封顶表取值）
-	it := toolhub.Item{ID: "t." + name, Title: name, Type: toolhub.ItemSwitch, Class: e, Owner: "test"}
+	// 测试工具声明一个 switch 项，id 取内置档位里同类的项（取值由档位文件给）
+	it := toolhub.Item{ID: effItem[e], Title: name, Type: toolhub.ItemSwitch, Class: e, Owner: "test"}
 	c.Tool.Items = []string{it.ID}
 	c.Items = []toolhub.Item{it}
 	c.Tool.Attrs = map[string]any{}
@@ -53,7 +52,7 @@ func TestDecideModesAndRules(t *testing.T) {
 	}{
 		{"read-only 读放行", Policy{Mode: ReadOnly}, rd, Allow},
 		{"read-only 拒写", Policy{Mode: ReadOnly}, wr, Deny},
-		{"read-only 命令询问（封顶表 exec=ask）", Policy{Mode: ReadOnly}, sh, AskUser},
+		{"read-only 命令拒绝（docs/89 §12.3b）", Policy{Mode: ReadOnly}, sh, Deny},
 		{"未声明权限项一律询问", Policy{Mode: Full}, cx("x_tool", toolhub.Write), AskUser},
 		{"read-only 联网询问", Policy{Mode: ReadOnly}, net, AskUser},
 		{"ask 写要确认", Policy{Mode: Ask}, wr, AskUser},
@@ -67,10 +66,7 @@ func TestDecideModesAndRules(t *testing.T) {
 		{"allow 规则免确认", Policy{Mode: Ask, Rules: []Rule{{Tool: "shell", Action: Allow}}}, sh, Allow},
 		{"ask 优先于 allow", Policy{Mode: Ask, Rules: []Rule{{Tool: "shell", Action: Allow}, {Tool: "*", Action: AskUser}}}, sh, AskUser},
 		{"deny 优先于 allow", Policy{Mode: Full, Rules: []Rule{{Tool: "shell", Action: Allow}, {Tool: "shell", Pattern: "rm:*", Action: Deny}}}, sh, Deny},
-		{"不可信输入 allow 降级", Policy{Mode: Full, Untrusted: func(*toolhub.Cx) bool { return true }}, sh, AskUser},
-		{"不可信输入规则 allow 降级", Policy{Mode: Ask, Rules: []Rule{{Tool: "shell", Action: Allow}},
-			Untrusted: func(*toolhub.Cx) bool { return true }}, sh, AskUser},
-		{"destructive 降级", Policy{Mode: Full}, eff("mcp__x__rm", toolhub.Write, toolhub.EffectExternal, AttrDestructive), AskUser},
+		{"read-only MCP 询问（mcp.* 规则）", Policy{Mode: ReadOnly}, mcp, AskUser},
 	}
 	for _, tc := range cases {
 		if got := tc.p.Decide(tc.c, args).Action; got != tc.want {
@@ -300,21 +296,6 @@ func TestAuthorizerConfirmAndApproved(t *testing.T) {
 	}
 }
 
-// B10：不可信输入回合里，allow 降为询问（由内核按回合在 Ctx 上标记，权限层读它）。
-func TestUntrustedTurnDowngradesAllow(t *testing.T) {
-	sh := eff("shell", toolhub.Dangerous, toolhub.EffectExec, toolhub.AttrSandboxed)
-	sh.Ctx = callctx.New(callctx.Options{SessionID: "s"})
-	p := Policy{Mode: Workspace, Untrusted: func(c *toolhub.Cx) bool { return c.Ctx != nil && c.Ctx.Untrusted() }}
-	args := json.RawMessage(`{"command":"go test ./..."}`)
-	if got := p.Decide(sh, args).Action; got != Allow {
-		t.Fatalf("可信回合按档位放行，得 %s", got)
-	}
-	sh.Ctx.SetUntrusted(true)
-	if got := p.Decide(sh, args).Action; got != AskUser {
-		t.Fatalf("不可信回合应降为询问，得 %s", got)
-	}
-}
-
 // docs/89 K1：自定义档位只读用户级目录；工作目录里的 .tenon/modes、.tenon/permissions.toml 不生效。
 func TestProjectModesIgnored(t *testing.T) {
 	home, proj := t.TempDir(), t.TempDir()
@@ -334,7 +315,7 @@ func TestProjectModesIgnored(t *testing.T) {
 			t.Fatalf("ModeDirs 不应含工作目录：%v", ModeDirs())
 		}
 	}
-	s, err := open(proj, nil, "", "", func() store.Store { return nil })
+	s, err := open(proj, Config{}, "", "", func() store.Store { return nil }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -356,43 +337,37 @@ func TestRegistryCustomModes(t *testing.T) {
 	write(user, "dev", `name = "开发"
 base = "workspace"
 [items]
-"t.web_fetch" = { default = "allow" }
+"web.fetch" = { default = "allow" }
 "sandbox.level" = { level = "read-only" }
-"t.cmd" = { deny = ["git push:*"] }
-`)
-	write(user, "dev2", `base = "dev"
-[items]
-"t.web_fetch" = { default = "deny" }
-"t.cmd" = { allow = ["go test:*"] }
+"t.cmd" = { default = "ask", deny = ["git push:*"], allow = ["go test:*"] }
 `)
 	r, err := NewRegistry(user, proj)
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, ok := r.Get("dev2")
-	if !ok || d.Root != Workspace || d.Title != "dev2" {
+	d, ok := r.Get("dev")
+	if !ok || d.Base != Workspace || d.Title != "开发" || d.Builtin {
 		t.Fatalf("继承: %+v", d)
 	}
-	if s, _ := d.ItemOf("t.web_fetch"); s.Default != toolhub.ActionDeny {
+	if s, _, _ := d.ItemOf("web.fetch"); s.Default != toolhub.ActionAllow {
 		t.Fatal("[items] 覆盖")
 	}
-	if s, _ := d.ItemOf("t.cmd"); len(s.Deny) != 1 || len(s.Allow) != 1 {
-		t.Fatalf("模式清单应追加: %+v", s)
+	if s, _, _ := d.ItemOf("fs.write"); s.Default != toolhub.ActionAllow || s.Outside != toolhub.ActionAsk {
+		t.Fatalf("没写的项沿 base：%+v", s)
 	}
 	if d.SandboxLevel() != toolhub.SandboxReadOnly {
-		t.Fatal("sandbox.level 继承")
+		t.Fatal("sandbox.level 覆盖")
 	}
-	// match 项判定：deny 模式继承，allow 模式生效，未命中按建议值
+	// match 项判定：deny 模式、allow 模式生效，未命中按项的缺省值
 	it := toolhub.Item{ID: "t.cmd", Title: "命令", Type: toolhub.ItemMatch, Class: toolhub.EffectExec, Owner: "test",
 		Subject: func(_ string, args json.RawMessage) ([]string, error) {
 			var a struct{ Command string }
 			err := json.Unmarshal(args, &a)
 			return []string{a.Command}, err
-		},
-		Suggest: map[string]toolhub.ItemAction{"workspace": toolhub.ActionAsk}}
+		}}
 	sh := cx("shell", toolhub.Dangerous)
 	sh.Tool.Items, sh.Items = []string{it.ID}, []toolhub.Item{it}
-	p := Policy{Mode: "dev2", Def: d}
+	p := Policy{Mode: "dev", Def: d}
 	for cmd, want := range map[string]Action{"git push": Deny, "go test ./...": Allow, "make": AskUser} {
 		if got := p.Decide(sh, json.RawMessage(`{"command":"`+cmd+`"}`)).Action; got != want {
 			t.Errorf("%s: 得到 %s，期望 %s", cmd, got, want)
@@ -414,7 +389,15 @@ write = "allow"
 	if _, err := NewRegistry(over); err == nil {
 		t.Fatal("覆盖内置档位应报错")
 	}
-	// 循环继承
+	// base 只能继承一层：base 档位自己有 base 时报错（含循环）
+	two := t.TempDir()
+	write(two, "a", `base = "workspace"
+`)
+	write(two, "b", `base = "a"
+`)
+	if _, err := NewRegistry(two); err == nil || !strings.Contains(err.Error(), "只能继承一层") {
+		t.Fatalf("两层继承应报错：%v", err)
+	}
 	cyc := t.TempDir()
 	write(cyc, "a", `base = "b"
 `)
@@ -423,19 +406,82 @@ write = "allow"
 	if _, err := NewRegistry(cyc); err == nil {
 		t.Fatal("循环继承应报错")
 	}
-	// 复制
+	// 复制：内置档位 → base = 它；带 base 的档位 → 继承同一个 base 并带上自己的取值
 	p2, err := r.Copy(ReadOnly, "mine", user)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d, ok := r.Get("mine"); !ok || d.Root != ReadOnly || filepath.Dir(p2) != user {
+	if d, ok := r.Get("mine"); !ok || d.Base != ReadOnly || filepath.Dir(p2) != user {
 		t.Fatalf("复制: %+v %s", d, p2)
+	}
+	if _, err := r.Copy("dev", "dev2", user); err != nil {
+		t.Fatal(err)
+	}
+	if d, ok := r.Get("dev2"); !ok || d.Base != Workspace || d.SandboxLevel() != toolhub.SandboxReadOnly {
+		t.Fatalf("复制带 base 的档位：%+v", d)
 	}
 	if _, err := r.Copy(ReadOnly, "full", user); err == nil {
 		t.Fatal("复制到已有名字应报错")
 	}
 }
 
+// 规则表的键：精确键优先，其次最长的通配键，再次档位缺省动作；项的 Same 在通配键之前。
+func TestItemLookupOrder(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "m.toml"), []byte(`default = "deny"
+[items]
+"fs.write"   = { default = "ask" }
+"mcp.*"      = { default = "ask" }
+"mcp.srv*"   = { default = "allow" }
+"mcp.exact"  = { default = "deny" }
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r, err := NewRegistry(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, _ := r.Get("m")
+	sw := func(id, same string) toolhub.Item {
+		return toolhub.Item{ID: id, Title: id, Type: toolhub.ItemSwitch, Class: toolhub.EffectExternal, Same: same}
+	}
+	for _, c := range []struct {
+		it   toolhub.Item
+		want toolhub.ItemAction
+	}{
+		{sw("mcp.exact", ""), toolhub.ActionDeny},       // 精确键
+		{sw("mcp.srv1", ""), toolhub.ActionAllow},       // 最长通配
+		{sw("mcp.other", ""), toolhub.ActionAsk},        // 通配
+		{sw("mcp.t", "fs.write"), toolhub.ActionAsk},    // Same 先于通配
+		{sw("mcp.srv2", "fs.write"), toolhub.ActionAsk}, // Same 先于更长的通配
+		{sw("other.x", ""), toolhub.ActionDeny},         // 档位缺省动作
+	} {
+		if v, src := ItemValue(d, c.it); v.Default != c.want {
+			t.Errorf("%s（Same %q）：得 %s（%s），要 %s", c.it.ID, c.it.Same, v.Default, src, c.want)
+		}
+	}
+}
+
+// Same 只许一跳：指向的项自己还有 Same、没注册、或是 level 型时装配期报错。
+func TestCheckItemsSameOneHop(t *testing.T) {
+	a := toolhub.Item{ID: "a", Title: "a", Type: toolhub.ItemSwitch, Class: toolhub.EffectRead}
+	b := toolhub.Item{ID: "b", Title: "b", Type: toolhub.ItemSwitch, Class: toolhub.EffectRead, Same: "a"}
+	c := toolhub.Item{ID: "c", Title: "c", Type: toolhub.ItemSwitch, Class: toolhub.EffectRead, Same: "b"}
+	lv := toolhub.Item{ID: "lv", Title: "lv", Type: toolhub.ItemLevel, Class: toolhub.EffectExec, Levels: []string{"x"}}
+	if err := CheckItems([]toolhub.Item{a, b}); err != nil {
+		t.Fatalf("一跳应通过：%v", err)
+	}
+	if err := CheckItems([]toolhub.Item{a, b, c}); err == nil || !strings.Contains(err.Error(), "只许一跳") {
+		t.Fatalf("两跳应报错：%v", err)
+	}
+	if err := CheckItems([]toolhub.Item{b}); err == nil || !strings.Contains(err.Error(), "没有注册") {
+		t.Fatalf("Same 指向未注册的项应报错：%v", err)
+	}
+	toLv := toolhub.Item{ID: "d", Title: "d", Type: toolhub.ItemSwitch, Class: toolhub.EffectRead, Same: "lv"}
+	if err := CheckItems([]toolhub.Item{lv, toLv}); err == nil {
+		t.Fatal("Same 指向 level 型应报错")
+	}
+}
 func TestSessionsNotice(t *testing.T) {
 	dir := t.TempDir()
 	f := filepath.Join(dir, "dev.toml")

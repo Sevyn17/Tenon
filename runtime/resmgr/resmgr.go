@@ -4,11 +4,12 @@
 // 同一个键只起一份，引用计数；引用归零后空闲一段时间再回收（期间再取到就接着用）；
 // 实例数有上限；能列出当前在跑的实例。
 //
-// 范围从大到小：全局、租户（用户）、工作区、会话。定义声明自己最多能共享到哪一级（缺省工作区），
-// 取用方（Owner）给出自己所在的租户、工作区、会话，二者合起来就是隔离键。单机时租户恒为 LocalTenant。
+// 范围从大到小：全局、租户（用户）、会话。定义声明自己最多能共享到哪一级（缺省全局），
+// 取用方（Owner）给出自己所在的租户、会话，二者合起来就是隔离键。单机时租户恒为 LocalTenant。
+// 没有按工作区的范围：一套运行时服务所有目录的会话（Mortise docs/89 K9、K10）。
 //
-// 应用宿主（apphost.WorkspaceManager）持有一个 Manager，每打开一个工作区就 Bind 出一个 Bound 注入给组件
-// （服务键 ext.ServiceResources）；工作区关掉时 Bound.Close 释放它取过的全部引用。
+// 应用宿主（apphost.RuntimeManager）持有一个 Manager，每建一套运行时就 Bind 出一个 Bound 注入给组件
+// （服务键 ext.ServiceResources）；运行时关掉（重建）时 Bound.Close 释放它取过的全部引用。
 // 本包是纯 Go：不读文件、不起进程，实例怎么开、怎么关由定义的 Open 决定。
 package resmgr
 
@@ -26,12 +27,11 @@ import (
 // Scope 实例能共享到的范围。
 type Scope string
 
-// 范围，从大到小。空串按 ScopeWorkspace。
+// 范围，从大到小。空串按 ScopeGlobal。
 const (
-	ScopeGlobal    Scope = "global"
-	ScopeTenant    Scope = "tenant" // 用户（租户）
-	ScopeWorkspace Scope = "workspace"
-	ScopeSession   Scope = "session"
+	ScopeGlobal  Scope = "global"
+	ScopeTenant  Scope = "tenant" // 用户（租户）
+	ScopeSession Scope = "session"
 )
 
 // LocalTenant 单机时的租户。
@@ -49,39 +49,35 @@ var ErrClosed = errors.New("resmgr: 已关闭")
 // ErrEvicted 实例在启动期间被 Evict 拿掉了。
 var ErrEvicted = errors.New("resmgr: 实例已被拿掉")
 
-// KeyBound 组件取本工作区绑定视图的服务键（Requires 里写 KeyBound.Maybe()）。
+// KeyBound 组件取本运行时绑定视图的服务键（Requires 里写 KeyBound.Maybe()）。
 var KeyBound = ext.NewKey[*Bound](ext.ServiceResources)
 
-// ParseScope 解析配置里的范围名；空串 = 工作区，"user" 是 "tenant" 的别名。
+// ParseScope 解析配置里的范围名；空串 = 全局，"user" 是 "tenant" 的别名。
 func ParseScope(s string) (Scope, error) {
 	switch Scope(s) {
-	case "", ScopeWorkspace:
-		return ScopeWorkspace, nil
-	case ScopeGlobal:
+	case "", ScopeGlobal:
 		return ScopeGlobal, nil
 	case ScopeTenant, "user":
 		return ScopeTenant, nil
 	case ScopeSession:
 		return ScopeSession, nil
 	}
-	return "", fmt.Errorf("范围 %q 不合法（global / tenant / workspace / session）", s)
+	return "", fmt.Errorf("范围 %q 不合法（global / tenant / session）", s)
 }
 
 // Owner 取用方所在的位置。Tenant 空 = LocalTenant。
 type Owner struct {
-	Tenant    string
-	Workspace string // 工作区键（如规范化的项目目录）
-	Session   string
+	Tenant  string
+	Session string
 }
 
 // Key 隔离键：同一个键只有一份实例。比范围小的字段为空。
 type Key struct {
-	Kind      string // 资源类别，如 "mcp"
-	ID        string // 定义的标识（含配置指纹：配置变了就是另一份实例）
-	Scope     Scope
-	Tenant    string
-	Workspace string
-	Session   string
+	Kind    string // 资源类别，如 "mcp"
+	ID      string // 定义的标识（含配置指纹：配置变了就是另一份实例）
+	Scope   Scope
+	Tenant  string
+	Session string
 }
 
 // Def 一种实例的定义。
@@ -90,7 +86,7 @@ type Def struct {
 	ID   string
 	// Name 给人看的名字（List 用）；空 = ID。
 	Name string
-	// Scope 最多能共享到哪一级；空 = 工作区。
+	// Scope 最多能共享到哪一级；空 = 全局。
 	Scope Scope
 	// Idle 本定义的空闲回收时长；0 = 管理器的缺省，<0 = 引用归零立即回收。
 	Idle time.Duration
@@ -112,12 +108,7 @@ func (d Def) key(o Owner) (Key, error) {
 	if k.Tenant == "" {
 		k.Tenant = LocalTenant
 	}
-	if sc == ScopeWorkspace {
-		if o.Workspace == "" {
-			return Key{}, fmt.Errorf("resmgr: %s/%s 按%s分配，但取用方没有工作区", d.Kind, d.ID, sc)
-		}
-		k.Workspace = o.Workspace
-	}
+
 	// 会话范围只按会话分（会话 id 全局唯一，与会话目录无关：Mortise docs/89 K11）。
 	if sc == ScopeSession {
 		if o.Session == "" {
@@ -396,7 +387,7 @@ func (m *Manager) reap(e *entry, g int) {
 	}
 }
 
-// Hold 暂缓回收，直到调用返回的函数（可重复调用，只算一次）。切换工作区时旧运行时先交还引用、
+// Hold 暂缓回收，直到调用返回的函数（可重复调用，只算一次）。重建运行时时旧运行时先交还引用、
 // 新运行时再取：期间引用会短暂归零，Hold 保证空闲时长很短（甚至 <0）时全局实例也不在这个空档里被关掉。
 // 结束后仍空闲的实例从头计空闲时长（<0 的立即回收）。
 func (m *Manager) Hold() (release func()) {
@@ -443,7 +434,7 @@ type Instance struct {
 	IdleSince time.Time // 有引用时为零值
 }
 
-// List 当前全部实例，按 Kind、ID、范围、租户、工作区、会话排序。
+// List 当前全部实例，按 Kind、ID、范围、租户、会话排序。
 func (m *Manager) List() []Instance {
 	m.mu.Lock()
 	out := make([]Instance, 0, len(m.entries))
@@ -461,7 +452,7 @@ func (m *Manager) List() []Instance {
 	sort.Slice(out, func(i, j int) bool {
 		a, b := out[i].Key, out[j].Key
 		for _, p := range [][2]string{{a.Kind, b.Kind}, {a.ID, b.ID}, {string(a.Scope), string(b.Scope)},
-			{a.Tenant, b.Tenant}, {a.Workspace, b.Workspace}, {a.Session, b.Session}} {
+			{a.Tenant, b.Tenant}, {a.Session, b.Session}} {
 			if p[0] != p[1] {
 				return p[0] < p[1]
 			}
@@ -493,8 +484,8 @@ func (m *Manager) Close() {
 	}
 }
 
-// Bound 按一个取用方（通常是一个打开的工作区）绑定的视图：Acquire 自动带上 Owner，
-// 并记下经它取的全部引用，Close 时一并交还（工作区关掉后它的引用释放，实例按空闲时长回收）。
+// Bound 按一个取用方（通常是一套运行时）绑定的视图：Acquire 自动带上 Owner，
+// 并记下经它取的全部引用，Close 时一并交还（运行时关掉后它的引用释放，实例按空闲时长回收）。
 type Bound struct {
 	m      *Manager
 	owner  Owner

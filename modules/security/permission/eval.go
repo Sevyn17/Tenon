@@ -1,58 +1,81 @@
 package permission
 
-// 按权限项判定（06 - 工具权限设计方案 §9.5）。
+// 按权限项判定（Mortise docs/89 §3.6）。
 //
-// 每个工具声明它涉及的权限项（toolhub.Item），档位表给每项取值；本次调用涉及的所有项逐项求值，
-// 任一 deny 即拒、任一 ask 即问、全部 allow 才放行。档位没写的项沿继承链回落到最近内置档位的
-// 建议值（再回落封顶值），链上没有内置档位时回落“询问”，不回落 allow。
+// 每个工具声明它涉及的权限项（toolhub.Item），档位的规则表给每项取值；本次调用涉及的所有项逐项求值，
+// 任一 deny 即拒、任一 ask 即问、全部 allow 才放行。
+//
+// 一项在档位里的取值按这个顺序找：规则表里的精确键 → 项声明了 Same 时取 Same 那一项的取值（只借缺省值与目录外取值，
+// 不借模式清单；只许一跳，见 CheckItems）→ 规则表里最长的通配键 → 档位的缺省动作。
 
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
+	"strings"
 
 	"github.com/Sevyn17/tenon/runtime/toolhub"
 )
 
-// suggest 权限项在内置档位 root 下的建议值：插件建议值 → 类别封顶值 → 询问。
-func suggest(it toolhub.Item, root Mode) toolhub.ItemAction {
-	if root == "" {
-		return toolhub.ActionAsk
+// ItemValue 权限项在档位 d 下的取值，以及取值来源说明（界面与 CLI 的取值表用）。
+func ItemValue(d *ModeDef, it toolhub.Item) (ItemSetting, string) {
+	if s, ok := d.Items[it.ID]; ok {
+		return fill(d, it, s), "档位 " + d.Title
 	}
-	if a, ok := it.Suggest[string(root)]; ok && a.Severity() >= 0 {
-		return a
+	if it.Same != "" {
+		if s, key, ok := d.ItemOf(it.Same); ok {
+			return fill(d, it, ItemSetting{Default: s.Default, Outside: s.Outside, Level: s.Level}),
+				fmt.Sprintf("档位 %s（同 %s）", d.Title, key)
+		}
 	}
-	if a, ok := Cap(root, it.Class); ok {
-		return a
+	if s, key, ok := d.ItemOf(it.ID); ok {
+		return fill(d, it, s), fmt.Sprintf("档位 %s（%s）", d.Title, key)
 	}
-	return toolhub.ActionAsk
+	return fill(d, it, ItemSetting{}), "档位 " + d.Title + " 缺省动作"
 }
 
-// ItemValue 权限项在档位 d 下的取值（含回落），以及取值来源说明（mode show 用）。
-func ItemValue(d *ModeDef, it toolhub.Item) (ItemSetting, string) {
-	s, ok := d.ItemOf(it.ID)
-	src := "档位 " + d.Title
-	// 该项「没写值」的判定：level 型看 Level，其它型看 Default。
-	// 2026-11-12（M3）：原来是三重取反 `!ok || (s.Default == "" && it.Type != ItemLevel) ||
-	// (it.Type == ItemLevel && s.Level == "")`，专门处理「同一字段三种含义」；
-	// 现在「哪种型看哪个字段」由 Item 自己回答。
-	missing := !ok || (it.NeedsLevel() && s.Level == "") || (!it.NeedsLevel() && s.Default == "")
-	if missing {
-		fb := "建议值（" + it.Owner + "）"
-		if d.Root == "" {
-			fb = "无内置基础档位，回落询问"
+// fill 没写取值的字段按档位补齐：动作取档位缺省动作，级别取第一个级别。
+func fill(d *ModeDef, it toolhub.Item, s ItemSetting) ItemSetting {
+	if it.NeedsLevel() {
+		if s.Level == "" && len(it.Levels) > 0 {
+			s.Level = it.Levels[0]
 		}
-		if it.NeedsLevel() {
-			if s.Level == "" {
-				s.Level = it.DefaultLevel(string(d.Root))
-			}
-		} else if s.Default == "" {
-			s.Default = suggest(it, d.Root)
+		return s
+	}
+	if s.Default == "" {
+		s.Default = d.Default
+	}
+	return s
+}
+
+// CheckItems 装配期校验注册表：Same 只许一跳，指向的项必须已注册、不是 level 型、本身没有 Same。
+func CheckItems(items []toolhub.Item) error {
+	byID := map[string]toolhub.Item{}
+	for _, it := range items {
+		byID[it.ID] = it
+	}
+	var bad []string
+	for _, it := range items {
+		if it.Same == "" {
+			continue
 		}
-		if !ok {
-			src = fb
+		t, ok := byID[it.Same]
+		switch {
+		case it.NeedsLevel():
+			bad = append(bad, fmt.Sprintf("%s（%s）是 level 型，不能写 Same", it.ID, it.Owner))
+		case !ok:
+			bad = append(bad, fmt.Sprintf("%s（%s）的 Same %s 没有注册", it.ID, it.Owner, it.Same))
+		case t.Same != "":
+			bad = append(bad, fmt.Sprintf("%s（%s）的 Same %s 自己还有 Same %s（只许一跳）", it.ID, it.Owner, it.Same, t.Same))
+		case t.NeedsLevel():
+			bad = append(bad, fmt.Sprintf("%s（%s）的 Same %s 是 level 型", it.ID, it.Owner, it.Same))
 		}
 	}
-	return s, src
+	if len(bad) > 0 {
+		sort.Strings(bad)
+		return fmt.Errorf("permission: 权限项声明不合法，拒绝启动：\n  %s", strings.Join(bad, "\n  "))
+	}
+	return nil
 }
 
 func toAction(a toolhub.ItemAction) Action {
@@ -75,8 +98,8 @@ func severity(a Action) int {
 	return 1
 }
 
-// evalItem 单项求值；level 型项不参与 allow/ask/deny（ok=false）。
-func evalItem(d *ModeDef, it toolhub.Item, tool string, args json.RawMessage) (Decision, bool) {
+// evalItem 单项求值；level 型项不参与 allow/ask/deny（ok=false）。outside 是本次调用的"目录外"条件（why 是说明）。
+func evalItem(d *ModeDef, it toolhub.Item, tool string, args json.RawMessage, outside bool, why string) (Decision, bool) {
 	if it.Type == toolhub.ItemLevel {
 		return Decision{}, false
 	}
@@ -86,19 +109,32 @@ func evalItem(d *ModeDef, it toolhub.Item, tool string, args json.RawMessage) (D
 	}
 	s, _ := ItemValue(d, it)
 	def := toAction(s.Default)
+	// 目录外条件：取缺省值与 outside 里更严的那个（只影响未命中模式时的缺省值）。
+	defWhy := ""
+	if outside && s.Outside != "" {
+		if o := toAction(s.Outside); severity(o) > severity(def) {
+			def, defWhy = o, why
+		}
+	}
+	reason := func(base string) string {
+		if defWhy != "" {
+			return defWhy
+		}
+		return base
+	}
 	if it.Type == toolhub.ItemSwitch {
-		return Decision{Action: def, Reason: fmt.Sprintf("档位 %s：%s → %s", d.Title, it.Title, def), Detail: det(def, "", "")}, true
+		return Decision{Action: def, Reason: reason(fmt.Sprintf("档位 %s：%s → %s", d.Title, it.Title, def)), Detail: det(def, "", "")}, true
 	}
 	subs, err := it.Subject(tool, args)
 	if err != nil {
 		return Decision{Action: AskUser, Reason: fmt.Sprintf("%s：无法取出匹配对象（%v）", it.Title, err)}, true
 	}
 	if len(subs) == 0 {
-		return Decision{Action: def, Reason: fmt.Sprintf("档位 %s：%s → %s", d.Title, it.Title, def), Detail: det(def, "", "")}, true
+		return Decision{Action: def, Reason: reason(fmt.Sprintf("档位 %s：%s → %s", d.Title, it.Title, def)), Detail: det(def, "", "")}, true
 	}
 	worst := Decision{Action: Allow}
 	for _, sub := range subs {
-		act, why, pat := def, fmt.Sprintf("档位 %s：%s %q 未命中，按缺省 %s", d.Title, it.Title, sub, def), ""
+		act, why, pat := def, reason(fmt.Sprintf("档位 %s：%s %q 未命中，按缺省 %s", d.Title, it.Title, sub, def)), ""
 		if p, ok := matchAny(s.Deny, sub); ok {
 			act, why, pat = Deny, fmt.Sprintf("档位 %s：%s %q 命中 deny %s", d.Title, it.Title, sub, p), p
 		} else if p, ok := matchAny(s.Ask, sub); ok {
@@ -123,12 +159,12 @@ func matchAny(pats []string, s string) (string, bool) {
 }
 
 // evalItems 本次调用涉及的所有项求值：任一 deny 拒，任一 ask 问，全 allow 放行。
-// ok=false 表示工具没有参与判定的项（调用方按“未声明一律询问”处理）。
-func evalItems(d *ModeDef, items []toolhub.Item, tool string, args json.RawMessage) (Decision, bool) {
+// ok=false 表示工具没有参与判定的项（调用方按"未声明一律询问"处理）。
+func evalItems(d *ModeDef, items []toolhub.Item, tool string, args json.RawMessage, outside bool, why string) (Decision, bool) {
 	var out Decision
 	any := false
 	for _, it := range items {
-		dec, ok := evalItem(d, it, tool, args)
+		dec, ok := evalItem(d, it, tool, args, outside, why)
 		if !ok {
 			continue
 		}
@@ -140,7 +176,7 @@ func evalItems(d *ModeDef, items []toolhub.Item, tool string, args json.RawMessa
 	return out, any
 }
 
-// Visible 工具在档位 d 下是否进模型工具列表：与参数无关地必然 deny 的工具不显露（§9.5）。
+// Visible 工具在档位 d 下是否进模型工具列表：与参数无关地必然 deny 的工具不显露。
 // 只看 switch 型取 deny、或 match 型缺省 deny 且没有 allow/ask 模式的项。
 func Visible(d *ModeDef, t *toolhub.Tool, items []toolhub.Item) bool {
 	if t == nil || t.NoAuth {

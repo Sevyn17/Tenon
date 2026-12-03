@@ -1,9 +1,8 @@
-// Package permission：权限 Guard（docs/90 - 归档/20 - 插件/05 - 权限.md，docs/90 - 归档/30 - 计划与报告/06 - 工具权限设计方案.md，安全项）。
+// Package permission：权限 Guard（Mortise docs/89 §3.6）。
 //
-// 档位就是配置文件（modes.go）：内置 read-only / ask / workspace（缺省）/ full，另可自定义。
-// 判定顺序：deny 规则 → ask 规则 → allow 规则（公共 + 档位 + 本会话）→ 档位 [tools] → 档位 [effects] → 询问。
-// 之后只收紧：申请比本档更宽的沙箱要确认（带 @沙箱 的 allow 规则可覆盖）；不可信输入回合 allow 降级为 ask；
-// MCP 声明 destructiveHint 的工具 allow 降级为 ask。
+// 档位就是配置文件（modes.go）：内置 read-only / ask / workspace（缺省）/ full 随程序发布，另可自定义。
+// 判定顺序：受保护目录 → deny 规则 → ask 规则 → allow 规则（公共 + 本会话）→ 档位规则表（按权限项，含"目录外"条件）→ 询问。
+// 之后只收紧：申请比本档更宽的沙箱要确认（带 @沙箱 的 allow 规则可覆盖）。
 package permission
 
 import (
@@ -47,9 +46,6 @@ const (
 // AttrWorkspace 工具属性：本工具只能改工作区内的文件（路径已在工具内限定）。
 const AttrWorkspace = toolhub.AttrWorkspace
 
-// AttrDestructive 工具属性：服务端声明本工具有破坏性（MCP destructiveHint），allow 降级为 ask，且不提供“本会话允许”。
-const AttrDestructive = "destructive"
-
 // Decision 判定结果。
 type Decision struct {
 	Action Action
@@ -60,16 +56,14 @@ type Decision struct {
 // Policy 一个会话的权限策略。
 type Policy struct {
 	Mode Mode
-	Def  *ModeDef // 档位定义；nil = 内置缺省档位
-	// Rules 公共规则 + 本会话规则（档位 [rules] 在 Def 里）。
+	Def  *ModeDef // 档位定义；nil = 内核内置档位
+	// Rules 公共规则 + 本会话规则。
 	Rules []Rule
-	// Root 工作区根（路径规则相对它匹配）。
+	// Root 会话工作目录（路径规则相对它匹配；空 = 无目录会话，"目录内"恒假）。
 	Root string
-	// Sandbox 固定沙箱（命令行 -sandbox）；空 = 按档位 [sandbox]。
+	// Sandbox 固定沙箱（命令行 -sandbox）；空 = 按档位 sandbox.level。
 	Sandbox toolhub.SandboxMode
-	// Untrusted 报告本次调用所在回合的输入是否不可信（可空）。
-	Untrusted func(cx *toolhub.Cx) bool
-	// Cap 定义给的权限上限（[use.permission]，08 8.3）；非空时另按它判一次，取两者更严的结论。
+	// Cap 定义给的权限上限（[use.permission]）；非空时另按它判一次，取两者更严的结论。
 	Cap *Policy
 	// Protected 受保护目录（绝对路径，如应用 home）：触及即 deny，先于一切规则，不可覆盖（protect.go）。
 	Protected []string
@@ -88,16 +82,11 @@ func (p Policy) def() *ModeDef {
 }
 
 // SandboxOf 工具在本策略下的沙箱模式。
-func (p Policy) SandboxOf(tool string) toolhub.SandboxMode {
+func (p Policy) SandboxOf(string) toolhub.SandboxMode {
 	if p.Sandbox != "" {
 		return p.Sandbox
 	}
-	_ = tool
 	return p.def().SandboxLevel()
-}
-
-func (p Policy) allRules() []Rule {
-	return append([]Rule(nil), p.Rules...)
 }
 
 // Decide 纯函数判定（便于测试与 explain）。有上限档位（Cap）时两边各判一次，取更严的结论：
@@ -107,14 +96,12 @@ func (p Policy) Decide(cx *toolhub.Cx, args json.RawMessage) Decision {
 	if p.Cap == nil {
 		return d
 	}
-	c := *p.Cap
-	c.Untrusted = p.Untrusted
-	cd := c.Decide(cx, args) // 上限可以再带上限（子会话：自己的定义 + 父会话），逐层取严
+	cd := p.Cap.Decide(cx, args) // 上限可以再带上限，逐层取严
 	if severity(cd.Action) > severity(d.Action) {
-		cd.Reason = "智能体权限上限 " + string(c.Mode) + "：" + cd.Reason
+		cd.Reason = "智能体权限上限 " + string(p.Cap.Mode) + "：" + cd.Reason
 		if cd.Detail != nil {
 			x := *cd.Detail
-			x.Cap = string(c.Mode)
+			x.Cap = string(p.Cap.Mode)
 			cd.Detail = &x
 		}
 		return cd
@@ -123,43 +110,19 @@ func (p Policy) Decide(cx *toolhub.Cx, args json.RawMessage) Decision {
 }
 
 func (p Policy) decide(cx *toolhub.Cx, args json.RawMessage) Decision {
-	name := cx.Tool.Spec.Name
-	d := p.base(cx, args)
-	if d.Action != Allow {
-		return d
-	}
-	if on, _ := cx.Tool.Attrs[AttrDestructive].(bool); on {
-		return Decision{Action: AskUser, Reason: "服务端声明此操作具有破坏性"}
-	}
-	if p.Untrusted != nil && p.Untrusted(cx) {
-		var det *toolhub.ReasonDetail
-		if d.Detail != nil {
-			x := *d.Detail
-			x.Action, x.Untrusted = string(AskUser), true
-			det = &x
-		}
-		return Decision{Action: AskUser, Reason: d.Reason + "（输入不可信，降级为确认）", Detail: det}
-	}
-	_ = name
-	return d
-}
-
-func (p Policy) base(cx *toolhub.Cx, args json.RawMessage) Decision {
 	if dir, ok := p.protectedHit(args); ok {
 		return protectedDecision(dir)
 	}
 	name := cx.Tool.Spec.Name
-	rules := p.allRules()
-	q := p
-	q.Rules = rules
+	rules := p.Rules
 	for _, act := range []Action{Deny, AskUser} {
 		for _, r := range rules {
-			if r.Action == act && q.hit(r, name, args) {
+			if r.Action == act && p.hit(r, name, args) {
 				return Decision{Action: act, Reason: fmt.Sprintf("规则 %s → %s", r, act)}
 			}
 		}
 	}
-	if r, ok := q.unseen(name, args, rules); ok {
+	if r, ok := p.unseen(name, args, rules); ok {
 		return Decision{Action: AskUser, Reason: fmt.Sprintf("命令含规则看不全的写法（命令替换 / 后台 / 重定向），规则 %s 无法确认未命中，改为询问", r)}
 	}
 	// 申请了比本档更宽的沙箱：只认带足够沙箱模式的 allow 规则，否则询问
@@ -169,49 +132,34 @@ func (p Policy) base(cx *toolhub.Cx, args json.RawMessage) Decision {
 	if on, _ := cx.Tool.Attrs[toolhub.AttrSandboxed].(bool); on {
 		wider = req != "" && toolhub.SandboxWider(req, sb)
 	}
-	if r, ok := q.allowed(name, args, func(r Rule) bool {
+	if r, ok := p.allowed(name, args, func(r Rule) bool {
 		return !wider || (r.Sandbox != "" && !toolhub.SandboxWider(req, r.Sandbox))
 	}); ok {
 		return Decision{Action: Allow, Reason: fmt.Sprintf("规则 %s → allow", r)}
 	}
-	def := p.def()
 	act, why := AskUser, ""
 	var detail *toolhub.ReasonDetail
+	outWhy, outside := p.outsideWorkdir(cx, args)
 	if cx.Tool.NoAuth {
 		act, why = Allow, fmt.Sprintf("%s 声明无需授权", name)
-	} else if dec, ok := evalItems(def, cx.Items, name, args); ok {
-		act, why = dec.Action, dec.Reason
-		detail = dec.Detail
+	} else if dec, ok := evalItems(p.def(), cx.Items, name, args, outside, outWhy); ok {
+		act, why, detail = dec.Action, dec.Reason, dec.Detail
 	} else if len(cx.Tool.Items) > 0 {
 		why = fmt.Sprintf("%s 的权限项只有级别项，按询问处理", name)
 	} else {
-		// §9.3：未声明权限项的工具一律询问（漏声明的代价是啰嗦，不是失守）。
+		// 未声明权限项的工具一律询问（漏声明的代价是啰嗦，不是失守）。
 		why = fmt.Sprintf("%s 未声明权限项，按询问处理", name)
 	}
 	if act == Allow && wider {
 		return Decision{Action: AskUser, Reason: fmt.Sprintf("%s 申请沙箱 %s（本档 %s）", name, req, sb)}
 	}
-	if act == Allow && !cx.Tool.NoAuth {
-		if why2, out := p.outsideWorkdir(cx, args); out {
-			var det *toolhub.ReasonDetail
-			if detail != nil {
-				x := *detail
-				x.Action = string(AskUser)
-				det = &x
-			}
-			return Decision{Action: AskUser, Reason: why2, Detail: det}
-		}
-	}
 	return Decision{Action: act, Reason: why, Detail: detail}
 }
 
-// outsideWorkdir 条件「路径在会话工作目录内」（Mortise docs/89 §3.6）：档位放行的写操作只在目录内自动通过，
-// 目录外改为询问。full 及以它为基础的档位不受此限。会话没有工作目录时「目录内」恒假：
-// 写文件与可能写文件的命令（shell 等）一律询问。显式 allow 规则在这之前已放行，不受影响。
+// outsideWorkdir 规则表的"目录外"条件（Mortise docs/89 §3.6）：本次调用写的路径在会话工作目录外，
+// 或会话没有工作目录而工具会写文件（写文件工具、shell 等可能写文件的命令）。只写文件的工具才看这个条件；
+// 档位里写了 outside 的项按它取值（workspace 档位：目录外写改为询问）。
 func (p Policy) outsideWorkdir(cx *toolhub.Cx, args json.RawMessage) (string, bool) {
-	if p.def().Root == Full {
-		return "", false
-	}
 	attrs := cx.Tool.Attrs
 	field, _ := attrs[toolhub.AttrWritePath].(string)
 	mayWrite, _ := attrs[toolhub.AttrMayWrite].(bool)
@@ -227,10 +175,7 @@ func (p Policy) outsideWorkdir(cx *toolhub.Cx, args json.RawMessage) (string, bo
 	var m map[string]any
 	_ = json.Unmarshal(args, &m)
 	path, _ := m[field].(string)
-	if path == "" {
-		return "", false
-	}
-	if InWorkdir(p.Root, path) {
+	if path == "" || InWorkdir(p.Root, path) {
 		return "", false
 	}
 	return fmt.Sprintf("%s 写工作目录外的路径 %s，需要确认", cx.Tool.Spec.Name, path), true
@@ -269,31 +214,6 @@ func (p Policy) withRoot(root string) Policy {
 		p.Cap = &c
 	}
 	return p
-}
-
-// effectLabel 效果的中文名。
-func effectLabel(e string) string {
-	switch e {
-	case toolhub.EffectRead:
-		return "读"
-	case toolhub.EffectWrite:
-		return "写工作区"
-	case toolhub.EffectExec:
-		return "执行"
-	case toolhub.EffectNetwork:
-		return "联网"
-	case toolhub.EffectInteract:
-		return "交互"
-	case toolhub.EffectSpawn:
-		return "派生"
-	case toolhub.EffectCollab:
-		return "协作写"
-	case toolhub.EffectOrchestrate:
-		return "编排"
-	case toolhub.EffectExternal:
-		return "外来（MCP）"
-	}
-	return e
 }
 
 // Rule 一条规则。Tool 为工具名（"*" 匹配全部）。
@@ -496,9 +416,8 @@ func Glob(pat, s string) bool {
 	return strings.HasSuffix(s, last)
 }
 
-// Layer 构造 toolhub Guard 层。policy 按会话取（档位可切换）。已批准的调用（cx.Approved，toolhub 按挂起记录
+// Authorizer 构造工具管理器的授权判定。policy 按会话取（档位可切换）。已批准的调用（cx.Approved，toolhub 按挂起记录
 // 核对过参数哈希）免确认。
-
 func Authorizer(policy func(sessionID string) Policy) toolhub.Authorizer {
 	return toolhub.AuthorizerFunc(func(ctx context.Context, cx *toolhub.Cx, args json.RawMessage) (toolhub.Decision, error) {
 		p := policy(cx.SessionID)

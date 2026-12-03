@@ -14,30 +14,6 @@ import (
 	"github.com/Sevyn17/tenon/runtime/toolhub"
 )
 
-// failModel 可配置前 N 次调用失败（fail < 0 表示一直失败），用于所属树策略测试。
-type failModel struct {
-	mu    sync.Mutex
-	calls int
-	fail  int
-}
-
-func (m *failModel) Stream(context.Context, session.Request, func(string)) (session.AssistantItem, session.StopReason, error) {
-	m.mu.Lock()
-	n := m.calls
-	m.calls++
-	m.mu.Unlock()
-	if m.fail < 0 || n < m.fail {
-		return session.AssistantItem{}, session.StopReason{}, errors.New("model: 故障")
-	}
-	return session.AssistantItem{Content: session.Content{session.NewTextPart("ok")}}, session.StopReason{V: "stop"}, nil
-}
-
-func (m *failModel) getCalls() int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.calls
-}
-
 // TestInterruptPublishesAndKeepsSession：中断把回合收尾成 Cancelled，会话仍可继续收信。
 func TestInterruptPublishesAndKeepsSession(t *testing.T) {
 	m := &scriptedModel{gate: make(chan struct{}), start: make(chan int, 8)}

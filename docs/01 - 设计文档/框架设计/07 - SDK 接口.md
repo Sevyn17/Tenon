@@ -99,7 +99,7 @@
 |---|---|---|
 | 只有修 bug / 内部重构，公开面不变 | patch（`v0.1.3`） | 修 flake、改注释 |
 | **公开面有增删或签名变化** | **minor（`v0.2.0`）** | 删 `MemoryStore`、`GuardRule` 体系重构 |
-| 只增不删（加选项、加方法、加字段） | patch 或 minor 均可，倾向 patch | 加 `WithLayeredConfig` |
+| 只增不删（加选项、加方法、加字段） | patch 或 minor 均可，倾向 patch | 加 `WithUserConfig` |
 
 > **注意**：v0 期间「接口可以改」说的是**允许改**，不是说**不用升 minor**。
 > semver 的 `v0.x.y` 里 `x` 是 minor，破坏性变更该动 `x`。把破坏性变更塞进 patch 号

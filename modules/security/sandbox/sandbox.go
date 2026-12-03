@@ -35,9 +35,6 @@ var ErrUnavailable = errors.New(Code)
 // AttrSandboxed 工具属性：本工具的执行受沙箱约束，参数可带 sandbox_permissions。
 const AttrSandboxed = toolhub.AttrSandboxed
 
-// ParseMode 校验模式名（空 = workspace-write）。
-func ParseMode(s string) (Mode, error) { return toolhub.ParseSandboxMode(s) }
-
 func rank(m Mode) int { return m.Rank() }
 
 // Wider 报告 a 是否严格宽于 b。

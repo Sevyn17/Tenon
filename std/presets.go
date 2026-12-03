@@ -62,9 +62,3 @@ func Default() tenon.Option { return tenon.WithComponents(defaultComponents...) 
 
 // Minimal 最小预设（10 10.2）：内核 + 上下文（含压缩所需的模型组件）。原 tenon.Minimal。
 func Minimal() tenon.Option { return tenon.WithComponents(minimalComponents...) }
-
-// DefaultNames / MinimalNames 两组预设的组件名（副本）。
-func DefaultNames() []string { return append([]string(nil), defaultComponents...) }
-
-// MinimalNames 见 DefaultNames。
-func MinimalNames() []string { return append([]string(nil), minimalComponents...) }

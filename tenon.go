@@ -79,8 +79,8 @@ type config struct {
 	inline       []Agent
 	defaultAgent string
 	secrets      func(string) (string, error) // WithSecrets
-	// layers 部署期配置的分层来源（WithLayeredConfig，18 方案第四节）。
-	layers component.LayeredConfig
+	// userCfg 用户层部署期配置（WithUserConfig，18 方案第四节）。
+	userCfg component.UserConfig
 }
 
 // WithComponents 按名字装配已登记的组件（Mortise docs/62 K6）。根包不登记任何标准模块：
@@ -238,12 +238,12 @@ func WithKernel(kv map[string]any) Option {
 	}
 }
 
-// WithLayeredConfig 提供部署期配置的分层来源（18 方案第四节）：hooks、permission、mcp
-// 从这里按层取配置，不再自己读文件。nil（缺省）= 没有外部配置，组件只用代码里给的值。
+// WithUserConfig 提供用户层部署期配置（18 方案第四节）：hooks、permission、mcp
+// 从这里取配置，不自己读文件。nil（缺省）= 没有外部配置，组件只用代码里给的值。
 // 会话级组件配置（use.*）不走这里，只经 sessioncfg.Resolver（docs/89 §3.1）。
-func WithLayeredConfig(src component.LayeredConfig) Option {
+func WithUserConfig(src component.UserConfig) Option {
 	return func(c *config) error {
-		c.layers = src
+		c.userCfg = src
 		return nil
 	}
 }
@@ -521,8 +521,8 @@ func buildInject(c *config, h *host.Host, ui assemble.UI, workdir string,
 	if c.models != nil {
 		inject[assemble.ServiceModelhub] = c.models
 	}
-	if c.layers != nil {
-		inject[component.KeyLayers.Name()] = c.layers
+	if c.userCfg != nil {
+		inject[component.KeyUserConfig.Name()] = c.userCfg
 	}
 	return inject
 }

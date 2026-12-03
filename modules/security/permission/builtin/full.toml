@@ -1,0 +1,15 @@
+# 内置档位（随程序发布，写死；格式同用户自定义档位，见 modes.go）。
+# 产品可经 service:permission.builtins 整套换成自己的一份（必须含 read-only / ask / workspace / full）。
+name = "Full access"
+description = "Everything runs directly; commands are not sandboxed"
+default = "allow"
+
+[items]
+"fs.read"       = { default = "allow" }
+"fs.write"      = { default = "allow" }
+"shell.exec"    = { default = "allow" }
+"shell.job"     = { default = "allow" }
+"web.fetch"     = { default = "allow" }
+"web.search"    = { default = "allow" }
+"mcp.*"         = { default = "allow" }
+"sandbox.level" = { level = "danger-full-access" }

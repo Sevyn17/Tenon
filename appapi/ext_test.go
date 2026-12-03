@@ -224,7 +224,7 @@ func TestExtensionRebuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	rl := &fakeReloader{}
-	app.o.Workspaces = rl
+	app.o.Reloader = rl
 	if err := app.Rebuild(context.Background(), false, nil); err != nil || rl.reloads != 1 {
 		t.Fatalf("%v %d", err, rl.reloads)
 	}

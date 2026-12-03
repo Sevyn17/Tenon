@@ -10,9 +10,8 @@ import (
 	"github.com/Sevyn17/tenon/appapi/wire"
 )
 
-// fakeReloader 实现 Workspaces + Reloader；err 非空时 Reload 返回它。
+// fakeReloader 实现 Reloader；err 非空时 Reload 返回它。
 type fakeReloader struct {
-	fakeWorkspaces
 	reloads int
 	err     error
 }
@@ -45,15 +44,12 @@ func TestV2WorkspaceReload(t *testing.T) {
 	_, e := call2(t, app, "workspace.reload", `{}`)
 	wantCode(t, e, wire.CodeUnsupported, "")
 
-	app.o.Workspaces = &fakeWorkspaces{}
 	if slices.Contains(capsOf(t, app), "reload") {
-		t.Fatal("只能切换、不能重建的管理器不应报 reload")
+		t.Fatal("没有运行时管理器时不应报 reload")
 	}
-	_, e = call2(t, app, "workspace.reload", `{}`)
-	wantCode(t, e, wire.CodeUnsupported, "")
 
 	rl := &fakeReloader{}
-	app.o.Workspaces = rl
+	app.o.Reloader = rl
 	if !slices.Contains(capsOf(t, app), "reload") {
 		t.Fatal("能重建时应报 reload 能力")
 	}

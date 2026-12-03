@@ -9,10 +9,12 @@ import (
 	"github.com/Sevyn17/tenon/runtime/component"
 )
 
-// fakeLayers 测试用的配置来源：层按给定顺序返回。
-type fakeLayers []component.ConfigLayer
+// fakeUser 测试用的用户层配置来源。
+type fakeUser component.ConfigFiles
 
-func (f fakeLayers) Layers(context.Context) ([]component.ConfigLayer, error) { return f, nil }
+func (f fakeUser) Load(context.Context) (component.ConfigFiles, error) {
+	return component.ConfigFiles(f), nil
+}
 
 type testUI struct{}
 
@@ -22,19 +24,21 @@ func (testUI) Ask(context.Context, string, []string) (string, error) {
 	return "", errors.New("no ui")
 }
 
-func hookLayer(origin string, cmd string) component.ConfigLayer {
-	return component.ConfigLayer{Name: origin, Origin: origin,
-		Values: map[string]any{"hooks": map[string]any{
-			"hook": []map[string]any{{"event": "stop", "command": cmd}}}}}
+func hookFiles(cmd string) fakeUser {
+	return fakeUser{Where: "user", Values: map[string]any{"hooks": map[string]any{
+		"hook": []map[string]any{{"event": "stop", "command": cmd}}}}}
 }
 
-// assembleHooks 只装 hooks 一个组件；layers 为 nil 时不注入配置来源。
-func assembleHooks(t *testing.T, layers component.LayeredConfig) *plug {
+// assembleHooks 只装 hooks 一个组件；src 为 nil 时不注入配置来源。extra 是产品额外交来的钩子（可空）。
+func assembleHooks(t *testing.T, src component.UserConfig, extra []Hook) *plug {
 	t.Helper()
 	p := &plug{}
 	inject := map[string]any{assemble.ServiceUI: testUI{}}
-	if layers != nil {
-		inject[component.KeyLayers.Name()] = layers
+	if src != nil {
+		inject[component.KeyUserConfig.Name()] = src
+	}
+	if extra != nil {
+		inject[ServiceExtraHooks] = extra
 	}
 	_, err := component.Assemble(component.Spec{
 		Plugins:   []component.Entry{{Name: "hooks"}},
@@ -47,31 +51,27 @@ func assembleHooks(t *testing.T, layers component.LayeredConfig) *plug {
 	return p
 }
 
-// 18 方案第四节：hooks 不自己读文件，从配置层取；只有用户层（docs/89 K1），用户来源不脱敏，
-// 其余来源脱敏（脱敏跟来源走）。
-func TestHooksFromLayers(t *testing.T) {
-	p := assembleHooks(t, fakeLayers{
-		hookLayer(component.OriginUser, "user"),
-		hookLayer("other", "other"),
-	})
+// 18 方案第四节：hooks 不自己读文件，从用户层取（docs/89 K1）；用户的钩子不脱敏，
+// 产品额外交来的（插件包）排在后面并脱敏。
+func TestHooksFromUserConfig(t *testing.T) {
+	p := assembleHooks(t, hookFiles("user"), []Hook{{Event: Stop, Command: "pkg"}})
 	hs := p.r.Cfg.Hook
-	if len(hs) != 2 || hs[0].Command != "user" || hs[1].Command != "other" {
-		t.Fatalf("应按来源顺序得到 user、other：%+v", hs)
+	if len(hs) != 2 || hs[0].Command != "user" || hs[1].Command != "pkg" {
+		t.Fatalf("应按顺序得到 user、pkg：%+v", hs)
 	}
 	if hs[0].scrub || !hs[1].scrub {
-		t.Fatalf("用户来源不脱敏、其余来源脱敏：user=%v other=%v", hs[0].scrub, hs[1].scrub)
+		t.Fatalf("用户钩子不脱敏、产品交来的脱敏：user=%v pkg=%v", hs[0].scrub, hs[1].scrub)
 	}
 }
 
-// 配置层里的钩子照样校验（与文件、插件包共用 checkHooks）。
-func TestHooksFromLayersValidates(t *testing.T) {
-	bad := component.ConfigLayer{Name: "user", Origin: component.OriginUser,
-		Values: map[string]any{"hooks": map[string]any{
-			"hook": []map[string]any{{"event": "nope", "command": "x"}}}}}
+// 用户层里的钩子照样校验（与文件、插件包共用 checkHooks）。
+func TestHooksFromUserConfigValidates(t *testing.T) {
+	bad := fakeUser{Where: "user", Values: map[string]any{"hooks": map[string]any{
+		"hook": []map[string]any{{"event": "nope", "command": "x"}}}}}
 	p := &plug{}
 	_, err := component.Assemble(component.Spec{
 		Plugins:   []component.Entry{{Name: "hooks"}},
-		Inject:    map[string]any{assemble.ServiceUI: testUI{}, component.KeyLayers.Name(): fakeLayers{bad}},
+		Inject:    map[string]any{assemble.ServiceUI: testUI{}, component.KeyUserConfig.Name(): bad},
 		Instances: map[string]component.Component{"hooks": p},
 	})
 	if err == nil {
@@ -80,8 +80,8 @@ func TestHooksFromLayersValidates(t *testing.T) {
 }
 
 // 没注入配置来源：不从外部取配置（嵌入场景的缺省）。
-func TestHooksWithoutLayers(t *testing.T) {
-	p := assembleHooks(t, nil)
+func TestHooksWithoutUserConfig(t *testing.T) {
+	p := assembleHooks(t, nil, nil)
 	if n := len(p.r.Cfg.Hook); n != 0 {
 		t.Fatalf("没有配置来源时应无钩子，得 %d 条", n)
 	}
