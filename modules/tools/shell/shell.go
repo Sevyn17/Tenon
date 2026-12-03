@@ -348,6 +348,14 @@ func (s *Shell) callShell(ctx context.Context, cx *toolhub.Cx, raw json.RawMessa
 	}
 	if err := cmd.Start(); err != nil {
 		cleanup()
+		// 截止时间在进程启动前就到了（负载高时构造命令、找可执行文件就用完了 1 秒级的 timeout）：
+		// exec.Cmd.Start 直接返回 ctx.Err()。这是超时 / 取消，不是命令无法执行，按同样的口径报。
+		switch {
+		case errors.Is(rctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil:
+			return failText(fmt.Sprintf("[超时 %d 秒，命令未启动]", int(to.Seconds()))), nil
+		case ctx.Err() != nil:
+			return failText("[已取消，命令未启动]"), nil
+		}
 		return toolhub.Failf("无法执行命令：%v", err), nil
 	}
 	cleanup()

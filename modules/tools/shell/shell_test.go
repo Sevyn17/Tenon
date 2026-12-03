@@ -106,6 +106,25 @@ func TestShellTimeoutKillsTree(t *testing.T) {
 	}
 }
 
+// 截止时间在进程启动前就到了：报超时，不报「无法执行命令」（2026-12-03：满载时 1 秒的 timeout 在
+// exec.Cmd.Start 之前用完，Start 返回 context deadline exceeded，TestShellTimeoutKillsTree 偶发失败）。
+// 用替换的 argv 在构造命令时睡过截止时间，确定地走到这条路径。
+func TestShellTimeoutBeforeStart(t *testing.T) {
+	s := NewShell(t.TempDir())
+	argv := s.argv
+	s.argv = func(c string) []string { time.Sleep(1500 * time.Millisecond); return argv(c) }
+	out, isErr := callT(t, s, "shell", `{"command":"echo hi","timeout":1}`)
+	if !isErr || !strings.Contains(out, "超时 1 秒") || strings.Contains(out, "无法执行") {
+		t.Fatalf("启动前超时应报超时: %q", out)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.argv = func(c string) []string { cancel(); return argv(c) }
+	o, err := shellTool(s, "shell").Call(ctx, &toolhub.Cx{}, json.RawMessage(`{"command":"echo hi"}`))
+	if err != nil || o.Status != session.ToolError || !strings.Contains(o.Content[0].Text, "已取消") {
+		t.Fatalf("启动前取消应报已取消: %+v %v", o, err)
+	}
+}
+
 // 后台 job：启动 → 等待输出 → 增量读 → kill。
 //
 // 2026-11-12：修了两个「负载高时才会暴露」的脆弱点（本地全量测试曾偶发失败一次，
@@ -144,9 +163,33 @@ func TestShellBackgroundJob(t *testing.T) {
 	cmd := "echo start; " + sleepCmd(2) + "; echo end"
 	out, _ := callT(t, s, "shell", `{"command":`+q(cmd)+`,"background":true}`)
 	id1 := jobID(out)
-	out, _ = callT(t, s, "job_output", `{"id":"`+id1+`","wait":true,"timeout":10}`)
-	if !strings.Contains(out, "start") || !strings.Contains(out, "end") || !strings.Contains(out, "已结束，退出码 0") {
-		t.Fatalf("等待结束后应有全部输出（id=%s）: %q", id1, out)
+	// 等到 job 真的结束：每次 wait 最多 5 秒，没结束就把这段增量记下再等。原先只等一次 10 秒，
+	// 默认把「PowerShell 启动 + 2 秒 sleep + 退出」算进 10 秒墙钟里；机器满载时（2026-12-03 复现：
+	// CPU 100%，-count=20 -cpu 1,4 失败 29/40）启动就要好几秒，等满 10 秒时 job 还在跑，
+	// 返回「运行中」被当成输出不全。现在断言的是真正的性质：结束那次之前的增量拼起来是全部输出，
+	// 各段不重复，结束标记只在 job 结束后出现。
+	var all strings.Builder
+	ended := false
+	for deadline := time.Now().Add(2 * time.Minute); time.Now().Before(deadline); {
+		out, _ = callT(t, s, "job_output", `{"id":"`+id1+`","wait":true,"timeout":5}`)
+		all.WriteString(out)
+		if strings.Contains(out, "已结束") {
+			ended = true
+			if !strings.Contains(out, "已结束，退出码 0") {
+				t.Fatalf("job 应正常结束（id=%s）: %q", id1, out)
+			}
+			break
+		}
+		if !strings.Contains(out, "运行中") {
+			t.Fatalf("没结束时应报运行中（id=%s）: %q", id1, out)
+		}
+	}
+	got := all.String()
+	if !ended {
+		t.Fatalf("job 2 分钟内没有结束（id=%s）: %q", id1, got)
+	}
+	if strings.Count(got, "start") != 1 || strings.Count(got, "end") != 1 {
+		t.Fatalf("结束前各次读到的增量拼起来应是全部输出、且不重复（id=%s）: %q", id1, got)
 	}
 	out, _ = callT(t, s, "job_output", `{"id":"`+id1+`"}`)
 	if strings.Contains(out, "start") {

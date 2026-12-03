@@ -27,29 +27,58 @@ func tput(t *testing.T, root, rel, s string) {
 	}
 }
 
-// same 增量快照必须与全量遍历完全相同。
+// same 增量快照必须与全量遍历相同：通知晚到时最多等 settleWait，期间反复取增量快照，直到一致。
+//
+// Windows 的 ReadDirectoryChangesW 完成包不在写文件的系统调用里同步入队（见 tree_windows.go），
+// drain 只等 drainFirst / drainSettle 毫秒；机器满载时完成包可以晚于这个窗口，这次 Snapshot 就看不到
+// 刚发生的改动，下一次 Snapshot 排空时才补上（产品侧回合末用 full 兜底，docs/89 K7）。原先只比一次，
+// 把「通知在 10 ms 内到」当成了保证：TestTreeRandom 在 K1 基线起全量并发下偶发，
+// 2026-12-03 把等待改成 0 能稳定复现（「增量少了刚写的文件 / mtime 是旧的」）。
+// 现在断言真正的性质：每个改动的通知都会到、到了就被正确应用。通知真丢了（或应用错了）
+// 等满也不会一致，照样失败。
 func same(t *testing.T, tr *Tree, step string) uint64 {
 	t.Helper()
-	got, gen, err := tr.Snapshot(context.Background(), false)
-	if err != nil {
-		t.Fatalf("%s：%v", step, err)
+	deadline := time.Now().Add(settleWait)
+	for tries := 1; ; tries++ {
+		got, gen, err := tr.Snapshot(context.Background(), false)
+		if err != nil {
+			t.Fatalf("%s：%v", step, err)
+		}
+		want, err := WalkSkip(context.Background(), tr.Root(), 0, testSkip)
+		if err != nil {
+			t.Fatal(err)
+		}
+		diff := snapDiff(got, want)
+		if diff == "" {
+			if tries > 1 {
+				t.Logf("%s：第 %d 次取快照才一致（通知晚到）", step, tries)
+			}
+			return gen
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s：等 %v 仍不一致：%s", step, settleWait, diff)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	want, err := WalkSkip(context.Background(), tr.Root(), 0, testSkip)
-	if err != nil {
-		t.Fatal(err)
-	}
+}
+
+// settleWait 等通知到齐的上限。正常情况第一次就一致，只有满载时才会用到。
+const settleWait = 10 * time.Second
+
+// snapDiff 增量与全量的第一处差异；相同返回空串。
+func snapDiff(got, want map[string]FileStat) string {
 	for k, w := range want {
 		g, ok := got[k]
 		if !ok || g.Size != w.Size || !g.ModTime.Equal(w.ModTime) {
-			t.Fatalf("%s：%s 增量=%+v(%v) 全量=%+v", step, k, g, ok, w)
+			return fmt.Sprintf("%s 增量=%+v(%v) 全量=%+v", k, g, ok, w)
 		}
 	}
 	for k := range got {
 		if _, ok := want[k]; !ok {
-			t.Fatalf("%s：增量多出 %s", step, k)
+			return "增量多出 " + k
 		}
 	}
-	return gen
+	return ""
 }
 
 func TestTreeIncremental(t *testing.T) {
@@ -266,9 +295,18 @@ func TestTreeCloseNoLeak(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	time.Sleep(50 * time.Millisecond)
-	if g := runtime.NumGoroutine(); g > g0 {
-		t.Fatalf("goroutine %d → %d", g0, g)
+	// Tree 不起 goroutine，泄漏就是一直多出来的 goroutine。原先固定睡 50 ms 后比一次：
+	// NumGoroutine 把正在执行用户代码的终结器 / cleanup 协程也算进去，满载时比较的那一刻多一个就误报。
+	// 改成轮询到不多为止；真泄漏会一直多，等满照样失败，并打出全部协程栈便于定位。
+	var g int
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if g = runtime.NumGoroutine(); g <= g0 || time.Now().After(deadline) {
+			break
+		}
+	}
+	if g > g0 {
+		buf := make([]byte, 1<<20)
+		t.Fatalf("goroutine %d → %d，5 秒内没有回落：\n%s", g0, g, buf[:runtime.Stack(buf, true)])
 	}
 	if fd := openFDs(); fd0 >= 0 && fd > fd0 {
 		t.Fatalf("文件描述符 %d → %d", fd0, fd)

@@ -276,11 +276,22 @@ func (h Handle) Done() <-chan struct{} { return h.a.exit }
 // Err actor 退出原因。
 func (h Handle) Err() error { return h.a.exitErr }
 
-// InTurn 会话是否有进行中的回合（protocol 2：send 的 queued、需空闲命令的 not_idle 判断）。
+// InTurn 会话是否有进行中的回合（protocol 2：send 的 queued 判断）。回合收尾（TurnEnding）期间仍为真：
+// Turn 中间件的收尾、after_turn 钩子都还在跑。
 func (h Handle) InTurn() bool {
 	h.a.mu.Lock()
 	defer h.a.mu.Unlock()
 	return h.a.inTurn
+}
+
+// TurnEnding 回合已走到结束、正在收尾：回合结束的检查点（run_state = idle，空闲事件）此时正要提交或已提交，
+// 本回合不会再受理回合中的命令。这时用 Do 投的命令排在收尾之后按空闲执行，所以需空闲的命令
+// 应按 InTurn() && !TurnEnding() 判断忙（docs/89 §12.3 第 4 条：收到空闲事件后立刻发不该被拒）。
+// 在 actor 之外直接读写会话数据、要等收尾全部完成的调用方仍看 InTurn。
+func (h Handle) TurnEnding() bool {
+	h.a.mu.Lock()
+	defer h.a.mu.Unlock()
+	return h.a.ending
 }
 
 // Open 打开（不存在则新建，origin = new）。已打开的返回同一句柄。
@@ -405,6 +416,7 @@ func (h *Host) open(ctx context.Context, id, def string, f Factory, pre func(*ag
 		waiters: map[string]chan bool{}}
 	a.mailDirty.Store(true) // 打开时可能有积压信件：第一次步边界读一次
 	ag.Between = a.between
+	ag.OnTurnDone = a.turnDone
 	if ag.Hub != nil {
 		a.wireConfirm()
 	}
@@ -553,7 +565,9 @@ type actor struct {
 	barriers []Command
 	cancel   context.CancelFunc
 	inTurn   bool
-	waiters  map[string]chan bool // 等确认的调用
+	// ending 回合已走到结束（turnDone，空闲事件随即发出），正在收尾；inTurn 仍为真。受 mu 保护。
+	ending  bool
+	waiters map[string]chan bool // 等确认的调用
 	// processing 是 drainInbox 当前回合正在消费的 inbox 项（T2a-1：回合中插入不重复取同一条）。
 	processing map[string]bool
 	// turnQueued 是回合开始时就已在信箱里的项：它们属于本回合或更早，不中途插入，留给下一回合（13 13.3 分轮）。

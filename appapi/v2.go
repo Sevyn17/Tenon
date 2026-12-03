@@ -809,7 +809,7 @@ func (v *App) Delete(ctx context.Context, in wire.SessionArgs) (wire.Empty, erro
 	}
 	id := in.Session
 	if hd, ok := v.o.Host.Get(id); ok {
-		if hd.InTurn() {
+		if hd.InTurn() && !hd.TurnEnding() { // 收尾中：Close 排在收尾之后，等 actor 退出再删
 			return wire.Empty{}, fmt.Errorf("%w: session %s has a turn in progress", session.ErrNotIdle, id)
 		}
 		if err := hd.Do(host.Command{Kind: host.Close, Text: "deleted"}); err != nil && !errors.Is(err, host.ErrClosed) {
@@ -1238,7 +1238,8 @@ func (v *App) idleHandle(ctx context.Context, id string) (host.Handle, error) {
 	if err != nil {
 		return host.Handle{}, err
 	}
-	if hd.InTurn() {
+	// 回合在收尾（空闲事件已发）不算忙：命令经 actor 队列排在收尾之后执行（docs/89 §12.3 第 4 条）。
+	if hd.InTurn() && !hd.TurnEnding() {
 		return host.Handle{}, fmt.Errorf("%w: session %s has a turn in progress", session.ErrNotIdle, id)
 	}
 	return hd, nil

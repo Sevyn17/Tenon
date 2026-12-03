@@ -383,6 +383,13 @@ func TestLeaseTakeoverRejectsStaleWrites(t *testing.T) {
 	// 另一个进程内宿主接管：epoch 加一。
 	rB := newT2Rig(t, rA.db, &scriptedModel{}, 0, nil)
 	hdB := mustOpen(t, rB.h, "s1")
+	// 等 B 的 actor 跑完打开时的那次 drainInbox、进入空闲。两个宿主共用同一个信箱：原先不等，
+	// 负载高时 B 的 goroutine 晚起，打开时的 drainInbox 读到了 A 刚落 inbox 的「二」并处理掉，
+	// A 醒来信箱已空、不写库，就收不到 ErrLeaseLost（2026-12-03 复现：-count=20 -cpu 1,4 失败 10/40，
+	// 失败时 B 的历史里已有「二」、信箱为空）。B 空闲后只有被叫醒才读信箱，「二」只叫醒 A。
+	if err := hdB.Wait(); err != nil {
+		t.Fatal(err)
+	}
 	// 旧宿主再写：下一个检查点应被存储拒绝。
 	if err := hdA.Do(Command{Kind: Send, Text: "二"}); err != nil {
 		t.Fatal(err)

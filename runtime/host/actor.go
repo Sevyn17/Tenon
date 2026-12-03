@@ -685,12 +685,12 @@ func (a *actor) turn(ctx context.Context, resumed bool, f func(context.Context) 
 	a.failErr = nil    // 新的一轮：上一轮的失败不再交给 Wait
 	tctx, cancel := context.WithCancel(ctx)
 	a.mu.Lock()
-	a.cancel, a.inTurn = cancel, true
+	a.cancel, a.inTurn, a.ending = cancel, true, false
 	a.mu.Unlock()
 	defer func() {
 		cancel()
 		a.mu.Lock()
-		a.cancel, a.inTurn = nil, false
+		a.cancel, a.inTurn, a.ending = nil, false, false
 		a.mu.Unlock()
 	}()
 	release, err := a.acquireSlot(tctx)
@@ -745,6 +745,17 @@ func (a *actor) turn(ctx context.Context, resumed bool, f func(context.Context) 
 	// 未标记的外发行会在下次派发时重试。
 	a.h.kickFlush()
 	return end, nil
+}
+
+// turnDone 回合走到结束、提交 run_state = idle 之前调用（agent.OnTurnDone）：标记回合在收尾。
+// 空闲事件随这次提交发出，但 inTurn 要等 turn 返回（Turn 中间件的收尾、handBack、after_turn、提交）才清：
+// 原先需空闲的命令只看 inTurn，客户端看到 state_changed idle 后立刻 set_workdir / rewind / compact / delete，
+// 偶发被 not_idle 拒绝（docs/89 §12.3 第 4 条，appapi TestSetWorkdir 偶发）。之后本回合不再调 between，
+// 这时投进来的命令留在 a.in，turn 返回后由 flushQueued 按到达顺序执行，排在收尾之后。
+func (a *actor) turnDone() {
+	a.mu.Lock()
+	a.ending = true
+	a.mu.Unlock()
 }
 
 // turnErr 把「回合以失败收尾」（drive 正常返回、EndReason 是 Failed）转成错误，供所属树策略处理。

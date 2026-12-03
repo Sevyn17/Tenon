@@ -8,6 +8,18 @@
 
 ---
 
+## [未发版] - 2026-12-04（偶发测试：Mortise docs/89 §12.3 第 4 条）
+
+### 变更
+
+- 回合结束后的空闲判定提前到空闲事件之前：回合走到结束、提交 `run_state = idle`（线上 `session.state_changed {run_state: idle}`）
+  之前，宿主把回合标为「收尾中」。新增 `host.Handle.TurnEnding()`；`session.set_workdir`、`session.rewind`、`session.compact`、
+  `session.delete` 的 `not_idle` 判断改为 `InTurn() && !TurnEnding()`，收尾期间到达的这些命令排在收尾之后执行，不再被拒。
+  原先客户端收到空闲事件后立即发这些命令会偶发 `not_idle`。`Handle.InTurn()` 语义不变（收尾期间仍为真）。
+  新增 `agent.Agent.OnTurnDone`（宿主内部接线用）。
+- shell：截止时间在进程启动前就到了（或调用已取消）时报 `[超时 N 秒，命令未启动]` / `[已取消，命令未启动]`，
+  不再报「无法执行命令：context deadline exceeded」。
+
 ## [未发版] - 2026-12-03（内核瘦身收尾 K13：Mortise docs/89）
 
 ### 破坏性变更

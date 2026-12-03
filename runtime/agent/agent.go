@@ -105,6 +105,10 @@ type Agent struct {
 	// Between 可空：每个需求执行前调用（会话宿主在这里应用回合中途的命令），返回替换后的需求。
 	Between func(need *session.Need) (*session.Need, error)
 
+	// OnTurnDone 可空：回合走到 Done、提交回合结束检查点（run_state = idle）**之前**调用。
+	// 之后本回合不会再调 Between；会话宿主据此在空闲事件发出之前就按空闲受理命令（docs/89 §12.3 第 4 条）。
+	OnTurnDone func()
+
 	// unconsumed 回合结束时内核交还的暂存插话（DoneNeed.Unconsumed），宿主用 TakeUnconsumed 取走后回投。
 	unconsumed []session.PendingInput
 
@@ -148,6 +152,9 @@ func (a *Agent) drive(ctx context.Context, need *session.Need) (session.EndReaso
 			a.endStep("ok")
 			// 结束原因与 run_state=idle 落进同一事务（客户端改进 M2）：晚到的订阅、刷新都能补回。
 			a.SetLastEnd(a.LastTurn(), need.Done.Reason)
+			if a.OnTurnDone != nil { // 提交即发 run_state = idle 事件：先让宿主按空闲受理命令
+				a.OnTurnDone()
+			}
 			if err := a.point(ctx, "turn_end", "idle", nil); err != nil {
 				return session.EndReason{}, err
 			}
