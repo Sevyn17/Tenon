@@ -1,6 +1,6 @@
 package mcp
 
-// 凭据占位（Mortise 连接器市场）：用户级定义的 env / headers 值里可以写 ${secret:<ref>}，由产品经
+// 凭据占位（产品的连接器市场用）：用户级定义的 env / headers 值里可以写 ${secret:<ref>}，由产品经
 // ServiceSecretResolver 提供的解析器在建立传输时换成真实值。
 //
 // 规则：
