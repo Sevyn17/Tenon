@@ -84,9 +84,14 @@ func (t *tail) String() string {
 	return strings.TrimSpace(string(t.buf))
 }
 
-func newStdio(s Server) (transport, error) {
+func newStdio(ctx context.Context, s Server) (transport, error) {
+	// ${secret:<ref>} 在这里解析，结果只进这个子进程的环境（secret.go）；values 已按来源展开过环境变量。
+	env, err := s.values(ctx, s.Env)
+	if err != nil {
+		return nil, err
+	}
 	cmd := exec.Command(s.Command, s.Args...)
-	cmd.Env = scrubEnvWith(os.Environ(), s.Env, s.expand)
+	cmd.Env = scrubEnvWith(os.Environ(), env, func(v string) string { return v })
 	cmd.Dir = s.Cwd
 	proc.Group(cmd)    // 关闭时杀整个进程树：npx → cmd → node 这类服务只杀主进程会留下持有管道的子进程（审查 P1-29）
 	proc.NoWindow(cmd) // stdio 服务走管道，不要控制台窗口
@@ -246,8 +251,12 @@ type httpTransport struct {
 	version string
 }
 
-func newHTTP(s Server) *httpTransport {
-	return &httpTransport{s: s, client: &http.Client{}}
+// newHTTP 先把 headers 解析一遍：缺凭据时直接报「缺少凭据」，不发请求。解析结果不留，每次请求重新解析（post）。
+func newHTTP(ctx context.Context, s Server) (*httpTransport, error) {
+	if _, err := s.values(ctx, s.Headers); err != nil {
+		return nil, err
+	}
+	return &httpTransport{s: s, client: &http.Client{}}, nil
 }
 
 func (h *httpTransport) setVersion(v string) {
@@ -263,8 +272,12 @@ func (h *httpTransport) post(ctx context.Context, body []byte) (*http.Response, 
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
-	for k, v := range h.s.Headers {
-		req.Header.Set(k, h.s.expand(v))
+	hs, err := h.s.values(ctx, h.s.Headers) // 凭据只进这一次请求的头
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range hs {
+		req.Header.Set(k, v)
 	}
 	h.mu.Lock()
 	sess, ver := h.session, h.version

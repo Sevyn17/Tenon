@@ -8,6 +8,25 @@
 
 ---
 
+## [未发版] - 2026-12-04（MCP 凭据占位：Mortise 连接器市场）
+
+### 新增
+
+- mcp：可选服务 `mcp.ServiceSecretResolver`（`service:mcp.secret_resolver`，值为 `mcp.SecretResolver`，
+  `Resolve(ctx, ref) (string, error)`）。用户级定义的 `env` / `headers` 值里的 `${secret:<ref>}`（ref 限 `[A-Za-z0-9._/-]`）
+  只在建 stdio 子进程与发每次 HTTP 请求时解析，结果只进这个子进程的环境或这一次请求的头：不写回定义、不进本进程环境、
+  不进 `ServiceAPI.Servers()`（仍只给键名）、不进日志与错误信息。没有解析器或解析失败时该服务 `failed`，原因
+  「`<服务> 缺少凭据 <ref>`」，不带解析器的错误文本。`ServiceAPI.Test` 同样解析。
+- 可选接口 `mcp.SecretRevisioner`（`SecretRevision(ref) string`）：解析器实现它时，引用的凭据版本计入实例指纹，
+  换了凭据后重建运行时会重新连接。
+- 辅助函数 `mcp.SecretPlaceholder(ref)`、`mcp.SecretRefs(v)`。
+
+### 变更
+
+- `${secret:...}` 不经 `os.ExpandEnv`：值里其余部分照旧展开环境变量，解析出的凭据原样拼接（凭据里的 `$` 不再展开）。
+  插件包来源（`ServiceExtraServers`）不解析占位，原样传出。没有占位的值行为不变。
+- `command` / `args` / `url` / `cwd` 里的占位不解析（这些字段会出现在服务列表里）。
+
 ## [未发版] - 2026-12-04（偶发测试：Mortise docs/89 §12.3 第 4 条）
 
 ### 变更

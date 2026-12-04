@@ -173,6 +173,7 @@ func (s *ServiceAPI) Test(ctx context.Context, sv Server) ([]ToolInfo, error) {
 	}
 	p := s.p
 	sv.Scope = ScopeGlobal
+	sv.secrets = p.secrets // 草稿里的 ${secret:...} 同样按解析器取（只进这一次连接）
 	c, err := Connect(ctx, p.cfg.confined(sv))
 	if err != nil {
 		return nil, err

@@ -59,6 +59,8 @@ type Server struct {
 	// noExpand 插件包来源（第三方）：env / headers 不展开宿主环境变量，只认已替换好的 ${TENON_PLUGIN_DIR}
 	// （2026-11-04 审查 P1-7：否则包里写 "${TENON_API_KEY}" 就能把宿主密钥带进子进程或发到自己的 URL）。
 	noExpand bool
+	// secrets 解析 env / headers 里的 ${secret:<ref>}（secret.go）；由插件按 ServiceSecretResolver 填入，nil = 没有解析器。
+	secrets SecretResolver
 }
 
 // expand 按来源展开值：用户自己的配置展开宿主环境变量，插件包来源原样使用。
@@ -212,9 +214,9 @@ func (c *Client) connect(ctx context.Context) error {
 	var tr transport
 	var err error
 	if c.Server.Command != "" {
-		tr, err = newStdio(c.Server)
+		tr, err = newStdio(ctx, c.Server)
 	} else {
-		tr = newHTTP(c.Server)
+		tr, err = newHTTP(ctx, c.Server)
 	}
 	if err != nil {
 		return err

@@ -60,6 +60,7 @@ type plug struct {
 	local   *resmgr.Manager
 	enabled *Enabled
 	modes   map[string]toolhub.SandboxMode // stdio 服务生效的沙箱（有沙箱插件时）
+	secrets SecretResolver                 // ServiceSecretResolver；nil = 没有解析器（带 ${secret:...} 的服务连接失败）
 	// explicit 用了 -config 显式文件（用户级定义不读）。
 	explicit bool
 
@@ -73,7 +74,7 @@ func init() { component.Register("mcp", func() component.Component { return &plu
 
 func (*plug) Meta() component.Meta {
 	return component.Meta{Name: "mcp", Version: "0.2.0", Description: "Connect external MCP servers and expose their tools to the model", Effects: []string{component.EffectTools, component.EffectExec, component.EffectNetwork}, Config: &PluginConfig{},
-		Requires: []string{assemble.ServiceUI, component.KeyUserConfig.Maybe(), toolhub.KeySandbox.Maybe(), toolhub.KeySandboxPolicy.Maybe(), "?" + ServiceExtraServers, resmgr.KeyBound.Maybe()},
+		Requires: []string{assemble.ServiceUI, component.KeyUserConfig.Maybe(), toolhub.KeySandbox.Maybe(), toolhub.KeySandboxPolicy.Maybe(), "?" + ServiceExtraServers, "?" + ServiceSecretResolver, resmgr.KeyBound.Maybe()},
 		Provides: []string{Service}}
 }
 
@@ -105,6 +106,14 @@ func (p *plug) Setup(cx *component.Registrar) error {
 	}
 	if err := p.addExtra(cx); err != nil {
 		return err
+	}
+	if r, ok, err := component.UseOptional[SecretResolver](cx, ServiceSecretResolver); err != nil {
+		return err
+	} else if ok {
+		p.secrets = r
+	}
+	for i := range p.cfg.Server {
+		p.cfg.Server[i].secrets = p.secrets // 插件包来源不解析（Server.value 看 noExpand）
 	}
 
 	p.placeServers()
@@ -186,14 +195,15 @@ func (p *plug) resourceDef(s Server) resmgr.Def {
 		}}
 }
 
-// fingerprint 定义的指纹：导出字段（不含来源）加生效的沙箱模式。
+// fingerprint 定义的指纹：导出字段（不含来源）加生效的沙箱模式与引用凭据的版本（SecretRevisioner，没有为空）。
 func (p *plug) fingerprint(s Server) string {
 	s.Source = ""
 	b, _ := json.Marshal(struct {
 		S        Server
 		NoExpand bool
 		Sandbox  toolhub.SandboxMode
-	}{s, s.noExpand, p.modes[s.Name]})
+		Secrets  string
+	}{s, s.noExpand, p.modes[s.Name], s.secretRevision()})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:8])
 }
