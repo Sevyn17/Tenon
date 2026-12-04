@@ -203,6 +203,8 @@
 - shell 前台命令进程已正常退出、但残留子进程占着管道触发 WaitDelay 时，返回已读输出与退出码 0 并注明输出可能不全，不再报「无法执行命令」（Mortise docs/89 K12）。
 - `wsfs.WriteAtomic` 在 Windows 上 rename 遇瞬时共享冲突（ERROR_ACCESS_DENIED / SHARING_VIOLATION / LOCK_VIOLATION）时退避重试，最多 2 秒；
   原先 200 会话压测同目录并发时 `write_file` 偶发失败并残留 `.tenon-edit-*`（Mortise docs/89 K12）。
+- 发版前检查修的两处：设计文档 05 篇里指向已删 `modules/collab/workgroup` 的坏链；`modules/tools/mcp/secret.go` 注释里的产品词
+  （`TestNoProductWords` 报错）。都不影响行为。
 
 ---
 
