@@ -6,15 +6,15 @@
 ./runtime/bus/
 ./runtime/inject/
 ./runtime/modelhub/
-./runtime/agentdef/
+./runtime/sessioncfg/
 ./runtime/component/
 ./runtime/callctx/
 ./runtime/reqlog/
 ./modules/security/...
-./modules/collab/...
 ./modules/extend/...
 ./modules/tools/...
 ./appapi/
 ./apphost/
 ./transport/...
+./pkg/wsfs/
 ./tenontest/
