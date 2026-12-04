@@ -8,10 +8,170 @@
 
 ---
 
-## [未发版] - 2026-12-04（MCP 凭据占位：Mortise 连接器市场）
+## [v0.7.0] - 2026-12-04
+
+> 小版本：从 `v0.6.1` 起（52 个提交，`9335265`…`7365c10`）。内容是 Mortise docs/72–77 的会话与工作区改进、docs/63 的 W/F 修复、
+> docs/89 内核瘦身（T0、K1–K13）、随后的高负载偶发测试修复与 MCP 凭据占位。`testdata/api.txt` 相对 `v0.6.1` 删 221 行、增 61 行
+> （改签名或改字段的符号按一删一增计），有大量删除与改签名，按 07 篇 7.4.1 动 minor。应用协议 `protocol` 号仍是 2。
+> 本版本内先加后删的东西（`session_start` / `session_send` 等协作工具、`all_workspaces`、`ExcludeOrigins`、创建链字段、
+> 跨工作区拦截、过渡键 `service:apphost.start_dir`）不单列，下面只写相对 `v0.6.1` 的最终结果。
+
+### 破坏性变更
+
+**K1 删除项目层配置与信任**（Mortise docs/89 K1）
+
+- 不再读工作目录里的任何项目配置：项目 profile、项目插件包、项目档位（`.tenon/modes`）、项目 `permissions.toml` 的 mode、
+  项目 hooks、项目技能、项目 MCP；配置只剩用户层。instructions 不再看信任，插件开着就注入工作目录的 AGENTS.md。hooks 去掉 `project_hooks`。
+- 删除信任机制：`tenon.WithProjectTrust`、`tenon.WithModeApprovals`、`adapters.ModeApprovals`、`adapters.Parts.Approvals`、`std.PermModes.Approvals`；
+  apphost 的 `ResolveTrust` / `LoadTrust` / `SaveTrust` / `LookupTrust` / `TrustPath` / `ProjectKey` / `HasProjectConfig` / `ApproveMode` / `ModeApproved`、
+  `TrustApprovals` 及其方法、常量 `Trusted` / `Untrusted`、`WorkspaceManager.SetTrust` / `TrustPreview`；`apphost.Flags.ProjectHooks` / `TrustProject`、
+  `AppOptions.ModesWorkdir`、`Paths.Trust`、`Profiles.Root` / `Trusted`、`Runtime.Trusted` / `TrustWhy`、`StartOptions.AskTrust`。
+- 协议：删 `workspace.trustPreview` / `workspace.trust` 命令与 `wire.WorkspaceTrustArgs` / `WorkspaceTrustPreviewResult` / `WorkspaceTrustResult` /
+  `TrustMode` / `TrustPackage` / `TrustPluginSetting` / `TrustTrusted` / `TrustUntrusted` / `SkillSourceProject`；`hello.trusted`、`WorkspaceInfo.trusted`、
+  `ModeInfo.project` 删除。
+- `mode.set` 去掉 `confirm` 参数：`wire.ModeSetArgs.Confirm` 删除，`std.PermModes.Set(id, mode)` 少一个参数。
+
+**K2 会话工作目录**（Mortise docs/89 K2）
+
+- 会话的工作区改为可空的工作目录 `Workdir`（原样存路径、保留大小写，比较经 `store.WorkdirKey` / `SameWorkdir`）：store 的
+  `SessionMeta` / `SessionInfo` / `SessionQuery` 的 `Workspace` 改名 `Workdir`；线上 `SessionInfo` / `SessionsChanged` 的 `workspace` 改名 `workdir`。
+- `sessions.list` 不再按当前工作区过滤：`wire.ListArgs` 删 `AllWorkspaces`、`Unassigned`，加可选 `Workdir` 过滤。
+- 删 `workspace.list` 与 `wire.WorkspaceListResult`（前端从会话列表去重得「最近目录」）。
+
+**K3 删除计划模式**（Mortise docs/89 K3）
+
+- K3：删除计划模式：`plan-mode` 插件（`exit_plan` 工具）、`runtime/workmode`、`session.settings {work_mode}` 与能力 `work_mode`、
+  `kind = plan` 交互。只计划不改动用内置 read-only 档位表达。
+- 协议类型随之删除：`wire.InteractionPlan`、`Interaction.Plan`、`PlanPrompt`、`PlanAnswer`、`PlanChoices`、`PlanApprove` / `PlanContinue` / `PlanRevise`、
+  `WorkModeExecute` / `WorkModePlan`、`Settings.WorkMode`、`SettingsArgs.WorkMode`。
+
+**K10a 删除小模块与组件事件日志**（Mortise docs/89 K10 提前项）
+
+- K10 提前项：删除 `modules/extend/events`（定时与外部事件入口、`event_dispatch` 工具、权限项 `event.dispatch`）与
+  `modules/extend/modelmatch`（模型判断匹配器 `llm`），二者移出 `std.Default()`；无其他使用者的 `component.ModelMatcher`、
+  `component.Judge` 一并删除。
+- K10 提前项：删除 extproc（`modules/extend/extproc`、`runtime/extproc`），移出 `std.Default()`。`tenon/std` 的标准模块从 28 个减为 24 个（K3 删 plan-mode，K10 提前项删 events、modelmatch、extproc）。
+- K10 提前项：删除组件事件日志：`store.ComponentEvent`、`store.EventLog`（及 `CheckEventName`、`EventReadLimit` 等常量与函数）、
+  `Registrar.On` / `component.EventHandler` 与订阅投递、memstore 实现与 storetest 的 EventLog 用例。`guard.denied` 照旧发到总线，
+  不再写日志。跨机器事件续读一并删除：`host.RemoteEvent`、`host.RemoteEventFetcher`、`Host.RemoteEvents`、`Host.FetchRemoteEvents`、
+  `web.RemoteClient.FetchEvents`、`web.RemoteEventsHandler`、`web.RemoteEventsPath`（`remote:` 投递本体保留）。
+
+**K4 会话配置 sessioncfg**（Mortise docs/89 K4）
+
+- 新增 `runtime/sessioncfg`（`Config` + `Resolver`，Resolver 可选实现 `StoreBinder` 取存储），删除 `runtime/agentdef` 与 `runtime/useconf`；
+  会话存 `config_ref`，内核不读多层配置。
+- 根包：`tenon.AgentSource` 改为 `sessioncfg.Resolver` 的别名，`WithAgents(rs ...AgentSource)`、`Registrar.Template(cfg sessioncfg.Config)`、
+  `Internals.Definitions`、`SessionCx.Def`（`*sessioncfg.Config`）随之改类型；删除 `tenon.Dir`、`WithConfigSource`、`WithStoreAgents`、
+  `App.StoreAgents`（`tenontest.App.StoreAgents` 同删）。
+- apphost：`Assembled.Defs`、`AppOptions.Agents`、`ManagerOptions.Agents` 改为 `sessioncfg.Resolver`，删 `AppOptions.StoreAgents` 与
+  `WorkspaceOptions.StoreAgents`；新增 `ManagerOptions.NewAgents`（每个运行时一份 Resolver）。
+
+**K5 mail 收窄**（Mortise docs/89 K5）
+
+- 内核只认 `session:` / `human:` / `component:` 三种地址，其余经 `Host.RegisterAddress` 登记的 `host.AddressResolver` 解析；
+  删除 `agent:` / `remote:` / 常驻路由、`host.Card`、信封 `caps` 与 `budget_ref`、预算记账（`modules/extend/budget`、`store.BudgetStore`）。
+  新增 `Host.CreateWith`；回合结束发 `usage` 事件（`host.EventUsage`），Cancel 发 `session.cancelled`（`host.EventCancelled`），记账由产品订阅。
+
+**K6 内核会话平铺**（Mortise docs/89 K6）
+
+- 内核删除全部父子关系：`SessionMeta` 的 `ParentID` / `Origin` / `CreatorSession` / `ChainDepth` / `ChainRoot` / `ReplyMode` / `ForkUpto`、
+  `TopLevel` / `TopOnly` / `UsageScope`、`Host.Child` / `ChildFactory` / `StartSession` / `Spawn`、连带取消子会话、`assemble.ParentLimits`、
+  `SessionCx.Child` / `Parent` / `Spawn` / `Narrowed`、`CreateOptions.Origin`、`TreePolicy`；`v0.6.0` 加的 `host.SpawnOptions`、`Host.SpawnWith` /
+  `SpawnOptionsFor`、`host.MetaSpawn`、`Builder.BuildWith` 一并删除。
+- 线上：`SessionInfo` / `SessionSnapshot` / `SessionsChanged` 删 `parent`、`origin`，`ListArgs` 删 `parent`。关系改写业务键：会话行与快照带 `meta`，
+  列表按 `meta` / `exclude_meta` 过滤，交互带 `session_meta`；分叉来源写业务键 `fork`；`session.delete` 只删本会话；新增 `session.rewound` 事件
+  （`host.EventRewound`）。
+- 迁到 Mortise：`modules/collab/subagent`（含本版本内加的会话协作工具）、`modules/tools/todo`、`modules/tools/ask-user`、`modules/tools/codemode`、
+  `modules/context/skills` 与 appapi 的 skills 命令（`skills.` 改为历史产品根）：wire 删 `SkillInfo`、`SkillsListResult`、`SkillsGetArgs` / `SkillsGetResult`、
+  `SkillsSetEnabledArgs` / `SkillsSetEnabledResult`、`SkillBodyMax`、`SkillScopeGlobal` / `SkillScopeWorkspace`、`SkillSourceUser` / `SkillSourcePackage`，
+  删 `std.Skills`。删除 `modules/collab/workgroup`、`modules/collab/group` 与 component 的资源类型、匹配器、扇出（`Registrar.ResourceType`、`Registrar.Matcher`）。
+
+**K7 变更记录移出内核**（Mortise docs/89 K7）
+
+- 删除 `modules/tools/checkpoint`、appapi `changes.*` 命令与 std 适配（`std.Changes`、`std.MaxDiffBytes`、`std.MaxDiffLines`）；`changes.` 改为历史产品根由产品注册。
+  wire 删 `ChangeFile`、`ChangeConflict`、`ChangesArgs` / `ChangesResult`、`ChangesDiffArgs` / `ChangesDiffResult`、`ChangesRevertArgs` / `ChangesRevertResult`、
+  `ChangeScope*`、`ChangeSource*`、`ConflictFiles`。
+- `session.rewind` 不再还原文件：`RewindArgs.RestoreFiles` / `Force`、`RewindResult.Files` 删除。
+
+**K8 插件包与管理命令移出内核**（Mortise docs/89 K8）
+
+- 删除 `runtime/pkgs`、`adapters/plugins`、apphost 包管理与 MCP 编辑、appapi 的 `mcp.*` / `packages.*` / 档位编辑 / `mode.show` / 自动标题；
+  `mcp.` / `packages.` / `mode.` 改为历史产品根由产品注册（命令名不变，`mode.list` / `get` / `set` 留内核）。
+- 删除的符号：`tenon.WithPackages`、`adapters.TitlerFrom`；apphost 的 `LoadAll`、`PackageNotices`、`PreviewPackage`、`Runtime.Packages`、
+  `WorkspaceManager.InstallPackage` / `PreviewPackage` / `RemovePackage` / `SetPackageEnabled` / `UserPackages` / `SaveMCPServer` / `RemoveMCPServer` / `ResolveMCPDraft`；
+  std 的 `MCP`、`DraftServer`、`PermModes.Detail` / `Editable` / `Show` / `SaveMode` / `RemoveMode` / `SetDefaultMode`；wire 的 `MCPServerDraft`、`MCPServerInfo`、
+  `MCPListResult`、`MCPTool`、`MCPSaveArgs`、`MCPRemoveArgs`、`MCPSetEnabledArgs`、`MCPTestArgs` / `MCPTestResult`、`MCPEditResult`、`MCPScope*`、`MCPState*`、
+  `MCPTransport*`，档位编辑类型 `ModeDraft`、`ModeItemDraft`、`ModeItem`、`ModeShowArgs` / `ModeShowResult`、`ModeSaveArgs` / `ModeSaveResult`、
+  `ModeRemoveArgs` / `ModeRemoveResult`、`ModeSetDefaultArgs` / `ModeSetDefaultResult`，以及 `Package*` / `Packages*`、`TrustHook`、`TrustMCPServer`、
+  `UISlot`、`UIData`、`Version*`。
+- `apphost.LoadProfiles(base, extra string, layers ...Layer)` 改签名，`apphost.Profiles` 改为 `{Base, Extra, Layers}`。插件包内容改由产品经
+  `AppOptions.Contrib` / `ManagerOptions.Contrib`（`apphost.Contrib`、`ContribFunc`、`Layer`）交配置层、服务与提示；mcp、hooks、prompt 改取可选服务
+  `service:mcp.extra_servers` / `service:hooks.extra` / `service:prompt.extra_blocks`。
+- MCP 只有全局（旧 `scope = "workspace"` 在 K8 按全局并告警，K10 起报错，见下）。
+
+**K9 组件按会话取目录、删除工作区切换**（Mortise docs/89 K9）
+
+- 组件经 `callctx` 取会话工作目录，删 `service:workdir`；fs 不再拒绝目录外路径（交权限判定），权限加「目录内」条件，
+  workspace 档位下写目录外改为 ask；沙箱根按调用传。`SessionCx.Workdir` 删除。
+- 删除工作区切换：`workspace.open`（`wire.WorkspaceOpenArgs` / `WorkspaceOpenResult`、`WorkspaceManager.Open`）、`tenon.WithWorkspace`、`Host.Workspace`、
+  `hello.workspace`；`hello.workdir` 报启动目录。
+- `session.create` 接受 `workdir`（`wire.CreateArgs.Workdir`），不带时不继承；`session.set_workdir` 可传空串清除目录。
+
+**K10 内核精简**（Mortise docs/89 K10）
+
+- 权限：内置 4 档（read-only / ask / workspace / full）改为随程序发布的 TOML（`modules/security/permission/builtin/*.toml`，go:embed），格式同用户档位。
+  `[items]` 键可写通配（`"mcp.*"`），精确键 > 最长通配 > 档位 `default`；新增 `outside` 取值（路径在会话工作目录外或会话没有目录时，与 `default` 取更严），替代 K9 的目录外特判。
+  `base` 只许继承一层。产品可经可选服务 `service:permission.builtins`（`fs.FS`）整套替换内置档位，没提供用内核自带的。
+- 删除封顶表 `caps.go`、`toolhub.Item` 的 `Suggest` / `SuggestLevel` / `DefaultLevel` 与回落链；删除不可信输入降级与 MCP `destructiveHint` 降级
+  （`toolhub.ReasonDetail.Untrusted`、`wire.ApprovalDetail.untrusted` 一并删除）。MCP 缺省询问写进内置档位 `"mcp.*" = ask`；
+  `trust = readonly / trusted` 改为权限项 `Same` 跟随 `fs.read` / `fs.write`，只许一跳，目标项自己也有 `Same` 时启动报错。
+- read-only 档位 `shell.exec = deny`（Mortise docs/89 §12.3b）。
+- apphost 改名：`WorkspaceManager` → `RuntimeManager`、`WorkspaceOptions` → `ManagerOptions`、`Workspace` → `Running`、`OnSwitch` → `OnRebuild`、`ErrNoWorkspace` → `ErrNoRuntime`。
+  删除 `appapi.Workspaces` 接口（Options 只留 `Reloader`）。
+  补记：`OpenWorkspaceManager` → `OpenRuntimeManager`，`AppOptions.Workspaces` → `AppOptions.Reloader`，`WorkspaceManager.List` 删除。
+- resmgr 删除 `ScopeWorkspace` 与 `Owner.Workspace` / `Key.Workspace`，空范围即 global，写 `"workspace"` 报错。
+- 部署期配置只剩用户层一层：`component.UserConfig`，`tenon.WithLayeredConfig` → `tenon.WithUserConfig`；hooks 去掉按来源层脱敏。
+- mcp.toml 的 `scope = "workspace"` 由忽略改为报错。
+- 两仓合并调用面上无人调用的导出 / 未导出函数（deadcode 核对）。
+  补记：公开面上删的是 `apphost.DefaultProfileTOML`、`std.DefaultNames`、`std.MinimalNames`。
+
+**K13 内核瘦身收尾**（Mortise docs/89 K13）
+
+- 删除 `workspace.files` 命令与能力 `files`：`appapi.App.WorkspaceFiles`、`appapi.Options.Files`、`appapi.Files`、`appapi.MaxFiles`、
+  `wire.FilesArgs` / `FileInfo` / `FilesResult`、`std.Files`、`std.MaxScanFiles`、`adapters.Parts.Workdir`。这条命令在装配期绑定启动目录，
+  会话可以在任意目录后列出的文件是错的；界面 `@` 文件改由产品按会话目录提供（遍历规则仍可用 `modules/tools/fs.ListFiles`）。
+- `workspace.reload` 改名 `runtime.reload`（不留别名），`wire.WorkspaceReloadArgs/Result` → `wire.RuntimeReloadArgs/Result`，结果由 `{workspace}` 改为
+  `{workdir}`（运行时的启动目录）；`appapi.Reloader.Reload` 返回 `(string, error)`；保留根 `workspace.` 改为 `runtime.`；
+  提示键 `workspace.reload_reverted` → `runtime.reload_reverted`。
+- `apphost.DenyProjectKeys` → `apphost.ReserveKeys`，`apphost.Profiles.Denied()` / `appapi.Profiles.Denied()` → `ReservedKeys()`，
+  `wire.PluginsListResult.Denied`（`denied`）→ `Reserved`（`reserved`）：没有项目层了，这些是只能写在用户级配置里的保留键。
+
+**其他**
+
+- `host.Host.DefaultDefinition` 字段改为加锁读写的方法 `DefaultDef()` / `SetDefaultDef()`，运行期可切换默认智能体（Mortise docs/75 U2 G1）。
 
 ### 新增
 
+- 会话带智能体定义名：`store.SessionInfo.AgentID`，线上会话行、快照、`sessions.changed` 带 `agent`；`sessions.list {agent}` 与
+  `store.SessionQuery.Agent` 按定义名筛选（要求 sessions.query）（Mortise docs/72 B1）。
+- 工作区稳定 id：`wire.WorkspaceID(dir)`（规范化工作目录键的 sha256 前 16 位）、`WorkspaceInfo.ID`、会话行 `workspace_id`、
+  `sessions.list {workspace_id}`；`session.locate {session, entry?}` → `{workspace, workspace_id, turn?, rewound?}`（`wire.LocateArgs` / `LocateResult`，
+  可选接口 `store.EntryLocator`，只给 operator）（Mortise docs/72 B2、docs/74 W1b / W4a）。
+- store 可选接口 `UsageSummarizer`（按定义名汇总用量，`UsageRow` 等共用口径）、`MailScanner`、`EntrySearcher`、`ArchiveReader`，memstore 实现、storetest 覆盖
+  （Mortise docs/74 W1b、docs/76）。
+- `[use.permission] default`：定义给新会话的缺省档位（不宽于 `mode` 上限，装配时校验；只作缺省，上限与 `mode.set` 不变）（Mortise docs/75 P1）。
+- 审批原因结构化：`toolhub.Decision.Detail` / `ReasonDetail`、`Cx.ConfirmDetail`，审批交互带 `wire.Approval.Detail`（`wire.ApprovalDetail`：档位、
+  权限项、判定、匹配对象与模式、上限档位），`reason` 保留兜底。
+- 条目来源：`wire.Entry` 加 `from`、`replies`（`wire.EntryReply`）；压缩摘要改为索引格式，压缩条目 meta 补 `from_idx` 与 `turn_range`，
+  压缩后第一次 attempt span 记 `after_compact`（Mortise docs/76 §16）。
+- `session.set_workdir {session, workdir}`（`wire.SetWorkdirArgs`、`store.SessionMetaStore.SetWorkdir`）：空闲时改会话行并记一条系统条目，
+  回合中返回 `not_idle`（Mortise docs/89 K2）。
+- 公开包 `pkg/wsfs`（原 `modules/internal/wsfs`）；host 只读查询 `SessionWorkdir` / `Turns` / `InTurn`（Mortise docs/89 K7）。
+- `pkg/proc.NoWindow`：后台子进程不弹控制台窗口；`Group` / `SetTree` 改为合并 `SysProcAttr`。
+- `trace.list {session, turn?, kinds?, cursor?, limit?}` → `{spans, cursor?}`（`wire.TraceListArgs` / `TraceListResult` / `TraceSpan`）：缺省 500、上限 2000，
+  tool span 带 `entry` 与 `call_entry`，viewer 可调，能力 `trace.list`；`store.Span` 加 `Turn`，可选接口 `store.SpanReader`（Mortise docs/86 P3b）。
+- `session.update {meta}`（`wire.UpdateArgs.Meta`）写界面业务键 `ui.*`：只允许 `ui.<名字>`（1–64 个字母数字 `_-`），存进 `bizMeta.ui`，null 删键；
+  单值 ≤4 KiB、一次 ≤16 键、`ui` 对象 ≤16 KiB（Mortise docs/89 §1.4）。
 - mcp：可选服务 `mcp.ServiceSecretResolver`（`service:mcp.secret_resolver`，值为 `mcp.SecretResolver`，
   `Resolve(ctx, ref) (string, error)`）。用户级定义的 `env` / `headers` 值里的 `${secret:<ref>}`（ref 限 `[A-Za-z0-9._/-]`）
   只在建 stdio 子进程与发每次 HTTP 请求时解析，结果只进这个子进程的环境或这一次请求的头：不写回定义、不进本进程环境、
@@ -23,14 +183,10 @@
 
 ### 变更
 
-- `${secret:...}` 不经 `os.ExpandEnv`：值里其余部分照旧展开环境变量，解析出的凭据原样拼接（凭据里的 `$` 不再展开）。
-  插件包来源（`ServiceExtraServers`）不解析占位，原样传出。没有占位的值行为不变。
-- `command` / `args` / `url` / `cwd` 里的占位不解析（这些字段会出现在服务列表里）。
-
-## [未发版] - 2026-12-04（偶发测试：Mortise docs/89 §12.3 第 4 条）
-
-### 变更
-
+- 受保护目录：应用 home 恒受保护，先于一切规则 deny，档位与会话放行不能覆盖；路径按 Root 解析，命令按各视图字面匹配（Mortise docs/63 W-6）。
+- 工具清单与执行一致：会话里见过、当前已不提供的工具报「已移除」，两边都没有才报「不存在」；schema 漂移时回当前摘要；档位放宽提示新会话生效
+  （Mortise docs/63 F2）。
+- resmgr 会话范围的键只按会话、不带工作区（Mortise docs/89 K11）。
 - 回合结束后的空闲判定提前到空闲事件之前：回合走到结束、提交 `run_state = idle`（线上 `session.state_changed {run_state: idle}`）
   之前，宿主把回合标为「收尾中」。新增 `host.Handle.TurnEnding()`；`session.set_workdir`、`session.rewind`、`session.compact`、
   `session.delete` 的 `not_idle` 判断改为 `InTurn() && !TurnEnding()`，收尾期间到达的这些命令排在收尾之后执行，不再被拒。
@@ -38,90 +194,37 @@
   新增 `agent.Agent.OnTurnDone`（宿主内部接线用）。
 - shell：截止时间在进程启动前就到了（或调用已取消）时报 `[超时 N 秒，命令未启动]` / `[已取消，命令未启动]`，
   不再报「无法执行命令：context deadline exceeded」。
+- `${secret:...}` 不经 `os.ExpandEnv`：值里其余部分照旧展开环境变量，解析出的凭据原样拼接（凭据里的 `$` 不再展开）。
+  插件包来源（`ServiceExtraServers`）不解析占位，原样传出。没有占位的值行为不变。
+- `command` / `args` / `url` / `cwd` 里的占位不解析（这些字段会出现在服务列表里）。
 
-## [未发版] - 2026-12-03（内核瘦身收尾 K13：Mortise docs/89）
+### 修复
 
-### 破坏性变更
-
-- 删除 `workspace.files` 命令与能力 `files`：`appapi.App.WorkspaceFiles`、`appapi.Options.Files`、`appapi.Files`、`appapi.MaxFiles`、
-  `wire.FilesArgs` / `FileInfo` / `FilesResult`、`std.Files`、`std.MaxScanFiles`、`adapters.Parts.Workdir`。这条命令在装配期绑定启动目录，
-  会话可以在任意目录后列出的文件是错的；界面 `@` 文件改由产品按会话目录提供（遍历规则仍可用 `modules/tools/fs.ListFiles`）。
-- `workspace.reload` 改名 `runtime.reload`（不留别名），`wire.WorkspaceReloadArgs/Result` → `wire.RuntimeReloadArgs/Result`，结果由 `{workspace}` 改为
-  `{workdir}`（运行时的启动目录）；`appapi.Reloader.Reload` 返回 `(string, error)`；保留根 `workspace.` 改为 `runtime.`；
-  提示键 `workspace.reload_reverted` → `runtime.reload_reverted`。
-- `apphost.DenyProjectKeys` → `apphost.ReserveKeys`，`apphost.Profiles.Denied()` / `appapi.Profiles.Denied()` → `ReservedKeys()`，
-  `wire.PluginsListResult.Denied`（`denied`）→ `Reserved`（`reserved`）：没有项目层了，这些是只能写在用户级配置里的保留键。
-## [未发版] - 2026-12-03（内核精简 K10：Mortise docs/89）
-
-### 破坏性变更
-
-- 权限：内置 4 档（read-only / ask / workspace / full）改为随程序发布的 TOML（`modules/security/permission/builtin/*.toml`，go:embed），格式同用户档位。
-  `[items]` 键可写通配（`"mcp.*"`），精确键 > 最长通配 > 档位 `default`；新增 `outside` 取值（路径在会话工作目录外或会话没有目录时，与 `default` 取更严），替代 K9 的目录外特判。
-  `base` 只许继承一层。产品可经可选服务 `service:permission.builtins`（`fs.FS`）整套替换内置档位，没提供用内核自带的。
-- 删除封顶表 `caps.go`、`toolhub.Item` 的 `Suggest` / `SuggestLevel` / `DefaultLevel` 与回落链；删除不可信输入降级与 MCP `destructiveHint` 降级
-  （`toolhub.ReasonDetail.Untrusted`、`wire.ApprovalDetail.untrusted` 一并删除）。MCP 缺省询问写进内置档位 `"mcp.*" = ask`；
-  `trust = readonly / trusted` 改为权限项 `Same` 跟随 `fs.read` / `fs.write`，只许一跳，目标项自己也有 `Same` 时启动报错。
-- read-only 档位 `shell.exec = deny`（Mortise docs/89 §12.3b）。
-- apphost 改名：`WorkspaceManager` → `RuntimeManager`、`WorkspaceOptions` → `ManagerOptions`、`Workspace` → `Running`、`OnSwitch` → `OnRebuild`、`ErrNoWorkspace` → `ErrNoRuntime`。
-  删除 `appapi.Workspaces` 接口（Options 只留 `Reloader`）。
-- resmgr 删除 `ScopeWorkspace` 与 `Owner.Workspace` / `Key.Workspace`，空范围即 global，写 `"workspace"` 报错。
-- 部署期配置只剩用户层一层：`component.UserConfig`，`tenon.WithLayeredConfig` → `tenon.WithUserConfig`；hooks 去掉按来源层脱敏。
-- mcp.toml 的 `scope = "workspace"` 由忽略改为报错。
-
-### 删除
-
-- 两仓合并调用面上无人调用的导出 / 未导出函数（deadcode 核对）。
-
-## [未发版] - 2026-11-22（按需导入与委派参数：Mortise docs/62 K6、K5）
-
-### 破坏性变更（K6：`tenon/std` 套装与按需导入）
-
-只 import 根包 `tenon` 时**不再登记任何标准模块**，也不再链接它们。要用标准模块就导入 `github.com/Sevyn17/tenon/std`
-（一次空导入全部 28 个标准模块并登记它们的协议适配），或逐个空导入 `modules/<x>`。线上协议不变（protocol 仍是 2）。
-
-- `tenon.Default()`、`tenon.Minimal()` 移到 `std.Default()`、`std.Minimal()`，**根包不留别名**。迁移：
-  `tenon.New(tenon.Default(), …)` → `tenon.New(std.Default(), …)`，加 `import "github.com/Sevyn17/tenon/std"`。
-- 新增 `tenon.WithComponents(names ...string)`：按名字装配已登记组件（std.Default / Minimal 就是它）。
-  组件名没登记时 New 报错，写明「未导入 tenon/std 或 modules/<名>」。
-- `adapters.Fill` 签名改为 `Fill(o *appapi.Options, p Parts) error`（原先多返回 `*permission.Sessions`），只填通用部分
-  （模型、追问、标题、工件、压缩、删除清理、扩展取服务）。权限档位、技能、MCP、文件检查点、工作区文件列表的适配搬到 std，
-  在 std 的 `init` 里经新增的 `adapters.Register(adapters.Adapter)` 登记；不导入 std 时 hello 不报 modes、skills、mcp、changes、files。
-- 从 `adapters` 移到 `std`（名字不变）：`PermModes`、`Skills`、`MCP`、`Changes`、`DraftServer`、`Files`、`MaxScanFiles`、
-  `MaxDiffBytes`、`MaxDiffLines`。`adapters.ModeApprovals`、`Parts` 留在 adapters。
-- `apphost` 归标准层：`apphost/assemble.go` 改为空导入 `tenon/std`（原先逐个空导入 22 个模块）。经 apphost 的应用不用改代码。
-- 装配期提前校验权限项引用：`assemble.Wire` 对全部已登记工具跑一次「引用的权限项都已登记」（新增 `assemble.CheckItemRefs`），
-  被引用项所属插件关掉时启动即报错（原先第一次打开会话才报）。
-
-### 新增（K5：委派参数覆盖）
-
-- `host.SpawnOptions{SystemPrompt, Model, Mode, Tools, OnNarrow}`、`Host.SpawnWith(ctx, parent, id, origin, def, f, task, untrusted, o)`、
-  `Host.SpawnOptionsFor(id)`、常量 `host.MetaSpawn`；`SpawnAs` 等于 `SpawnWith(…, SpawnOptions{})`，签名不变。
-- `assemble.Builder.BuildWith(id, def, child, *host.SpawnOptions)`、`SessionCx.Spawn` 与 `SessionCx.Narrowed(note)`：
-  覆盖与父会话上限求交集，`mode`、`tools` 只能收窄；更宽的按主会话水平收窄，委派结果里写「已收窄为 …」，不报错。
-  选项记进子会话行业务键 `spawn`，重开 / 休眠唤醒后仍按同一组设置构造。
-- subagent 插件配置 `param_system_prompt`（缺省开）、`param_model`（关）、`param_mode`（开）、`param_tools`（开）：
-  开着的参数才出现在 `subagent` 工具 schema 里；`task` 必有。新增 `subagent.ToolWithParams(h, f, sink, Params)`；
-  `Tool`、`ToolWithTasks` 签名不变（不开放按次参数）。不做 `goal` 参数。
-- 能否委派仍看主会话档位下 `subagent.spawn` 的判定；不传 `mode` 时子会话继承主会话档位。
-
-### 删除（Mortise docs/89 K3、K10 提前项）
-
-- K3：删除计划模式：`plan-mode` 插件（`exit_plan` 工具）、`runtime/workmode`、`session.settings {work_mode}` 与能力 `work_mode`、
-  `kind = plan` 交互。只计划不改动用内置 read-only 档位表达。
-- K10 提前项：删除 `modules/extend/events`（定时与外部事件入口、`event_dispatch` 工具、权限项 `event.dispatch`）与
-  `modules/extend/modelmatch`（模型判断匹配器 `llm`），二者移出 `std.Default()`；无其他使用者的 `component.ModelMatcher`、
-  `component.Judge` 一并删除。
-- K10 提前项：删除 extproc（`modules/extend/extproc`、`runtime/extproc`），移出 `std.Default()`。`tenon/std` 的标准模块从 28 个减为 24 个（K3 删 plan-mode，K10 提前项删 events、modelmatch、extproc）。
-- K10 提前项：删除组件事件日志：`store.ComponentEvent`、`store.EventLog`（及 `CheckEventName`、`EventReadLimit` 等常量与函数）、
-  `Registrar.On` / `component.EventHandler` 与订阅投递、memstore 实现与 storetest 的 EventLog 用例。`guard.denied` 照旧发到总线，
-  不再写日志。跨机器事件续读一并删除：`host.RemoteEvent`、`host.RemoteEventFetcher`、`Host.RemoteEvents`、`Host.FetchRemoteEvents`、
-  `web.RemoteClient.FetchEvents`、`web.RemoteEventsHandler`、`web.RemoteEventsPath`（`remote:` 投递本体保留）。
+- shell 前台命令进程已正常退出、但残留子进程占着管道触发 WaitDelay 时，返回已读输出与退出码 0 并注明输出可能不全，不再报「无法执行命令」（Mortise docs/89 K12）。
+- `wsfs.WriteAtomic` 在 Windows 上 rename 遇瞬时共享冲突（ERROR_ACCESS_DENIED / SHARING_VIOLATION / LOCK_VIOLATION）时退避重试，最多 2 秒；
+  原先 200 会话压测同目录并发时 `write_file` 偶发失败并残留 `.tenon-edit-*`（Mortise docs/89 K12）。
 
 ---
 
-## [未发版] - 2026-11-22（产品段迁出：Mortise docs/61 T1、T2）
+## [v0.6.1] - 2026-11-23
 
-### 破坏性变更
+> 补记：打 tag 时没有写 CHANGELOG 小节。下面只按 tag 说明列出，不展开；细节见 `v0.6.0..v0.6.1` 的提交与决策日志。
+
+- `resmgr.Evict`（`Manager.Evict` / `Lease.Evict` / `ErrEvicted`）。
+- 上下文工具细分（reqlog 组成加 `tools:builtin` / `tools:mcp`）。
+- `skills.get`。
+- 任务输出读取（`runtime/tasks` 的 `Reader` 与 `OutputSink`）。
+- 排队输入保留来源（`store.InboxItem.Source`）。
+
+---
+
+## [v0.6.0] - 2026-11-22
+
+> 补记：打 tag 时未改小节标题。本节由原先三个 `[未发版]` 小节（2026-11-21 审查修复批次、2026-11-22 产品段迁出 T1/T2、
+> 2026-11-22 按需导入与委派参数 K6/K5）合并而成，内容照原样保留。tag 说明里的「任务登记与续跑、公开 `pkg/proc` 与 `pkg/cmdline`」
+> 当时没写进 CHANGELOG，这里不补写。
+
+### 破坏性变更（T1、T2：产品段迁出，Mortise docs/61）
 
 平台账号与按厂商管理的自定义模型是产品业务，迁到 Mortise，经 `appapi.Extension` 注册。
 **线上协议不变**：protocol 仍是 2，命令名（`platform.*`、`models.providers.*` 是冻结的历史产品根）、
@@ -148,12 +251,40 @@
 `WorkspaceOptions.Extensions`；写配置后要重建运行时的命令调 `ExtCall.App.Rebuild(ctx, force, undo)`
 （与原 `models.providers.*` 的「先写、判空闲、重建、失败回滚」相同）。
 
-## [未发版] -2026-11-21（审查修复批次，分支 review-fixes-2026-11-21）
+### 破坏性变更（K6：`tenon/std` 套装与按需导入，Mortise docs/62）
 
->本轮整体审查（对象=整体，缺陷+优化两遍）→全面核查 →按修正清单修复。多数是缺陷修复，
->含两处**行为变更**（下游可能察觉），单列如下。
+只 import 根包 `tenon` 时**不再登记任何标准模块**，也不再链接它们。要用标准模块就导入 `github.com/Sevyn17/tenon/std`
+（一次空导入全部 28 个标准模块并登记它们的协议适配），或逐个空导入 `modules/<x>`。线上协议不变（protocol 仍是 2）。
 
-###行为变更（非符号删除，但下游可能察觉）
+- `tenon.Default()`、`tenon.Minimal()` 移到 `std.Default()`、`std.Minimal()`，**根包不留别名**。迁移：
+  `tenon.New(tenon.Default(), …)` → `tenon.New(std.Default(), …)`，加 `import "github.com/Sevyn17/tenon/std"`。
+- 新增 `tenon.WithComponents(names ...string)`：按名字装配已登记组件（std.Default / Minimal 就是它）。
+  组件名没登记时 New 报错，写明「未导入 tenon/std 或 modules/<名>」。
+- `adapters.Fill` 签名改为 `Fill(o *appapi.Options, p Parts) error`（原先多返回 `*permission.Sessions`），只填通用部分
+  （模型、追问、标题、工件、压缩、删除清理、扩展取服务）。权限档位、技能、MCP、文件检查点、工作区文件列表的适配搬到 std，
+  在 std 的 `init` 里经新增的 `adapters.Register(adapters.Adapter)` 登记；不导入 std 时 hello 不报 modes、skills、mcp、changes、files。
+- 从 `adapters` 移到 `std`（名字不变）：`PermModes`、`Skills`、`MCP`、`Changes`、`DraftServer`、`Files`、`MaxScanFiles`、
+  `MaxDiffBytes`、`MaxDiffLines`。`adapters.ModeApprovals`、`Parts` 留在 adapters。
+- `apphost` 归标准层：`apphost/assemble.go` 改为空导入 `tenon/std`（原先逐个空导入 22 个模块）。经 apphost 的应用不用改代码。
+- 装配期提前校验权限项引用：`assemble.Wire` 对全部已登记工具跑一次「引用的权限项都已登记」（新增 `assemble.CheckItemRefs`），
+  被引用项所属插件关掉时启动即报错（原先第一次打开会话才报）。
+
+### 新增（K5：委派参数覆盖，Mortise docs/62）
+
+- `host.SpawnOptions{SystemPrompt, Model, Mode, Tools, OnNarrow}`、`Host.SpawnWith(ctx, parent, id, origin, def, f, task, untrusted, o)`、
+  `Host.SpawnOptionsFor(id)`、常量 `host.MetaSpawn`；`SpawnAs` 等于 `SpawnWith(…, SpawnOptions{})`，签名不变。
+- `assemble.Builder.BuildWith(id, def, child, *host.SpawnOptions)`、`SessionCx.Spawn` 与 `SessionCx.Narrowed(note)`：
+  覆盖与父会话上限求交集，`mode`、`tools` 只能收窄；更宽的按主会话水平收窄，委派结果里写「已收窄为 …」，不报错。
+  选项记进子会话行业务键 `spawn`，重开 / 休眠唤醒后仍按同一组设置构造。
+- subagent 插件配置 `param_system_prompt`（缺省开）、`param_model`（关）、`param_mode`（开）、`param_tools`（开）：
+  开着的参数才出现在 `subagent` 工具 schema 里；`task` 必有。新增 `subagent.ToolWithParams(h, f, sink, Params)`；
+  `Tool`、`ToolWithTasks` 签名不变（不开放按次参数）。不做 `goal` 参数。
+- 能否委派仍看主会话档位下 `subagent.spawn` 的判定；不传 `mode` 时子会话继承主会话档位。
+
+### 变更（审查修复批次，分支 review-fixes-2026-11-21）
+
+> 本轮整体审查（对象=整体，缺陷+优化两遍）→全面核查 →按修正清单修复。多数是缺陷修复，
+> 含两处**行为变更**（下游可能察觉），单列如下。
 
 - **插件包内 stdio MCP服务的缺省工作目录不再设为包目录**，改为工作区根。
 原行为下包内进程以包目录为工作目录，Windows会锁住该目录，导致覆盖安装/卸载时
@@ -164,7 +295,7 @@
 `MCPEditResult.Reloaded=false`。原先重复 `setEnabled`会断开所有 MCP连接并重建。
 （`appapi/mcp.go`）
 
-###修复
+### 修复（审查修复批次）
 
 - **extproc崩溃重启后重握手重建连接**：原先只重启进程不重握手，旧连接 EOF后工具中间件
 fail-closed拒绝全部工具调用；崩溃计数改为稳定运行一分钟后清零（原先只增不减）。
@@ -181,7 +312,7 @@ WebSocket/事件 goroutine加 panic防护（原单连接 bug杀整个进程）�
 `TestCheckpointWrapsHooks`钩子命令跨平台。
 - **依赖**：`dlclark/regexp2/v2` v2.11.0 → v2.13.2（CVE-2026-77299 ReDoS）。
 
-###工程
+### 工程（审查修复批次）
 
 - CI加 `govulncheck`（GitHub托管 runner）、`dependabot`（gomod + npm）、`-mod=readonly`防脏 go.mod；
 race包列表抽成 `scripts/race-pkgs.txt`单一事实来源（原 ci.sh缺5个包）。
@@ -189,6 +320,7 @@ race包列表抽成 `scripts/race-pkgs.txt`单一事实来源（原 ci.sh缺5个
 -已知待办：Go工具链升1.26.11+（标准库 GO-2026-6859）；goja拆独立子模块（见遗留清单 D9）。
 
 ---
+
 ## [v0.5.0] - 2026-11-21
 
 > 小版本：从 `v0.4.0` 起（17 个提交，`8d39714`…`2bba75a`）。`testdata/api.txt` 只增不删
