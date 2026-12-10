@@ -387,6 +387,9 @@ func (a *actor) idle(ctx context.Context, c Command) (bool, error) {
 		}
 		return false, a.ag.Commit(ctx)
 	case SetExt:
+		if err := extCAS(core, c); err != nil {
+			return false, err
+		}
 		if err := core.SetExt(c.Key, c.Value); err != nil {
 			return false, err
 		}
@@ -927,7 +930,11 @@ func (a *actor) between(need *session.Need) (*session.Need, error) {
 			_, err := a.ag.Core.SetConfig(session.ConfigPatch{MaxSteps: c.MaxSteps, Model: c.Model, Reasoning: c.Reasoning})
 			reply(c, err)
 		case SetExt: // 只改头部 Ext，随下次 checkpoint 落库；不必等回合结束
-			reply(c, a.ag.Core.SetExt(c.Key, c.Value))
+			if err := extCAS(a.ag.Core, c); err != nil {
+				reply(c, err)
+			} else {
+				reply(c, a.ag.Core.SetExt(c.Key, c.Value))
+			}
 		case SetWorkdir: // 回合中不能换目录（Mortise docs/89 §3.3）：直接拒绝，不排到回合后
 			reply(c, session.ErrNotIdle)
 		default:
@@ -1190,6 +1197,34 @@ func turnStart(core *session.Core, turn uint32) (int, error) {
 		}
 	}
 	return s.Header.LogLen, nil
+}
+
+// extCAS SetExt 条件写的比较（在 actor 协程里调用，与写入之间没有别的写者）。c.CAS=false 恒通过。
+func extCAS(core *session.Core, c Command) error {
+	if !c.CAS {
+		return nil
+	}
+	cur := core.Context().Ext[c.Key]
+	a, err1 := canonJSON(cur)
+	b, err2 := canonJSON(c.Expect)
+	if err1 != nil || err2 != nil || a != b {
+		return ErrExtMismatch
+	}
+	return nil
+}
+
+// canonJSON 规范化 JSON：经一次往返消掉 Go 类型差异（int / float64、struct / map），map 键排序。nil → "null"。
+func canonJSON(v any) (string, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return "", err
+	}
+	var x any
+	if err := json.Unmarshal(b, &x); err != nil {
+		return "", err
+	}
+	b, err = json.Marshal(x)
+	return string(b), err
 }
 
 // markCommitted 空闲下 SetExt / SetConfig 提交成功时置 c.Committed（调用方要知道变化是否已落库）。

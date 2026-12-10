@@ -33,6 +33,8 @@ var (
 	ErrClosed = errors.New("host: 会话已关闭")
 	// ErrStale 命令带的 IfCursor 与会话当前游标不符（protocol 2 乐观并发，06 10.4）。
 	ErrStale = errors.New("host: 会话游标已变化")
+	// ErrExtMismatch SetExt 条件写（Command.CAS）时当前值与 Expect 不符，未写入。
+	ErrExtMismatch = errors.New("host: 扩展当前值与期望不符")
 )
 
 // Kind 命令种类（session-host D1 全集；op_id 去重推迟）。
@@ -77,6 +79,11 @@ type Command struct {
 	Upto     int     // Compact
 	Key      string  // SetExt
 	Value    any     // SetExt
+	// CAS SetExt：为 true 时做条件写——在 actor 内把 Ext[Key] 的当前值与 Expect 按规范化 JSON
+	// （Marshal → Unmarshal → Marshal，键排序，即落库形状）比较，相同才写，不同返回 ErrExtMismatch 且不改。
+	// Expect 为 nil 表示期望键不存在（或值为 nil）。CAS=false 时忽略 Expect，行为同无条件写。
+	CAS    bool
+	Expect any
 	MaxSteps *uint32 // SetConfig：单回合步数上限，0 = 不限
 	Model    *string // SetConfig：模型别名（调用方先按目录校验）
 	// Reasoning SetConfig：推理强度（low / medium / high，"" = 厂商缺省；调用方先校验取值）。
