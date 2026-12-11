@@ -3,6 +3,7 @@ package shell
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -94,16 +95,70 @@ func TestShellForegroundUTF8AndExitCode(t *testing.T) {
 	}
 }
 
+// 超时后及时返回，并杀掉进程树（不等到 sleep 自己结束）。
+//
+// 计时从「主进程写出的标记」起算：命令的第一句往工作目录写 started.marker，从它的修改时间到调用返回，
+// 就是「进程已起来 → 超时到点 → 杀进程树 → 返回」这一段。原先从调用前算起，把创建 cmd 与 powershell
+// 两个进程的耗时也算了进去：满载时这部分就能占满 15 秒（2026-12-11：超时后未及时返回 19.27s），与被测性质无关。
+//
+// timeout 从 1 秒调到 5 秒：缺省 shell 是 Windows PowerShell 5.1（pwsh 是商店打包版时退回它）时，从启动到
+// 执行第一句要 1.35–1.45 秒（空载）/ 2.3–4.2 秒（48 个忙等进程满载）；1 秒的超时下进程还没来得及写标记就被
+// 终止，命令根本没跑起来（实测 15/15 次都没有标记），计时无从谈起。5 秒留出启动余量；sleep 仍是 30 秒，
+// 不杀进程树的回归仍会表现为从标记起约 30 秒 > 15 秒。
+//
+// 降级路径：进程没来得及写标记就被超时终止（或根本没启动）时没有标记文件，无法从标记起算。这时只断言工具
+// 报的是超时错误本身（见 timedOut），并把「进程未在超时前启动，仅断言报超时」和实测启动耗时记进日志，方便
+// 发现这条路径被频繁走到。两条路径都要求报超时：工具没报超时就返回算失败。
 func TestShellTimeoutKillsTree(t *testing.T) {
-	s := NewShell(t.TempDir())
+	const timeout = 5
+	dir := t.TempDir()
+	s := NewShell(dir)
+	const marker = "started.marker"
 	start := time.Now()
-	out, isErr := callT(t, s, "shell", `{"command":`+q(sleepCmd(30))+`,"timeout":1}`)
-	if !isErr || !strings.Contains(out, "超时") {
-		t.Fatalf("应超时: %q", out)
+	out, isErr := callT(t, s, "shell", `{"command":`+q("echo x > "+marker+"; "+sleepCmd(30))+`,"timeout":`+itoa(timeout)+`}`)
+	if !timedOut(out, isErr, timeout) {
+		t.Fatalf("应报超时（超时 %d 秒）: isErr=%v %q", timeout, isErr, out)
 	}
-	if d := time.Since(start); d > 15*time.Second {
+	st, err := os.Stat(filepath.Join(dir, marker))
+	if err != nil {
+		t.Logf("进程未在超时前启动，仅断言报超时：%d 秒内没有写出标记 %s（%v；本次调用耗时 %v）；实测启动耗时 %s",
+			timeout, marker, err, time.Since(start), startupToMarker(t, s, dir, marker))
+		return
+	}
+	d := time.Since(st.ModTime())
+	if d < 0 {
+		t.Fatalf("标记文件 %s 的修改时间晚于调用返回（文件系统时间戳不可信）：%v", marker, d)
+	}
+	if d > 15*time.Second {
 		t.Fatalf("超时后未及时返回: %v", d)
 	}
+}
+
+// timedOut 工具报的是超时错误本身：结果状态是错误，且文本是超时文案。shell 工具没有超时哨兵错误——超时经
+// ToolError 状态加「[超时 N 秒，已终止进程树]」（进程已启动）或「[超时 N 秒，命令未启动]」（启动前就到期）
+// 报出，Call 不返回 Go error——所以按状态加精确文案匹配，等价于 errors.Is 匹配超时哨兵。
+func timedOut(out string, isErr bool, sec int) bool {
+	if !isErr {
+		return false
+	}
+	i := strings.Index(out, fmt.Sprintf("[超时 %d 秒", sec))
+	if i < 0 {
+		return false
+	}
+	rest := out[i:]
+	return strings.HasPrefix(rest, fmt.Sprintf("[超时 %d 秒，已终止进程树]", sec)) ||
+		strings.HasPrefix(rest, fmt.Sprintf("[超时 %d 秒，命令未启动]", sec))
+}
+
+// startupToMarker 实测缺省 shell 从启动到执行第一句（写出标记）要多久；测不到时返回说明。
+func startupToMarker(t *testing.T, s *Shell, dir, marker string) string {
+	start := time.Now()
+	out, isErr := callT(t, s, "shell", `{"command":`+q("echo x > "+marker)+`}`)
+	st, err := os.Stat(filepath.Join(dir, marker))
+	if err != nil {
+		return fmt.Sprintf("未测到（探测调用耗时 %v，isErr=%v，%q）", time.Since(start), isErr, out)
+	}
+	return st.ModTime().Sub(start).String()
 }
 
 // 截止时间在进程启动前就到了：报超时，不报「无法执行命令」（2026-12-03：满载时 1 秒的 timeout 在
