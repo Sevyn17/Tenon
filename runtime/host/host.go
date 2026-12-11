@@ -66,24 +66,24 @@ const (
 
 // Command 一条命令。
 type Command struct {
-	Kind     Kind
-	ItemID   string // Send / Note：调用方生成，幂等键
-	Text     string
-	Content  session.Content // Send / Note：非空时代替 Text（图片、文件等部件，protocol 2）
-	Trust    string          // trusted / untrusted
-	Source   string          // user / agent / system …
-	Mode     session.SteerMode
-	CallID   string  // Confirm
-	Approve  bool    // Confirm
-	To       int     // Rewind
-	Upto     int     // Compact
-	Key      string  // SetExt
-	Value    any     // SetExt
+	Kind    Kind
+	ItemID  string // Send / Note：调用方生成，幂等键
+	Text    string
+	Content session.Content // Send / Note：非空时代替 Text（图片、文件等部件，protocol 2）
+	Trust   string          // trusted / untrusted
+	Source  string          // user / agent / system …
+	Mode    session.SteerMode
+	CallID  string // Confirm
+	Approve bool   // Confirm
+	To      int    // Rewind
+	Upto    int    // Compact
+	Key     string // SetExt
+	Value   any    // SetExt
 	// CAS SetExt：为 true 时做条件写——在 actor 内把 Ext[Key] 的当前值与 Expect 按规范化 JSON
 	// （Marshal → Unmarshal → Marshal，键排序，即落库形状）比较，相同才写，不同返回 ErrExtMismatch 且不改。
 	// Expect 为 nil 表示期望键不存在（或值为 nil）。CAS=false 时忽略 Expect，行为同无条件写。
-	CAS    bool
-	Expect any
+	CAS      bool
+	Expect   any
 	MaxSteps *uint32 // SetConfig：单回合步数上限，0 = 不限
 	Model    *string // SetConfig：模型别名（调用方先按目录校验）
 	// Reasoning SetConfig：推理强度（low / medium / high，"" = 厂商缺省；调用方先校验取值）。
