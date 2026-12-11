@@ -8,6 +8,31 @@
 
 ---
 
+## [v0.7.2] - 2026-12-11
+
+> 补丁版本：从 `v0.7.1` 起（8 个提交，`2de7108`…`2722adc`）。内容是 `Session.ID()` 的锁修复与测试稳定性修复；
+> 公开签名与 `testdata/api.txt` 不变，应用协议 `protocol` 号仍是 2。
+
+### 修复
+
+- `Session.ID()` 不再与回合共用锁：id 只在 `NewSession` / `App.Session` 两个构造函数里写、之后不变，`ID()` 直接返回，
+  不再拿 `s.mu`（`turn()` 整轮持这把锁到回合结束）。回合进行中 `ID()` / `History()` / `Cancel()` 不再阻塞；
+  `Cancel()` 在回合进行中调用会真正取消这一轮（原先要等到回合结束、然后什么也不做）。`created` 与回合串行化不变。
+- 测试稳定性（不改行为）：
+  - shell：`TestShellTimeoutKillsTree` 改为从主进程写出的标记起算，不再把进程启动耗时算进 15 秒上限；
+    timeout 从 1 秒调到 5 秒（缺省 shell 是 Windows PowerShell 5.1 时启动到执行第一句就要 1.35–4.2 秒）；
+    进程没来得及写标记就被超时终止（或未启动）时只断言工具报的是超时错误本身，并把实测启动耗时记进日志。
+  - shell：`TestShellWaitDelayKeepsOutput` 从主进程退出信号起算，不再把进程启动耗时算进墙钟。
+  - K9 回合测试改为等 `turn.ended` 信号与已提交状态，墙钟只留作卡死检测。
+  - permission：不可比较的自定义能力（冻结与当前）都强制执行；apphost：权限用例改用临时工作目录。
+
+### 变更
+
+- `runtime/host/host.go` 按 gofmt 格式化（纯格式）。
+- 本地 `.agents/` worktree 目录加入 `.gitignore`。
+
+---
+
 ## [v0.7.0] - 2026-12-04
 
 > 小版本：从 `v0.6.1` 起（52 个提交，`9335265`…`7365c10`）。内容是 Mortise docs/72–77 的会话与工作区改进、docs/63 的 W/F 修复、
