@@ -123,15 +123,30 @@ func (r *k9Rig) create(id, workdir string) {
 	r.call("session.create", args)
 }
 
+// k9TurnHang 回合「卡死」的判定上限：只用来区分卡死与慢，不是对回合耗时的断言。
+const k9TurnHang = 2 * time.Minute
+
 // turn 发一条消息并跑完回合；回合中挂起的审批按 approve 回答。返回问过几次。
+//
+// 等的是回合结束的信号（turn.ended 事件）与已提交状态，不是墙钟：回合里真实执行一次 shell，负载高时
+// 光是启动 powershell 就可能超过 20 秒（2026-12-11 全量并行复现：20 秒到点时 run_state 仍是 running、
+// shell 工具调用还没返回，日志停在「用户消息 + 带工具调用的回答」）。原先的 20 秒上限把「机器慢」当成了
+// 「回合没结束」。墙钟只留作卡死检测，到点时把会话卡在哪一步一并报出来。
 func (r *k9Rig) turn(id, text string, approve bool) (asked int) {
 	r.t.Helper()
 	var before wire.SessionSnapshot
 	_ = json.Unmarshal(r.call("session.get", map[string]any{"session": id}), &before)
+	// 先订阅再发：turn.ended / turn.rejected / interaction.opened 都是易失事件，订阅之后的不漏。
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sub := r.api.Subscribe(ctx, id, wire.EvTurnEnded, wire.EvTurnRejected, wire.EvInteractionOpen)
+	defer sub.Close()
 	r.call("session.send", map[string]any{"session": id, "text": text, "client_id": fmt.Sprintf("c-%d", time.Now().UnixNano())})
-	deadline := time.Now().Add(20 * time.Second)
+	hang := time.NewTimer(k9TurnHang)
+	defer hang.Stop()
 	answered := map[string]bool{}
-	for time.Now().Before(deadline) {
+	events := sub.C()
+	for {
 		var snap wire.SessionSnapshot
 		_ = json.Unmarshal(r.call("session.get", map[string]any{"session": id}), &snap)
 		for _, it := range snap.Interactions {
@@ -145,10 +160,46 @@ func (r *k9Rig) turn(id, text string, approve bool) (asked int) {
 		if snap.RunState == wire.RunIdle && len(snap.Interactions) == 0 && snap.Log.Len >= before.Log.Len+2 && lastIsReply(r, id) {
 			return asked
 		}
-		time.Sleep(20 * time.Millisecond)
+		select {
+		case ev, ok := <-events:
+			if !ok { // 订阅断了（跟不上、应用关闭）：之后只靠兜底轮询
+				events = nil
+				continue
+			}
+			switch ev.Kind {
+			case wire.EvTurnEnded: // 没正常结束的回合立刻报出原因，不等到上限
+				if end, _ := ev.Data.(wire.TurnEnded); end.Kind != "done" {
+					r.t.Fatalf("会话 %s 的回合 %q 没有正常结束：%s %s %s", id, text, end.Kind, end.Code, end.Message)
+				}
+			case wire.EvTurnRejected:
+				rej, _ := ev.Data.(wire.TurnRejected)
+				r.t.Fatalf("会话 %s 的回合 %q 被拒：%s", id, text, rej.Reason)
+			}
+		case <-time.After(20 * time.Millisecond): // 兜底轮询：turn.ended 在回合收尾提交之前发，收到时已提交状态可能还差一拍
+		case <-hang.C:
+			r.t.Fatalf("会话 %s 的回合 %q 在 %v 内没有结束（疑似卡死）：%s", id, text, k9TurnHang, k9Where(r, id, before))
+		}
 	}
-	r.t.Fatalf("会话 %s 的回合 %q 没有结束", id, text)
-	return
+}
+
+// k9Where 会话现在卡在哪一步（回合没在上限内结束时用）：运行状态、日志长度、进行中的工具、最后几条条目。
+func k9Where(r *k9Rig, id string, before wire.SessionSnapshot) string {
+	var snap wire.SessionSnapshot
+	_ = json.Unmarshal(r.call("session.get", map[string]any{"session": id}), &snap)
+	var tools []string
+	if snap.Live != nil {
+		for _, tl := range snap.Live.Tools {
+			tools = append(tools, tl.Name)
+		}
+	}
+	var es wire.EntriesResult
+	_ = json.Unmarshal(r.call("session.entries", map[string]any{"session": id, "tail": 4}), &es)
+	kinds := make([]string, 0, len(es.Entries))
+	for _, e := range es.Entries {
+		kinds = append(kinds, e.Item.Kind)
+	}
+	return fmt.Sprintf("run_state=%s，日志 %d→%d，待答交互 %d，进行中的工具 %v，最后几条 %v",
+		snap.RunState, before.Log.Len, snap.Log.Len, len(snap.Interactions), tools, kinds)
 }
 
 // lastIsReply 会话最后一条是模型的最终回答（不带工具调用）：回合确实跑完了。
