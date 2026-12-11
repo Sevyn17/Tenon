@@ -119,6 +119,10 @@ func capLayerNames(u UseConfig, defMode string, defCaps []string) []string {
 }
 
 // checkDefault 校验 [use.permission] default：档位存在，且不宽于任何一层上限（mode 与 caps 的每一项）。
+//
+// 宽窄只看内置 base（rank(d.root())）：自定义档位之间互不可比，看 items 也比不出次序，
+// 所以这一条对「自定义上限档位」不构成构建期约束——运行时仍逐层判、取最严（capDefs）。
+// 不改这个口径：mode 一直如此，改了会破坏现有自定义档位的定义（MN-53 复审 I2）。
 func checkDefault(reg *Registry, def string, caps []string) error {
 	if def == "" {
 		return nil
