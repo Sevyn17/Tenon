@@ -17,6 +17,14 @@ func group(cmd *exec.Cmd) {
 	cmd.SysProcAttr.CreationFlags |= syscall.CREATE_NEW_PROCESS_GROUP // 合并：保留 NoWindow 等已设的字段
 }
 
+// 测试钩子（未导出；生产路径上恒为 nil，不执行任何东西）：见 tree_race_windows_test.go。
+var (
+	// beforeKillHook 在杀主进程之前调用：这时主进程还活着，可以在被测的窗口里创建子进程。
+	beforeKillHook func()
+	// afterSnapshotHook 在拍完快照之后、杀这张快照里的后代之前调用：这时后代还活着，可以创建孙进程。
+	afterSnapshotHook func()
+)
+
 // killTree 杀整个进程树：先按系统快照记下所有后代，再杀主进程，最后逐个杀掉记下的后代（孙进程）。
 // 不用 taskkill /T：它是另一个进程，负载高时要几百毫秒到几秒，偶尔还会失败（退出码非零），
 // 失败时退回只杀主进程就把孙进程留下、占着管道（2026-11-07 CI 全量并行下 proc.TestKillTree 偶发超时）；
@@ -29,6 +37,12 @@ func killTree(cmd *exec.Cmd) error {
 	}
 	pid := uint32(cmd.Process.Pid)
 	kids, snapOK := descendants(pid)
+	if beforeKillHook != nil {
+		beforeKillHook()
+	}
+	if afterSnapshotHook != nil {
+		afterSnapshotHook()
+	}
 	err := cmd.Process.Kill() // 先杀主进程：它不再派生子进程
 	if snapOK {
 		for i := len(kids) - 1; i >= 0; i-- { // 深的先杀（叶子在前）
