@@ -52,6 +52,10 @@ const (
 // 找后代（Windows 不改写子进程记的父 pid，父进程没了它仍找得到），而不是只从主进程出发。
 // 钉不住的进程（已经不在了）之后不再当起点。
 //
+// 已知残留：killHold 返回 0 的进程（已经不在了）只进 seen、不进 pinned，主进程 hold 失败时同理。它后来
+// 创建的子进程父 pid 指向它，而它已不在快照里，后续从 pinned 出发会断链、漏杀这些子进程。窗口比旧实现
+// 窄得多（要先恰好在「拍到它」和「打开它」之间退出）；这里选了「宁可漏也不按可能被复用的 pid 杀」。
+//
 // 语义与 Unix 侧一致：「进程已经退出」算成功（见 tree_other.go 的说明）。
 func killTree(cmd *exec.Cmd) error {
 	if cmd == nil || cmd.Process == nil {
