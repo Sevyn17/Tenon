@@ -280,6 +280,12 @@ func TestJobScopedToSession(t *testing.T) {
 
 // 进程已正常退出、残留子进程占着输出管道：WaitDelay 到点后返回已读到的输出与退出码 0，并注明可能不全，
 // 不报"无法执行命令"（docs/89 K12 压测 200 并发时偶见 exec: WaitDelay expired before I/O complete）。
+//
+// 计时从「主进程退出前的信号」算起：命令的最后一步往工作目录写标记文件 main-exit.marker，
+// 从它的修改时间到调用返回，就是「主进程已收尾 → WaitDelay 到点 → 返回」这一段。
+// 原先从调用前算起，把创建 cmd 与 powershell 两个进程的耗时也算了进去：满载时这部分就要好几秒
+// （2026-12-11：负载下同一调用 0.45–1.2s，负载高峰 4.7s，全量并行时 7.18s；3 秒上限里大半是进程启动，与被测性质无关）。
+// 残留子进程睡 4 秒：不设 WaitDelay、一直等它退出的话，从标记算起至少 4 秒，一定超过下面的 2 秒。
 func TestShellWaitDelayKeepsOutput(t *testing.T) {
 	old := waitDelay
 	waitDelay = 300 * time.Millisecond
@@ -295,17 +301,26 @@ func TestShellWaitDelayKeepsOutput(t *testing.T) {
 		}
 	})
 	s := NewShell(dir)
+	const marker = "main-exit.marker"
 	if runtime.GOOS == "windows" {
 		s.argv = func(string) []string {
-			return []string{"cmd", "/c", "start /b powershell -NoProfile -Command Start-Sleep -Seconds 4 & echo pipe-held"}
+			return []string{"cmd", "/c", "start /b powershell -NoProfile -Command Start-Sleep -Seconds 4 & echo pipe-held & echo x>" + marker}
 		}
 	} else {
-		s.argv = func(string) []string { return []string{"sh", "-c", "sleep 4 & echo pipe-held"} }
+		s.argv = func(string) []string { return []string{"sh", "-c", "sleep 4 & echo pipe-held & echo x>" + marker} }
 	}
-	start := time.Now()
 	out, isErr := callT(t, s, "shell", `{"command":"x"}`)
-	if d := time.Since(start); d > 3*time.Second {
-		t.Fatalf("应在 WaitDelay 后返回：%v", d)
+	st, err := os.Stat(filepath.Join(dir, marker))
+	if err != nil {
+		t.Fatalf("主进程应在退出前写出标记文件 %s：%v", marker, err)
+	}
+	// 主进程写完标记到退出只有几毫秒，所以这个时长略多于 WaitDelay（满载实测 0.31–0.46s）。
+	d := time.Since(st.ModTime())
+	if d < 0 {
+		t.Fatalf("标记文件 %s 的修改时间晚于调用返回（文件系统时间戳不可信）：%v", marker, d)
+	}
+	if d > 2*time.Second {
+		t.Fatalf("主进程退出后应在 WaitDelay（%v）后返回，不等残留子进程（它还要 4 秒才退出）：%v", waitDelay, d)
 	}
 	if isErr || !strings.Contains(out, "pipe-held") || !strings.Contains(out, "[退出码 0]") || !strings.Contains(out, "输出可能不全") {
 		t.Fatalf("应返回已读到的输出、退出码 0 并注明可能不全：%q", out)
