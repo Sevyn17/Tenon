@@ -78,14 +78,21 @@ func (e *capsEnv) buildErr(id, def string) error {
 
 // call 构造并打开会话（不存在则建，存在则按会话行恢复），执行一次工具调用，返回结果文本。
 // 每次调用用不同的 call id：同会话同 call id 会命中工具结果的幂等记录，不会重新判定。
-func (e *capsEnv) call(id, def, tool, args string) string {
+func (e *capsEnv) call(id, def, tool, args string) string { return e.callUse(id, def, "", tool, args) }
+
+// callUse 同 call；use 非空时把这份 use_config 原样写进新建会话的会话行（模拟产品算好的冻结值）。
+func (e *capsEnv) callUse(id, def, use, tool, args string) string {
 	e.t.Helper()
 	e.n++
 	a, cfg, err := e.built.Builder.Build(id, def)
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	if _, err := a.OpenAs(context.Background(), cfg, store.SessionMeta{Workdir: e.root, ID: id, AgentID: def}); err != nil {
+	meta := store.SessionMeta{Workdir: e.root, ID: id, AgentID: def}
+	if use != "" {
+		meta.UseConfig = json.RawMessage(use)
+	}
+	if _, err := a.OpenAs(context.Background(), cfg, meta); err != nil {
 		e.t.Fatal(err)
 	}
 	run := a.Hub.ExecuteIn(context.Background(), a.Toolset, a.Ctx,
@@ -176,5 +183,26 @@ func TestPermissionCapsDefaultNotWiderThanAnyCap(t *testing.T) {
 	e.put("ok", "[use.permission]\ndefault = \"read-only\"\nmode = \"no-write\"\ncaps = [\"no-shell\"]\n")
 	if err := e.buildErr("s-ok-default", "ok"); err != nil {
 		t.Fatalf("default 不宽于任何一层时应能建会话：%v", err)
+	}
+}
+
+// 冻结层（会话行 use_config）类型写错时不能静默丢层：caps 不是列表、caps 里有非字符串项、
+// mode 不是字符串，一律按 read-only（fail closed）。定义本身不带上限，判定的只有冻结层。
+func TestPermissionCapsFrozenLayerTypeErrorFailsClosed(t *testing.T) {
+	e := newCapsEnv(t)
+	e.put("plain", "")
+	for _, tc := range []struct{ name, use string }{
+		{"caps-not-list", `{"permission":{"mode":"full","caps":"oops"}}`},
+		{"mode-not-string", `{"permission":{"mode":123}}`},
+		{"caps-item-not-string", `{"permission":{"caps":["no-shell",123]}}`},
+	} {
+		id := "s-frozen-" + tc.name
+		out := e.callUse(id, "plain", tc.use, "write_file", fmt.Sprintf(`{"path":"%s-%d.txt","content":"x"}`, id, e.n+1))
+		if !deniedByCap(out) {
+			t.Fatalf("%s：冻结层类型写错应 fail closed（拒写）：%q", tc.name, out)
+		}
+		if out := e.callUse(id, "plain", tc.use, "shell", `{"command":"echo x"}`); !deniedByCap(out) {
+			t.Fatalf("%s：冻结层类型写错应 fail closed（拒 shell）：%q", tc.name, out)
+		}
 	}
 }

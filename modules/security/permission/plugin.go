@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"strings"
 
 	"github.com/Sevyn17/tenon/runtime/appid"
 	"github.com/Sevyn17/tenon/runtime/assemble"
@@ -65,6 +66,33 @@ func capNamesOf(v any) []string {
 		return out
 	}
 	return []string{badCapName}
+}
+
+// capOf 从一份 [use.permission] 原始值（会话行冻结的那份，或定义当前的那份）取上限档位名：
+// 键名大小写不敏感匹配，mode 与 caps 走同一套解析，类型写错一律 fail closed（MN-53 复审 I1）。
+//   - mode：是字符串就照用；缺失或空串不加层；存在但不是字符串按 badCapName（→ read-only）。
+//   - caps：capNamesOf（[]string / []any 都认，其余按 badCapName）。
+//
+// 整份值不是对象时也按 badCapName。不走 sc.Ctx.Config 的 JSON 解码：那份解码遇类型不符只返回错误、
+// 已填的字段照样留下，错的 caps 会被静默丢掉（上层一放宽就是越权）。
+func capOf(raw any) (mode string, caps []string) {
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return badCapName, nil
+	}
+	for k, v := range m {
+		switch {
+		case strings.EqualFold(k, "mode"):
+			if s, ok := v.(string); ok {
+				mode = s
+			} else {
+				mode = badCapName
+			}
+		case strings.EqualFold(k, "caps"):
+			caps = capNamesOf(v)
+		}
+	}
+	return mode, caps
 }
 
 // capLayerNames 本会话的全部上限档位名：会话算好的（冻结）mode 与 caps、定义当前的 mode 与 caps。
@@ -187,8 +215,8 @@ func (*plug) Setup(cx *component.Registrar) error {
 			// Open 与 Create 两条路径都经会话构造走到这里。
 			if sc.Def != nil {
 				dm, _ := sc.Def.Use["permission"]["default"].(string)
-				cm, _ := sc.Def.Use["permission"]["mode"].(string)
-				caps := append([]string{cm}, capNamesOf(sc.Def.Use["permission"]["caps"])...)
+				cm, cc := capOf(sc.Def.Use["permission"])
+				caps := append([]string{cm}, cc...)
 				if err := checkDefault(s.reg(), dm, caps); err != nil {
 					return err
 				}
@@ -211,20 +239,23 @@ func (*plug) Setup(cx *component.Registrar) error {
 			// capDefs 本会话的全部上限档位：自己定义的 [use.permission]（会话之间不继承，子会话限制由产品给的配置表达）。
 			// mode 与 caps 的每一项都是一层（MN-53）：互不可比的自定义档位压不成一个档位串，逐层判、取最严。
 			capDefs := func() []*ModeDef {
-				var u UseConfig
+				// 冻结层读原始值（capOf）：不走 JSON 解码，避免类型写错时 caps 被静默丢掉。
+				var frozenMode string
+				var frozenCaps []string
 				if sc.Ctx != nil {
-					_ = sc.Ctx.Config("permission", &u) // 会话算好的（冻结）；字段名大小写不敏感匹配 "caps"
+					if raw, ok := sc.Ctx.Use("permission"); ok { // 会话算好的（冻结）
+						frozenMode, frozenCaps = capOf(raw)
+					}
 				}
 				var defMode string
 				var defCaps []string
 				if sc.Def != nil {
 					// 定义当前的 [use.permission] 也作为一层（Mortise docs/63 F1）：没装重解能力时上面只有冻结值，
 					// 定义后来收紧了老会话也要跟着收紧；定义放宽时冻结值仍在，老会话不放宽。
-					defMode, _ = sc.Def.Use["permission"]["mode"].(string)
-					defCaps = capNamesOf(sc.Def.Use["permission"]["caps"])
+					defMode, defCaps = capOf(sc.Def.Use["permission"])
 				}
 				var out []*ModeDef
-				for _, name := range capLayerNames(u, defMode, defCaps) {
+				for _, name := range capLayerNames(UseConfig{Mode: frozenMode, Caps: frozenCaps}, defMode, defCaps) {
 					if d := lookup(name); d != nil { // 不存在的档位按 read-only（lookup），不因笔误放开
 						out = append(out, d)
 					}

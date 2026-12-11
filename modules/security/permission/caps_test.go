@@ -45,6 +45,31 @@ func TestCapNamesOf(t *testing.T) {
 	}
 }
 
+func TestCapOf(t *testing.T) {
+	// 键名大小写不敏感匹配；mode 是字符串就照用，caps 走 capNamesOf。
+	mode, caps := capOf(map[string]any{"Mode": "no-write", "CAPS": []any{"no-shell"}})
+	if mode != "no-write" || !reflect.DeepEqual(caps, []string{"no-shell"}) {
+		t.Fatalf("mode=%q caps=%v", mode, caps)
+	}
+	// 缺失或空串：不加层。
+	if mode, caps := capOf(map[string]any{}); mode != "" || caps != nil {
+		t.Fatalf("缺失：mode=%q caps=%v", mode, caps)
+	}
+	if mode, _ := capOf(map[string]any{"mode": ""}); mode != "" {
+		t.Fatalf("空串不加层：%q", mode)
+	}
+	if mode, caps := capOf(map[string]any(nil)); mode != "" || caps != nil {
+		t.Fatalf("没写 [use.permission]：mode=%q caps=%v", mode, caps)
+	}
+	// 存在但不是字符串、整份值不是对象：按不存在的档位（lookup 落 read-only），不因笔误放开。
+	if mode, _ := capOf(map[string]any{"mode": float64(123)}); mode != badCapName {
+		t.Fatalf("非字符串 mode：%q", mode)
+	}
+	if mode, _ := capOf("oops"); mode != badCapName {
+		t.Fatalf("非对象：%q", mode)
+	}
+}
+
 func TestCheckDefaultAgainstEveryCap(t *testing.T) {
 	reg, err := NewRegistry()
 	if err != nil {
