@@ -33,7 +33,9 @@ type Session struct {
 	meta  json.RawMessage
 	user  string
 
-	mu      sync.Mutex
+	mu sync.Mutex
+	// id 构造后不变：只在 NewSession / Session 两个构造函数里写，之后只读，所以 ID() 不拿 mu 也能安全地读。
+	// mu 只管 created 与回合串行化。将来若要改 id（例如改名 / 迁移），必须把 mu 加回 ID()（或换成原子读写）。
 	id      string
 	first   string // 第一封信的信封 id：会话还没建时用（id 由它算出）
 	created bool
@@ -93,10 +95,9 @@ func (a *App) ready(ctx context.Context) error {
 	return checkTenant(ctx)
 }
 
-// ID 会话 id。
+// ID 会话 id。id 构造后不变（见字段注释），不拿回合用的锁：回合进行中也能立即返回，
+// 经它取 id 的 History / Cancel 也不会被进行中的回合挡住。
 func (s *Session) ID() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	return s.id
 }
 
