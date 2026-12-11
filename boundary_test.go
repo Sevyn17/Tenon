@@ -146,7 +146,9 @@ var legacyRootFile = filepath.Join("appapi", "ext.go")
 
 // TestNoProductWords tenon 非测试 Go 代码不出现产品词。
 func TestNoProductWords(t *testing.T) {
-	skip := map[string]bool{".git": true, "node_modules": true, "docs": true, "testdata": true, ".tenon": true}
+	// .agents：本地 agent worktree 目录（.gitignore 里的 /.agents/），里面是整个仓库的副本，
+	// 副本里的 appapi/ext.go 相对路径不是 appapi/ext.go，会被当成违规（2026-12-11）。
+	skip := map[string]bool{".git": true, "node_modules": true, "docs": true, "testdata": true, ".tenon": true, ".agents": true}
 	err := filepath.WalkDir(".", func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
