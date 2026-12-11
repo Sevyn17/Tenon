@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -109,13 +110,20 @@ func TestShellForegroundUTF8AndExitCode(t *testing.T) {
 // 降级路径：进程没来得及写标记就被超时终止（或根本没启动）时没有标记文件，无法从标记起算。这时只断言工具
 // 报的是超时错误本身（见 timedOut），并把「进程未在超时前启动，仅断言报超时」和实测启动耗时记进日志，方便
 // 发现这条路径被频繁走到。两条路径都要求报超时：工具没报超时就返回算失败。
+//
+// 「杀了进程树」用心跳直接验证（2026-12-11）：命令先起一个后代进程，每 100ms 以内往 heartbeat.log 追加一行，
+// 再写标记，然后主进程睡 30 秒。调用返回后等 1.5 秒，心跳文件不得再增长——子进程还活着就一定会再写。
+// 原先只靠「从标记到返回 ≤ 15 秒」这一条：把 cmd.Cancel 换成空函数后，Go 的 WaitDelay（10 秒）兜底会在
+// 返回前杀掉主进程，从标记起约 13.6 秒 < 15 秒，用例照样通过（实测 15.08s）；旧用例同样抓不到，不是上一轮
+// 削弱的。心跳必须由后代进程写：WaitDelay 兜底只杀主进程，主进程一死它写的心跳就停了，断言会漏掉这个回归。
 func TestShellTimeoutKillsTree(t *testing.T) {
 	const timeout = 5
 	dir := t.TempDir()
 	s := NewShell(dir)
-	const marker = "started.marker"
+	const marker, beat, pidFile = "started.marker", "heartbeat.log", "child.pid"
+	t.Cleanup(func() { killHeartbeat(filepath.Join(dir, pidFile)) })
 	start := time.Now()
-	out, isErr := callT(t, s, "shell", `{"command":`+q("echo x > "+marker+"; "+sleepCmd(30))+`,"timeout":`+itoa(timeout)+`}`)
+	out, isErr := callT(t, s, "shell", `{"command":`+q(heartbeatCmd(marker, beat, pidFile))+`,"timeout":`+itoa(timeout)+`}`)
 	if !timedOut(out, isErr, timeout) {
 		t.Fatalf("应报超时（超时 %d 秒）: isErr=%v %q", timeout, isErr, out)
 	}
@@ -129,9 +137,71 @@ func TestShellTimeoutKillsTree(t *testing.T) {
 	if d < 0 {
 		t.Fatalf("标记文件 %s 的修改时间晚于调用返回（文件系统时间戳不可信）：%v", marker, d)
 	}
+	// 直接断言：调用返回时子进程必须已经死了。先量心跳文件大小，等 1.5 秒再量一次；子进程还活着就一定会再写。
+	beatPath := filepath.Join(dir, beat)
+	before := fileSize(beatPath)
+	time.Sleep(heartbeatWait)
+	if after := fileSize(beatPath); after > before {
+		t.Fatalf("调用返回后子进程仍在写心跳 %s（%d → %d 字节）：超时只杀了主进程，进程树没杀干净", beat, before, after)
+	}
 	if d > 15*time.Second {
 		t.Fatalf("超时后未及时返回: %v", d)
 	}
+	if before == 0 {
+		t.Logf("心跳文件 %s 在返回时为空：子进程没来得及写第一行，本次没有验证到子进程已死（负载高时可能出现）", beat)
+	}
+	t.Logf("从标记到返回 %v；返回时心跳 %d 字节，其后 %v 没有增长", d, before, heartbeatWait)
+}
+
+// heartbeatWait 调用返回后观察心跳的时长：子进程每 100ms 写一行，1.5 秒足够看出它是否还活着。
+const heartbeatWait = 1500 * time.Millisecond
+
+// heartbeatCmd 被测命令：先起一个后代进程往 beat 追加心跳（并把它的 pid 记进 pidFile，回归时供清理用），
+// 再写标记，然后主进程睡 30 秒（不杀进程树的回归仍会表现为从标记起约 30 秒 > 15 秒）。
+//
+// 子进程在写标记之前起：标记存在就说明子进程已经在进程表里。Windows 的杀树先拍快照再杀主进程，快照之后
+// 才创建的子进程会漏掉；标记不存在（进程没来得及跑起来）时没有这条保证，所以降级路径不做心跳断言。
+func heartbeatCmd(marker, beat, pidFile string) string {
+	if runtime.GOOS == "windows" {
+		// cmd 没有 100ms 级的等待手段（timeout / choice 要控制台，waitfor / ping -n 2 是一秒起），
+		// 用 ping 回环地址把循环压到每轮几十毫秒（实测约 50 行/秒，占不到三分之一个核）；
+		// 3000 轮（空载约一分钟，比主进程的 30 秒长）后自己退出，兜住没被杀掉的泄漏。
+		return "$p = Start-Process -FilePath cmd -NoNewWindow -PassThru -ArgumentList " +
+			"'/c @echo off & for /l %i in (1,1,3000) do (echo x>>" + beat + " & ping -n 1 127.0.0.1 >nul)'; " +
+			"Set-Content -Path " + pidFile + " -Value $p.Id; " +
+			"echo x > " + marker + "; " + sleepCmd(30)
+	}
+	// 类 Unix：子 shell 每 100ms 追加一行，600 行（60 秒）后自己退出。
+	return "(i=0; while [ $i -lt 600 ]; do echo x >> " + beat + "; sleep 0.1; i=$((i+1)); done) & " +
+		"echo $! > " + pidFile + "; echo x > " + marker + "; " + sleepCmd(30)
+}
+
+// killHeartbeat 回归时（进程树没杀干净）心跳子进程还活着：按 pidFile 里记的 pid 结束它，不留下后台进程。
+// 正常路径下它早已被杀，这里什么都不做（读不到 pid、进程已不在都忽略）。
+func killHeartbeat(pidFile string) {
+	b, err := os.ReadFile(pidFile)
+	if err != nil {
+		return
+	}
+	digits := strings.FieldsFunc(string(b), func(r rune) bool { return r < '0' || r > '9' })
+	if len(digits) == 0 {
+		return
+	}
+	pid, err := strconv.Atoi(digits[0])
+	if err != nil {
+		return
+	}
+	if p, err := os.FindProcess(pid); err == nil {
+		_ = p.Kill()
+	}
+}
+
+// fileSize 文件字节数；不存在算 0。
+func fileSize(p string) int64 {
+	if st, err := os.Stat(p); err == nil {
+		return st.Size()
+	}
+	return 0
 }
 
 // timedOut 工具报的是超时错误本身：结果状态是错误，且文本是超时文案。shell 工具没有超时哨兵错误——超时经
