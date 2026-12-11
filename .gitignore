@@ -10,3 +10,5 @@ node_modules/
 .env
 .DS_Store
 .tenon/
+# 本地 agent worktree 目录（git worktree 工作区）
+/.agents/
