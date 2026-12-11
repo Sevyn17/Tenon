@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"strings"
 
 	"github.com/Sevyn17/tenon/runtime/appid"
 	"github.com/Sevyn17/tenon/runtime/assemble"
@@ -26,19 +27,103 @@ const Service = ext.ServicePermission
 const ServiceBuiltins = "service:permission.builtins"
 
 // UseConfig 定义里的 [use.permission]（03 3.2、08 8.3）：这个智能体的权限上限。
-// 只收窄、不放宽——每次调用按会话当前档位与这里的档位各判一次，取更严的结论。
+// 只收窄、不放宽——每次调用按会话当前档位与这里的每一层上限各判一次，取更严的结论。
 //
 //	[use.permission]
 //	mode = "read-only"
+//	caps = ["no-shell"]        # 追加的上限档位（MN-53）
 type UseConfig struct {
 	Mode string `toml:"mode" tenant:"true" description:"本智能体的权限上限档位（read-only / ask / workspace / full 或自定义档位名）；租户/用户可覆盖，与会话档位取更严"`
+	// Caps 追加的上限档位（MN-53，Mortise docs/49）：互不可比的自定义档位压不成一个档位串，
+	// 每一项各判一层、取最严；不存在的档位名按 read-only。不带 tenant:"true"——租户 / 用户层不能覆盖上限。
+	Caps []string `toml:"caps" description:"本智能体追加的权限上限档位（每项各判一次，取最严）；租户/用户不可覆盖"`
 	// Default 新会话的缺省档位（Mortise docs/75 P1）：会话头没有档位时代替用户全局缺省；
-	// 必须是已知档位且不宽于 Mode；项目钉住或强制档位时不生效。只作缺省，仍受全部上限约束。
-	Default string `toml:"default" description:"本智能体新会话的缺省档位；不宽于 mode 上限"`
+	// 必须是已知档位且不宽于任何一层上限；项目钉住或强制档位时不生效。只作缺省，仍受全部上限约束。
+	Default string `toml:"default" description:"本智能体新会话的缺省档位；不宽于 mode 与 caps 的任何一层上限"`
 }
 
-// checkDefault 校验 [use.permission] default：档位存在，且（有上限时）不宽于上限。
-func checkDefault(reg *Registry, def, cap string) error {
+// badCapName 不是字符串的 caps 项 / 不是列表的 caps 值按这个档位名处理：含 <>，checkID 不允许，
+// 不会撞上真实档位，lookup 落 read-only（fail closed，不因笔误放开）。
+const badCapName = "<caps 不是档位名>"
+
+// capNamesOf 把定义里 [use.permission] caps 的取值取成档位名列表：[]string 与 []any（TOML 解出来）都认；
+// 没写返回 nil；不是字符串的项、不是列表的值按 badCapName（不存在的档位）。
+func capNamesOf(v any) []string {
+	switch x := v.(type) {
+	case nil:
+		return nil
+	case []string:
+		return x
+	case []any:
+		out := make([]string, 0, len(x))
+		for _, e := range x {
+			if s, ok := e.(string); ok {
+				out = append(out, s)
+			} else {
+				out = append(out, badCapName)
+			}
+		}
+		return out
+	}
+	return []string{badCapName}
+}
+
+// capOf 从一份 [use.permission] 原始值（会话行冻结的那份，或定义当前的那份）取上限档位名：
+// 键名大小写不敏感匹配，mode 与 caps 走同一套解析，类型写错一律 fail closed（MN-53 复审 I1）。
+//   - mode：是字符串就照用；缺失或空串不加层；存在但不是字符串按 badCapName（→ read-only）。
+//   - caps：capNamesOf（[]string / []any 都认，其余按 badCapName）。
+//
+// 整份值不是对象时也按 badCapName。不走 sc.Ctx.Config 的 JSON 解码：那份解码遇类型不符只返回错误、
+// 已填的字段照样留下，错的 caps 会被静默丢掉（上层一放宽就是越权）。
+func capOf(raw any) (mode string, caps []string) {
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return badCapName, nil
+	}
+	for k, v := range m {
+		switch {
+		case strings.EqualFold(k, "mode"):
+			if s, ok := v.(string); ok {
+				mode = s
+			} else {
+				mode = badCapName
+			}
+		case strings.EqualFold(k, "caps"):
+			caps = capNamesOf(v)
+		}
+	}
+	return mode, caps
+}
+
+// capLayerNames 本会话的全部上限档位名：会话算好的（冻结）mode 与 caps、定义当前的 mode 与 caps。
+// 去重、去空，保持先后次序；capDefs 按这个顺序把每一层串进 Policy 链，各判一次、取最严。
+func capLayerNames(u UseConfig, defMode string, defCaps []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(m string) {
+		if m == "" || seen[m] {
+			return
+		}
+		seen[m] = true
+		out = append(out, m)
+	}
+	add(u.Mode)
+	for _, c := range u.Caps {
+		add(c)
+	}
+	add(defMode)
+	for _, c := range defCaps {
+		add(c)
+	}
+	return out
+}
+
+// checkDefault 校验 [use.permission] default：档位存在，且不宽于任何一层上限（mode 与 caps 的每一项）。
+//
+// 宽窄只看内置 base（rank(d.root())）：自定义档位之间互不可比，看 items 也比不出次序，
+// 所以这一条对「自定义上限档位」不构成构建期约束——运行时仍逐层判、取最严（capDefs）。
+// 不改这个口径：mode 一直如此，改了会破坏现有自定义档位的定义（MN-53 复审 I2）。
+func checkDefault(reg *Registry, def string, caps []string) error {
 	if def == "" {
 		return nil
 	}
@@ -46,15 +131,17 @@ func checkDefault(reg *Registry, def, cap string) error {
 	if !ok {
 		return fmt.Errorf("permission: [use.permission] default 档位 %q 不存在", def)
 	}
-	if cap == "" {
-		return nil
-	}
-	c, ok := reg.Get(Mode(cap))
-	if !ok {
-		c = builtinDef(ReadOnly)
-	}
-	if rank(d.root()) > rank(c.root()) {
-		return fmt.Errorf("permission: [use.permission] default %q 宽于上限 mode %q", def, cap)
+	for _, cap := range caps {
+		if cap == "" {
+			continue
+		}
+		c, ok := reg.Get(Mode(cap))
+		if !ok {
+			c = builtinDef(ReadOnly)
+		}
+		if rank(d.root()) > rank(c.root()) {
+			return fmt.Errorf("permission: [use.permission] default %q 宽于上限 %q", def, cap)
+		}
 	}
 	return nil
 }
@@ -132,8 +219,9 @@ func (*plug) Setup(cx *component.Registrar) error {
 			// Open 与 Create 两条路径都经会话构造走到这里。
 			if sc.Def != nil {
 				dm, _ := sc.Def.Use["permission"]["default"].(string)
-				cm, _ := sc.Def.Use["permission"]["mode"].(string)
-				if err := checkDefault(s.reg(), dm, cm); err != nil {
+				cm, cc := capOf(sc.Def.Use["permission"])
+				caps := append([]string{cm}, cc...)
+				if err := checkDefault(s.reg(), dm, caps); err != nil {
 					return err
 				}
 				s.SetDefinitionDefault(id, Mode(dm))
@@ -153,22 +241,27 @@ func (*plug) Setup(cx *component.Registrar) error {
 				return d
 			}
 			// capDefs 本会话的全部上限档位：自己定义的 [use.permission]（会话之间不继承，子会话限制由产品给的配置表达）。
+			// mode 与 caps 的每一项都是一层（MN-53）：互不可比的自定义档位压不成一个档位串，逐层判、取最严。
 			capDefs := func() []*ModeDef {
-				var u UseConfig
+				// 冻结层读原始值（capOf）：不走 JSON 解码，避免类型写错时 caps 被静默丢掉。
+				var frozenMode string
+				var frozenCaps []string
 				if sc.Ctx != nil {
-					_ = sc.Ctx.Config("permission", &u)
+					if raw, ok := sc.Ctx.Use("permission"); ok { // 会话算好的（冻结）
+						frozenMode, frozenCaps = capOf(raw)
+					}
+				}
+				var defMode string
+				var defCaps []string
+				if sc.Def != nil {
+					// 定义当前的 [use.permission] 也作为一层（Mortise docs/63 F1）：没装重解能力时上面只有冻结值，
+					// 定义后来收紧了老会话也要跟着收紧；定义放宽时冻结值仍在，老会话不放宽。
+					defMode, defCaps = capOf(sc.Def.Use["permission"])
 				}
 				var out []*ModeDef
-				if d := lookup(u.Mode); d != nil { // 会话算好的（冻结）
-					out = append(out, d)
-				}
-				// 定义当前的 [use.permission] 也作为一层（Mortise docs/63 F1）：没装重解能力时上面只有冻结值，
-				// 定义后来收紧了老会话也要跟着收紧；定义放宽时冻结值仍在，老会话不放宽。
-				if sc.Def != nil {
-					if m, _ := sc.Def.Use["permission"]["mode"].(string); m != "" && m != u.Mode {
-						if d := lookup(m); d != nil {
-							out = append(out, d)
-						}
+				for _, name := range capLayerNames(UseConfig{Mode: frozenMode, Caps: frozenCaps}, defMode, defCaps) {
+					if d := lookup(name); d != nil { // 不存在的档位按 read-only（lookup），不因笔误放开
+						out = append(out, d)
 					}
 				}
 				return out
