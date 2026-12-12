@@ -703,7 +703,12 @@ func (s *Shell) callOutput(ctx context.Context, cx *toolhub.Cx, raw json.RawMess
 		slog.Debug("shell: PowerShell 未能把输出切到 UTF-8（提示行已从结果里去掉）", "warn", warn)
 	}
 	text, ansiHold := s.cleanHolding(text)
-	j.read = next - int64(head) - int64(hold) - int64(ansiHold)
+	// next 是本段末尾的绝对偏移（累计写入字节），末尾要留到下次读的只有 hold（原始字节）与 ansiHold。
+	// head 裁掉的是本段开头、已经返回过的续字节，不为它回退：回退会把本段末尾的字节下次重读一遍。
+	// ansiHold 是**解码后**字符串里的字节数：UTF-8 原样解码时与原始字节一一对应；GBK 回退解码后不是——
+	// 残缺的转义序列尾部含非 ASCII 字符时（只可能是没等到终止符的 OSC / DCS 类序列），偏移会多退几个字节，
+	// 下次重读一小段。要按原始字节算得让解码器逐字符报告消耗的字节数，代价与风险都不值当，这里只记下限制。
+	j.read = next - int64(hold) - int64(ansiHold)
 	s.mu.Unlock()
 	if dropped > 0 {
 		text = fmt.Sprintf("…（%d 字节输出已超出缓冲被丢弃）\n", dropped) + text

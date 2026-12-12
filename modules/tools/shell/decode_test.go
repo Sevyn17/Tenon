@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 	"time"
@@ -90,5 +91,27 @@ func TestJobOutputSplitUTF8Char(t *testing.T) {
 	out, _ = callT(t, s, "job_output", `{"id":"job-1"}`)
 	if !strings.Contains(out, "文") {
 		t.Fatalf("补齐后应读到「文」：%q", out)
+	}
+}
+
+// 环形覆盖后保留段开头落在多字节字符中间：裁掉的那几个续字节属于本段已经返回的范围，
+// 读偏移不能为它们回退——回退会把本段末尾的字节下次再读一遍。
+func TestJobOutputRingCutDoesNotReread(t *testing.T) {
+	s := NewShell(t.TempDir())
+	j := &job{id: "job-1", buf: &tailBuf{cap: JobBuffer}, done: make(chan struct{}), started: time.Now()}
+	s.jobs[j.id] = j
+	tail := bytes.Repeat([]byte("x"), JobBuffer-2-5)
+	tail = append(tail, []byte("END90")...) // 末尾放一段好认的字节
+	// 13 字节 + 「中」3 字节 + tail（JobBuffer-2 字节）= JobBuffer+14 字节：保留段从「中」的后两个字节开始。
+	j.buf.Write([]byte("0123456789ABC"))
+	j.buf.Write([]byte{0xE4, 0xB8, 0xAD})
+	j.buf.Write(tail)
+	out, _ := callT(t, s, "job_output", `{"id":"job-1"}`)
+	if !strings.Contains(out, string(tail)) || strings.Contains(out, "\uFFFD") {
+		t.Fatalf("保留段应从字符边界开始解码（末尾 40 字：%q）", out[max(len(out)-40, 0):])
+	}
+	out, _ = callT(t, s, "job_output", `{"id":"job-1"}`)
+	if !strings.HasPrefix(out, "\n[") || strings.Contains(out, "90") {
+		t.Fatalf("第二次读不应重复第一段末尾的字节：%q", out)
 	}
 }
