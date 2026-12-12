@@ -129,7 +129,7 @@ func applyEdits(p, display string, edits []editItem) (string, error) {
 				n++
 			}
 			if n == 0 {
-				return "", fmt.Errorf("第 %d 处编辑：找不到 old_text（replace_all 只做精确匹配）", i+1)
+				return "", fmt.Errorf("第 %d 处编辑：找不到 old_text（replace_all 只做精确匹配）%s", i+1, nearLinesHint(content, old))
 			}
 			continue
 		}
@@ -231,7 +231,7 @@ func locate(content, old string) (int, int, bool, error) {
 	}
 	switch len(hits) {
 	case 0:
-		return 0, 0, false, errors.New("找不到 old_text（请先用 read_file 读取当前内容，按原文逐字复制）")
+		return 0, 0, false, fmt.Errorf("找不到 old_text（请先用 read_file 读取当前内容，按原文逐字复制）%s", nearLinesHint(content, old))
 	case 1:
 	default:
 		var ls []string
@@ -280,6 +280,107 @@ func hitLines(content, old string) string {
 		off += i + 1
 	}
 	return strings.Join(ls, "、")
+}
+
+// 未命中时的定位提示（docs/98 - 使用反馈问题清单与处理方案.md 6.2 第 6 条）：
+// 报错只有一句「找不到」时模型无从下手，这里回显文件总行数与最相近的 1–3 行（带行号）。
+const (
+	editNearLines     = 3   // 最多回显几行候选
+	editNearLineRunes = 200 // 候选行超过这么多字符就截断，避免把整份文件塞进报错
+	editNearMinScore  = 0.4 // 二元组相似度低于此值不算「相近」，宁可不给也不给无关行
+)
+
+// nearLinesHint 拼在「找不到 old_text」后面的定位信息：文件共几行 + 最相近的 1–3 行（与 read_file 同格式）。
+func nearLinesHint(content, old string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "；文件共 %d 行", countLines(content))
+	cands := nearestLines(content, old)
+	if len(cands) == 0 {
+		b.WriteString("，没有相近的行")
+		return b.String()
+	}
+	b.WriteString("，最相近的行：\n")
+	for _, c := range cands {
+		text := c.text
+		if r := []rune(text); len(r) > editNearLineRunes {
+			text = string(r[:editNearLineRunes]) + "…"
+		}
+		writeNumbered(&b, c.n, text)
+	}
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
+type nearLine struct {
+	n     int // 行号（1 起）
+	text  string
+	score float64
+}
+
+// nearestLines 按与 old 的相似度挑出最相近的行（至多 editNearLines 行），都不相近时返回空。
+// old 有多行时，每行文件内容取与 old 各行相似度的最大值：块里只要有一行对得上就能定位到。
+func nearestLines(content, old string) []nearLine {
+	if content == "" {
+		return nil
+	}
+	var wants []map[bigram]struct{}
+	for _, w := range strings.Split(strings.TrimSuffix(old, "\n"), "\n") {
+		if w = strings.TrimSpace(normLine(w)); w != "" {
+			wants = append(wants, bigramSet(w))
+		}
+	}
+	if len(wants) == 0 {
+		return nil
+	}
+	var cands []nearLine
+	for i, l := range strings.Split(strings.TrimSuffix(content, "\n"), "\n") {
+		if s := strings.TrimSpace(normLine(l)); s != "" {
+			got := bigramSet(s)
+			best := 0.0
+			for _, w := range wants {
+				if sc := dice(got, w); sc > best {
+					best = sc
+				}
+			}
+			if best >= editNearMinScore {
+				cands = append(cands, nearLine{i + 1, l, best})
+			}
+		}
+	}
+	// 稳定排序：同分时保持行号从小到大。
+	sort.SliceStable(cands, func(i, j int) bool { return cands[i].score > cands[j].score })
+	if len(cands) > editNearLines {
+		cands = cands[:editNearLines]
+	}
+	return cands
+}
+
+type bigram struct{ a, b rune }
+
+func bigramSet(s string) map[bigram]struct{} {
+	rs := []rune(s)
+	m := make(map[bigram]struct{}, len(rs))
+	for i := 0; i+1 < len(rs); i++ {
+		m[bigram{rs[i], rs[i+1]}] = struct{}{}
+	}
+	return m
+}
+
+// dice 两段文本的二元组 Dice 相似度（0–1）：共同二元组数 ×2 ÷ 两者二元组数之和。
+// 比编辑距离省：每行只需扫一遍字符，大文件未命中时也不会卡住。
+func dice(a, b map[bigram]struct{}) float64 {
+	if len(a) == 0 || len(b) == 0 {
+		return 0
+	}
+	if len(b) < len(a) {
+		a, b = b, a
+	}
+	common := 0
+	for k := range a {
+		if _, ok := b[k]; ok {
+			common++
+		}
+	}
+	return 2 * float64(common) / float64(len(a)+len(b))
 }
 
 func countLines(s string) int {
