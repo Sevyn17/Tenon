@@ -207,8 +207,9 @@ func (s *Shell) Tools() []*toolhub.Tool {
 	tail := map[string]any{toolhub.AttrPreview: "tail", toolhub.AttrBackgroundTask: true}
 	return []*toolhub.Tool{
 		{
+			// 描述里写明后台 job 的生命周期（6.6 第 23 条）：它属于本进程，会话结束不终止。
 			Spec: session.ToolSpec{Name: "shell",
-				Description: fmt.Sprintf(s.intro()+"返回合并的 stdout/stderr 与退出码。每次调用是新进程，已在工作目录执行（不必先 cd），cd 与环境变量不保留。timeout 秒（默认 %d，最大 %d），超时杀整个进程树。长时间运行（服务、监听）用 background:true，返回 job id，再用 job_output 读取输出、job_kill 终止。", int(ShellTimeout.Seconds()), int(ShellMaxTimeout.Seconds())),
+				Description: fmt.Sprintf(s.intro()+"返回合并的 stdout/stderr 与退出码。每次调用是新进程，已在工作目录执行（不必先 cd），cd 与环境变量不保留。timeout 秒（默认 %d，最大 %d），超时杀整个进程树。长时间运行（服务、监听）用 background:true，返回 job id，再用 job_output 读取输出、job_kill 终止。后台 job 属于本进程：会话结束不终止，进程退出与运行时重建时全部终止；用户要保留的服务不要 job_kill。", int(ShellTimeout.Seconds()), int(ShellMaxTimeout.Seconds())),
 				Schema:      json.RawMessage(`{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer","description":"超时秒数"},"background":{"type":"boolean","description":"后台运行，立即返回 job id"},"sandbox_permissions":{"type":"string","enum":["read-only","workspace-write","danger-full-access"],"description":"仅在命令被沙箱拒绝后使用：为本次调用申请更宽的沙箱，需要用户批准"}},"required":["command"]}`)},
 			Risk:    toolhub.Dangerous,
 			Timeout: ShellMaxTimeout + 10*time.Second,

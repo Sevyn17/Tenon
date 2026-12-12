@@ -398,6 +398,17 @@ func TestShellRealFailureStaysError(t *testing.T) {
 	}
 }
 
+// 工具描述写明后台 job 的生命周期（6.6 第 23 条）：智能体当时以为「会话结束、我停手，进程都活不了」，
+// 实际是它自己 job_kill 的——用户想保留的服务被它停掉。
+func TestShellDescriptionExplainsJobLifecycle(t *testing.T) {
+	d := shellTool(NewShell(t.TempDir()), "shell").Spec.Description
+	for _, want := range []string{"属于本进程", "会话结束不终止", "进程退出与运行时重建时", "不要 job_kill"} {
+		if !strings.Contains(d, want) {
+			t.Errorf("shell 工具描述应写明 %q：%q", want, d)
+		}
+	}
+}
+
 // 工具描述写明 2>&1 与 -ErrorAction SilentlyContinue 对结果判定的影响（6.1 第 2 条）。
 func TestShellDescriptionExplainsExitCodeRules(t *testing.T) {
 	if runtime.GOOS != "windows" {
