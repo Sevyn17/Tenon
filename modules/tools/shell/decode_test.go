@@ -77,6 +77,28 @@ func TestShellTextStripsEncodingWarn(t *testing.T) {
 	}
 }
 
+// 包装层的「没有运行过原生程序」标记行在输出最后一行：去掉它并报告出现过。
+func TestSplitNoNativeWarn(t *testing.T) {
+	mark := proc.NoNativeWarnPrefix
+	for _, tc := range []struct {
+		name   string
+		in     string
+		want   string
+		marked bool
+	}{
+		{"只有标记行", mark + "\r\n", "", true},
+		{"前面有输出", "out\r\n" + mark + "\r\n", "out\r\n", true},
+		{"没有标记", "out\r\n", "out\r\n", false},
+		{"不在行首", "x" + mark + "\r\n", "x" + mark + "\r\n", false},
+		{"后面还有输出", mark + "\r\nmore", mark + "\r\nmore", false},
+	} {
+		got, marked := splitNoNativeWarn(tc.in)
+		if got != tc.want || marked != tc.marked {
+			t.Errorf("%s：得 %q（标记 %v），应为 %q（标记 %v）", tc.name, got, marked, tc.want, tc.marked)
+		}
+	}
+}
+
 // 增量读：管道把一个 UTF-8 多字节字符切成两次写入时，前半段不能被当成 GBK 解（会把整段解花）。
 func TestJobOutputSplitUTF8Char(t *testing.T) {
 	s := NewShell(t.TempDir())

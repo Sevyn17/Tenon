@@ -16,6 +16,12 @@ import (
 // 调用方据此认出这一行、记一条调试日志并从输出里去掉（它不是命令的输出）。
 const UTF8WarnPrefix = "tenon-proc: PowerShell 未能把输出切到 UTF-8："
 
+// NoNativeWarnPrefix 最后一条命令失败、但没有运行过原生程序（$LASTEXITCODE 还是哨兵 $null）时，
+// 包装层往错误流写的标记行前缀。PowerShell 里 $? 为假而原生程序没跑过，最常见的是带 -ErrorAction SilentlyContinue
+// 的 cmdlet：错误被抑制、没有任何输出，退出码 1 不代表命令失败。调用方据此把它与「原生程序或脚本静默退出 1」
+// （git diff --quiet、显式 exit 1，没有这一行）区分开。
+const NoNativeWarnPrefix = "tenon-proc: 最后一条命令失败，但没有运行过原生程序："
+
 // psUTF8 强制 PowerShell 以 UTF-8 输出（修中文 Windows 的 GBK 乱码）。
 // 设置失败原先被 try/catch 吞掉，什么痕迹都不留；现在往错误流写一行提示（6.2 第 5 条）。
 const psUTF8 = "try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8 } catch { try { [Console]::Error.WriteLine('" + UTF8WarnPrefix + "' + $_.Exception.Message) } catch {} }\n"
@@ -30,9 +36,11 @@ const psUTF8 = "try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $O
 // 原先置 0，区分不出「原生程序成功退出」与「没跑过原生程序」：原生程序退出 0、但往 stderr 写了东西并用
 // 2>&1 合流时 $? 为假（python -m unittest、go test 的进度都走 stderr），包装层退出 1，测试全过也报 [退出码 1]。
 // 代价：原生程序成功之后又有 cmdlet 失败时，$? 为假但 $LASTEXITCODE 是 0，按 0 退出（错误信息仍在输出里）。
+// $? 为假且没跑过原生程序时退出 1，并往错误流写一行以 NoNativeWarnPrefix 开头的标记：
+// 退出码 1 这时只说明「最后一个 cmdlet 失败了」，分不出错误被抑制与静默失败，由调用方按这行标记区分。
 const (
 	psExitPre  = "$global:LASTEXITCODE = $null\n"
-	psExitPost = "\nif (-not $?) { if ($null -ne $global:LASTEXITCODE) { exit $global:LASTEXITCODE }; exit 1 }"
+	psExitPost = "\nif (-not $?) { if ($null -ne $global:LASTEXITCODE) { exit $global:LASTEXITCODE }; try { [Console]::Error.WriteLine('" + NoNativeWarnPrefix + "') } catch {}; exit 1 }"
 )
 
 // PSCommand 包装成 PowerShell -Command 的参数：utf8 为真时先切 UTF-8 输出；总是带真实退出码。

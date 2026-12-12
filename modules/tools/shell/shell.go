@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -372,7 +371,12 @@ func (s *Shell) callShell(ctx context.Context, cx *toolhub.Cx, raw json.RawMessa
 	}
 	text, total, dropped := buf.since(0)
 	_ = total
-	text = s.text([]byte(text), dropped > 0)
+	data := []byte(text)
+	if dropped > 0 {
+		data = data[trimPartialHead(data):]
+	}
+	text, noNative, _ := decodeChunk(data)
+	text = s.clean(text)
 	if dropped > 0 {
 		text = fmt.Sprintf("…（前 %d 字节已丢弃）\n", dropped) + text
 	}
@@ -387,16 +391,16 @@ func (s *Shell) callShell(ctx context.Context, cx *toolhub.Cx, raw json.RawMessa
 	case err != nil:
 		return toolhub.Failf("无法执行命令：%v", err), nil
 	}
-	// 退出码 1 且标准输出与错误流都为空（合并后的输出里什么都没有）：没有可判断的失败信息，按成功处理。
+	// 退出码 1 + 包装层标记了「没有运行过原生程序」+ 其余输出为空（标准输出与错误流都为空）：按成功处理。
 	// 典型来源是最后一条为带 -ErrorAction SilentlyContinue 的 cmdlet——错误被抑制，但 $? 仍为假，
-	// 包装层退出 1（6.1 第 2 条）。合并缓冲为空即两条流都为空。
+	// 包装层退出 1（6.1 第 2 条）。没有标记的退出码 1（原生程序或脚本静默退出 1）照旧报错误。
 	empty := strings.TrimSpace(text) == ""
 	text += fmt.Sprintf("\n[退出码 %d]", code)
 	switch {
 	case code == 0:
 		return toolhub.Text(text), nil
-	case code == 1 && empty:
-		return toolhub.Text(text + "，但标准输出与错误流都为空：没有可判断的失败信息，按成功处理（常见于 -ErrorAction SilentlyContinue 把错误抑制掉了）"), nil
+	case code == 1 && noNative && empty:
+		return toolhub.Text(text + "，但最后一条命令失败时没有运行过原生程序（常见于 -ErrorAction SilentlyContinue 把错误抑制掉了）、标准输出与错误流都为空：按成功处理"), nil
 	default:
 		return failText(text + s.hint(cx, raw, text)), nil
 	}
@@ -697,11 +701,7 @@ func (s *Shell) callOutput(ctx context.Context, cx *toolhub.Cx, raw json.RawMess
 	if dropped > 0 { // 缓冲被环形覆盖：保留段可能从半个字符开始
 		head = trimPartialHead(data)
 	}
-	text, hold := decodeOutput(data[head:])
-	text, warn := splitEncodingWarn(text)
-	if warn != "" {
-		slog.Debug("shell: PowerShell 未能把输出切到 UTF-8（提示行已从结果里去掉）", "warn", warn)
-	}
+	text, _, hold := decodeChunk(data[head:])
 	text, ansiHold := s.cleanHolding(text)
 	// next 是本段末尾的绝对偏移（累计写入字节），末尾要留到下次读的只有 hold（原始字节）与 ansiHold。
 	// head 裁掉的是本段开头、已经返回过的续字节，不为它回退：回退会把本段末尾的字节下次重读一遍。
@@ -786,7 +786,8 @@ func shellIntro() string {
 		return "在工作目录执行一条 PowerShell 命令（不是 bash：不支持 <<<、heredoc、export、反引号命令替换；用 ; 分隔语句，用 $env:NAME 读写环境变量，用 2>&1 合并输出）。" +
 			"本机没有 pwsh 时用的是 Windows PowerShell 5.1（非交互）：Invoke-WebRequest 要加 -UseBasicParsing，否则失败；或改用 python。" +
 			"退出码取自最后一条命令：失败且跑过原生程序时用它的真实退出码，2>&1 把原生程序的 stderr 并进输出不影响判定；" +
-			"最后一条是带 -ErrorAction SilentlyContinue 的 cmdlet 时错误被抑制，命令没有任何输出时退出码 1 按成功处理。"
+			"最后一条是带 -ErrorAction SilentlyContinue 的 cmdlet 时错误被抑制、命令没有任何输出，退出码 1 按成功处理；" +
+			"原生程序或脚本静默退出 1（git diff --quiet、显式 exit 1）仍报错误。"
 	}
 	return "在工作目录执行一条 bash 命令。"
 }

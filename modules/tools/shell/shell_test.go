@@ -371,7 +371,8 @@ func TestShellNativeStderrNotFailure(t *testing.T) {
 }
 
 // 6.1 第 2 条：最后一条是带 -ErrorAction SilentlyContinue 的 cmdlet——错误被抑制、没有任何输出，
-// 包装层仍因 $? 为假退出 1。工具层按「退出码 1 且标准输出与错误流都为空」当成功处理，并说明原因。
+// 包装层仍因 $? 为假退出 1。工具层按「退出码 1 + 包装层标记了没有运行过原生程序 + 其余输出为空」当成功处理，
+// 并说明原因；包装层那行标记不进结果。
 func TestShellSilentCmdletNotFailure(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("-ErrorAction SilentlyContinue 是 PowerShell 的写法")
@@ -380,6 +381,25 @@ func TestShellSilentCmdletNotFailure(t *testing.T) {
 	out, isErr := callT(t, s, "shell", `{"command":`+q(`Get-Item -Path "C:\nonexistent-xyz-123" -ErrorAction SilentlyContinue`)+`}`)
 	if isErr || !strings.Contains(out, "退出码 1") || !strings.Contains(out, "按成功处理") {
 		t.Fatalf("没有任何输出的退出码 1 应按成功处理并说明原因: isErr=%v %q", isErr, out)
+	}
+	if strings.Contains(out, "tenon-proc") {
+		t.Fatalf("包装层的标记行不应出现在结果里: %q", out)
+	}
+}
+
+// 6.1 第 2 条（补）：原生程序或脚本静默退出 1 仍是错误——工具层只对「包装层标记了没有运行过原生程序」
+// 且输出为空的退出码 1 按成功处理，git diff --quiet、显式 exit 1 这类静默失败不能被当成成功。
+func TestShellSilentNativeExit1StaysError(t *testing.T) {
+	s := NewShell(t.TempDir())
+	native := `sh -c 'exit 1'`
+	if runtime.GOOS == "windows" {
+		native = `cmd /c exit 1`
+	}
+	for name, cmd := range map[string]string{"原生程序静默退出 1": native, "显式 exit 1": `exit 1`} {
+		out, isErr := callT(t, s, "shell", `{"command":`+q(cmd)+`}`)
+		if !isErr || !strings.Contains(out, "[退出码 1]") {
+			t.Errorf("%s：应报错误: isErr=%v %q", name, isErr, out)
+		}
 	}
 }
 

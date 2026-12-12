@@ -87,16 +87,41 @@ func splitEncodingWarn(t string) (rest, warn string) {
 	return rest, strings.TrimRight(line, "\r")
 }
 
-// text 把一段原始输出字节变成给模型 / 界面的文本：解码（UTF-8 校验，非法用 GBK 回退）、
-// 去掉包装层的编码提示行并记一条调试日志、清洗控制序列。headCut 为真时先丢掉开头半个多字节字符。
-func (s *Shell) text(raw []byte, headCut bool) string {
-	if headCut {
-		raw = raw[trimPartialHead(raw):]
+// splitNoNativeWarn 包装层在「$? 为假且没跑过原生程序」时往错误流写的标记行（proc.NoNativeWarnPrefix）。
+// 它在输出的最后一行（包装层收尾时写的）。返回去掉这一行后的文本与标记是否出现。
+func splitNoNativeWarn(t string) (string, bool) {
+	end := len(t)
+	for end > 0 && (t[end-1] == '\n' || t[end-1] == '\r') {
+		end--
 	}
-	t, _ := decodeOutput(raw)
+	if !strings.HasSuffix(t[:end], proc.NoNativeWarnPrefix) {
+		return t, false
+	}
+	start := end - len(proc.NoNativeWarnPrefix)
+	if start > 0 && t[start-1] != '\n' { // 标记行要从行首开始
+		return t, false
+	}
+	return t[:start], true
+}
+
+// decodeChunk 解码一段原始输出，并去掉包装层自述的两行：开头的编码提示行（记调试日志）、
+// 结尾的「没有运行过原生程序」标记行。返回文本、标记行是否出现、末尾要留到下次读取的原始字节数。
+func decodeChunk(raw []byte) (text string, noNative bool, hold int) {
+	t, hold := decodeOutput(raw)
 	t, warn := splitEncodingWarn(t)
 	if warn != "" {
 		slog.Debug("shell: PowerShell 未能把输出切到 UTF-8（提示行已从结果里去掉）", "warn", warn)
 	}
+	t, noNative = splitNoNativeWarn(t)
+	return t, noNative, hold
+}
+
+// text 把一段原始输出字节变成给模型 / 界面的文本：解码（UTF-8 校验，非法用 GBK 回退）、
+// 去掉包装层自述的两行、清洗控制序列。headCut 为真时先丢掉开头半个多字节字符。
+func (s *Shell) text(raw []byte, headCut bool) string {
+	if headCut {
+		raw = raw[trimPartialHead(raw):]
+	}
+	t, _, _ := decodeChunk(raw)
 	return s.clean(t)
 }

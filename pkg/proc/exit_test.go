@@ -1,10 +1,12 @@
 package proc
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os/exec"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -50,6 +52,33 @@ func TestPSCommandExitCode(t *testing.T) {
 	} {
 		if got := run(tc.cmd); got != tc.want {
 			t.Errorf("%s：%q 的退出码应为 %d，得到 %d", tc.name, tc.cmd, tc.want, got)
+		}
+	}
+}
+
+// 包装层在「$? 为假且没跑过原生程序」时往错误流写一行标记（6.1 第 2 条补）：调用方靠它区分
+// 「错误被抑制的 cmdlet」与「原生程序 / 脚本静默退出 1」。
+func TestPSCommandNoNativeMarker(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("包装层只包 PowerShell")
+	}
+	run := func(c string) string {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		a := ShellArgv(true)(c)
+		cmd := exec.CommandContext(ctx, a[0], a[1:]...)
+		var se bytes.Buffer
+		cmd.Stderr = &se
+		_ = cmd.Run()
+		return se.String()
+	}
+	if se := run(`Get-Item -Path "C:\nonexistent-xyz-123" -ErrorAction SilentlyContinue`); !strings.Contains(se, NoNativeWarnPrefix) {
+		t.Errorf("cmdlet 失败且没有原生程序时应写标记行：%q", se)
+	}
+	for _, c := range []string{`cmd /c exit 1`, `exit 1`, `echo ok`, `cmd /c exit 1; echo after`} {
+		if se := run(c); strings.Contains(se, NoNativeWarnPrefix) {
+			t.Errorf("%q 不应写标记行：%q", c, se)
 		}
 	}
 }
