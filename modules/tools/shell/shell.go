@@ -774,10 +774,12 @@ func (s *Shell) Close() {
 	}
 }
 
-// shellIntro 按平台说明命令语法，避免模型在 PowerShell 里写 bash 语法。
+// shellIntro 按平台说明命令语法，避免模型在 PowerShell 里写 bash 语法；
+// Windows 上顺带说明 Windows PowerShell 5.1 非交互下 Invoke-WebRequest 的用法（6.6 第 35 条）。
 func shellIntro() string {
 	if runtime.GOOS == "windows" {
 		return "在工作目录执行一条 PowerShell 命令（不是 bash：不支持 <<<、heredoc、export、反引号命令替换；用 ; 分隔语句，用 $env:NAME 读写环境变量，用 2>&1 合并输出）。" +
+			"本机没有 pwsh 时用的是 Windows PowerShell 5.1（非交互）：Invoke-WebRequest 要加 -UseBasicParsing，否则失败；或改用 python。" +
 			"退出码取自最后一条命令：失败且跑过原生程序时用它的真实退出码，2>&1 把原生程序的 stderr 并进输出不影响判定；" +
 			"最后一条是带 -ErrorAction SilentlyContinue 的 cmdlet 时错误被抑制，命令没有任何输出时退出码 1 按成功处理。"
 	}

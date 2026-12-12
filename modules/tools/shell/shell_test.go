@@ -409,6 +409,20 @@ func TestShellDescriptionExplainsJobLifecycle(t *testing.T) {
 	}
 }
 
+// 工具描述写明 Windows PowerShell 5.1 非交互下 Invoke-WebRequest 的用法（6.6 第 35 条）：
+// 5.1 非交互模式不加 -UseBasicParsing 会失败（11-27 自测报告 3 次）。
+func TestShellDescriptionExplainsInvokeWebRequest(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows PowerShell 5.1 的限制")
+	}
+	d := shellTool(NewShell(t.TempDir()), "shell").Spec.Description
+	for _, want := range []string{"5.1", "Invoke-WebRequest", "-UseBasicParsing", "python"} {
+		if !strings.Contains(d, want) {
+			t.Errorf("shell 工具描述应写明 %q：%q", want, d)
+		}
+	}
+}
+
 // 工具描述写明 2>&1 与 -ErrorAction SilentlyContinue 对结果判定的影响（6.1 第 2 条）。
 func TestShellDescriptionExplainsExitCodeRules(t *testing.T) {
 	if runtime.GOOS != "windows" {
