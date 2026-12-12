@@ -385,11 +385,19 @@ func (s *Shell) callShell(ctx context.Context, cx *toolhub.Cx, raw json.RawMessa
 	case err != nil:
 		return toolhub.Failf("无法执行命令：%v", err), nil
 	}
+	// 退出码 1 且标准输出与错误流都为空（合并后的输出里什么都没有）：没有可判断的失败信息，按成功处理。
+	// 典型来源是最后一条为带 -ErrorAction SilentlyContinue 的 cmdlet——错误被抑制，但 $? 仍为假，
+	// 包装层退出 1（6.1 第 2 条）。合并缓冲为空即两条流都为空。
+	empty := strings.TrimSpace(text) == ""
 	text += fmt.Sprintf("\n[退出码 %d]", code)
-	if code != 0 {
+	switch {
+	case code == 0:
+		return toolhub.Text(text), nil
+	case code == 1 && empty:
+		return toolhub.Text(text + "，但标准输出与错误流都为空：没有可判断的失败信息，按成功处理（常见于 -ErrorAction SilentlyContinue 把错误抑制掉了）"), nil
+	default:
 		return failText(text + s.hint(cx, raw, text)), nil
 	}
-	return toolhub.Text(text), nil
 }
 
 // 执行中输出的采样（界面实时显示，F12）：每 ProgressEvery 取一次缓冲尾部，变了才报。
@@ -758,7 +766,9 @@ func (s *Shell) Close() {
 // shellIntro 按平台说明命令语法，避免模型在 PowerShell 里写 bash 语法。
 func shellIntro() string {
 	if runtime.GOOS == "windows" {
-		return "在工作目录执行一条 PowerShell 命令（不是 bash：不支持 <<<、heredoc、export、反引号命令替换；用 ; 分隔语句，用 $env:NAME 读写环境变量，用 2>&1 合并输出）。"
+		return "在工作目录执行一条 PowerShell 命令（不是 bash：不支持 <<<、heredoc、export、反引号命令替换；用 ; 分隔语句，用 $env:NAME 读写环境变量，用 2>&1 合并输出）。" +
+			"退出码取自最后一条命令：失败且跑过原生程序时用它的真实退出码，2>&1 把原生程序的 stderr 并进输出不影响判定；" +
+			"最后一条是带 -ErrorAction SilentlyContinue 的 cmdlet 时错误被抑制，命令没有任何输出时退出码 1 按成功处理。"
 	}
 	return "在工作目录执行一条 bash 命令。"
 }

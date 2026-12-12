@@ -354,6 +354,61 @@ func TestTailBuf(t *testing.T) {
 	}
 }
 
+// 6.1 第 2 条：原生程序退出 0、但 stderr 有输出并用 2>&1 合流（python -m unittest、go test 的进度都走 stderr）——
+// $? 为假，但命令没失败：退出码应为 0、状态应为成功。
+func TestShellNativeStderrNotFailure(t *testing.T) {
+	s := NewShell(t.TempDir())
+	cmd := `sh -c 'echo boom >&2; exit 0' 2>&1`
+	if runtime.GOOS == "windows" {
+		cmd = `cmd /c "echo boom 1>&2 & exit /b 0" 2>&1`
+	}
+	out, isErr := callT(t, s, "shell", `{"command":`+q(cmd)+`}`)
+	if isErr || !strings.Contains(out, "[退出码 0]") {
+		t.Fatalf("原生程序退出 0（stderr 已合流）不应判成错误: isErr=%v %q", isErr, out)
+	}
+}
+
+// 6.1 第 2 条：最后一条是带 -ErrorAction SilentlyContinue 的 cmdlet——错误被抑制、没有任何输出，
+// 包装层仍因 $? 为假退出 1。工具层按「退出码 1 且标准输出与错误流都为空」当成功处理，并说明原因。
+func TestShellSilentCmdletNotFailure(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("-ErrorAction SilentlyContinue 是 PowerShell 的写法")
+	}
+	s := NewShell(t.TempDir())
+	out, isErr := callT(t, s, "shell", `{"command":`+q(`Get-Item -Path "C:\nonexistent-xyz-123" -ErrorAction SilentlyContinue`)+`}`)
+	if isErr || !strings.Contains(out, "退出码 1") || !strings.Contains(out, "按成功处理") {
+		t.Fatalf("没有任何输出的退出码 1 应按成功处理并说明原因: isErr=%v %q", isErr, out)
+	}
+}
+
+// 真失败不能被上一条规则吞掉：退出码非 0 且有输出，或退出码不是 1，照旧报错误。
+func TestShellRealFailureStaysError(t *testing.T) {
+	s := NewShell(t.TempDir())
+	noisy, other := `sh -c 'echo oops; exit 1'`, `sh -c 'exit 3'`
+	if runtime.GOOS == "windows" {
+		noisy, other = `cmd /c "echo oops & exit /b 1"`, `cmd /c exit 3`
+	}
+	if out, isErr := callT(t, s, "shell", `{"command":`+q(noisy)+`}`); !isErr || !strings.Contains(out, "[退出码 1]") {
+		t.Fatalf("退出码 1 且有输出应报错误: isErr=%v %q", isErr, out)
+	}
+	if out, isErr := callT(t, s, "shell", `{"command":`+q(other)+`}`); !isErr || !strings.Contains(out, "[退出码 3]") {
+		t.Fatalf("退出码 3 应报错误: isErr=%v %q", isErr, out)
+	}
+}
+
+// 工具描述写明 2>&1 与 -ErrorAction SilentlyContinue 对结果判定的影响（6.1 第 2 条）。
+func TestShellDescriptionExplainsExitCodeRules(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("这两种写法的影响是 PowerShell 特有的")
+	}
+	d := shellTool(NewShell(t.TempDir()), "shell").Spec.Description
+	for _, want := range []string{"2>&1", "-ErrorAction SilentlyContinue", "退出码 1 按成功处理"} {
+		if !strings.Contains(d, want) {
+			t.Errorf("shell 工具描述应写明 %q：%q", want, d)
+		}
+	}
+}
+
 // 原生程序的退出码原样报给模型（审查 P0-15：Windows PowerShell 原先一律报 1）。
 func TestShellNativeExitCode(t *testing.T) {
 	s := NewShell(t.TempDir())

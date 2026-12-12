@@ -19,9 +19,15 @@ const psUTF8 = "try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $O
 // 不加时 `powershell -Command` 把原生程序的任何非零退出码都报成 1（`cmd /c exit 2` → 1），
 // 钩子的"退出码 2 = 阻止"在 Windows 上静默失效，shell 报给模型的退出码也失真（审查 P0-15）。
 // 只在最后一条失败（$? 为假）时生效：成功仍是 0，cmdlet 失败仍是 1，显式 exit N 原样。
+//
+// 哨兵：$LASTEXITCODE 只有原生程序跑过才会被 PowerShell 赋值，前置把它置成 $null，
+// 事后就能区分「有没有原生程序跑过」——跑过就只看 $LASTEXITCODE（6.1 第 2 条）。
+// 原先置 0，区分不出「原生程序成功退出」与「没跑过原生程序」：原生程序退出 0、但往 stderr 写了东西并用
+// 2>&1 合流时 $? 为假（python -m unittest、go test 的进度都走 stderr），包装层退出 1，测试全过也报 [退出码 1]。
+// 代价：原生程序成功之后又有 cmdlet 失败时，$? 为假但 $LASTEXITCODE 是 0，按 0 退出（错误信息仍在输出里）。
 const (
-	psExitPre  = "$global:LASTEXITCODE = 0\n"
-	psExitPost = "\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }"
+	psExitPre  = "$global:LASTEXITCODE = $null\n"
+	psExitPost = "\nif (-not $?) { if ($null -ne $global:LASTEXITCODE) { exit $global:LASTEXITCODE }; exit 1 }"
 )
 
 // PSCommand 包装成 PowerShell -Command 的参数：utf8 为真时先切 UTF-8 输出；总是带真实退出码。
