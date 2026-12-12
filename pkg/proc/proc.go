@@ -12,8 +12,13 @@ import (
 	"strings"
 )
 
+// UTF8WarnPrefix 包装层没能把 PowerShell 输出切到 UTF-8 时，写到错误流的提示行的前缀；
+// 调用方据此认出这一行、记一条调试日志并从输出里去掉（它不是命令的输出）。
+const UTF8WarnPrefix = "tenon-proc: PowerShell 未能把输出切到 UTF-8："
+
 // psUTF8 强制 PowerShell 以 UTF-8 输出（修中文 Windows 的 GBK 乱码）。
-const psUTF8 = "try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8 } catch {}\n"
+// 设置失败原先被 try/catch 吞掉，什么痕迹都不留；现在往错误流写一行提示（6.2 第 5 条）。
+const psUTF8 = "try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8 } catch { try { [Console]::Error.WriteLine('" + UTF8WarnPrefix + "' + $_.Exception.Message) } catch {} }\n"
 
 // psExitPre / psExitPost 让 PowerShell 的退出码等于最后一条命令的结果：最后一条是原生程序且失败时用它的真实退出码。
 // 不加时 `powershell -Command` 把原生程序的任何非零退出码都报成 1（`cmd /c exit 2` → 1），

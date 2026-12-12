@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -370,7 +371,7 @@ func (s *Shell) callShell(ctx context.Context, cx *toolhub.Cx, raw json.RawMessa
 	}
 	text, total, dropped := buf.since(0)
 	_ = total
-	text = s.clean(text)
+	text = s.text([]byte(text), dropped > 0)
 	if dropped > 0 {
 		text = fmt.Sprintf("…（前 %d 字节已丢弃）\n", dropped) + text
 	}
@@ -428,7 +429,7 @@ func (s *Shell) watch(cx *toolhub.Cx, buf *tailBuf) func() {
 					continue
 				}
 				seen = total
-				cx.Progress(tailLines(s.clean(text), ProgressLines))
+				cx.Progress(tailLines(s.text([]byte(text), true), ProgressLines))
 			}
 		}
 	}()
@@ -646,7 +647,7 @@ func (s *Shell) Tail(id string, max int) (string, int64, bool) {
 	for k := 0; k < utf8.UTFMax && len(text) > 0 && !utf8.RuneStart(text[0]); k++ { // 不从多字节字符中间开始
 		text, start = text[1:], start+1
 	}
-	return s.clean(text), start, true
+	return s.text([]byte(text), true), start, true
 }
 
 // forget 已结束、输出已读完的 job 从表里删掉（每个占最多 JobBuffer 字节，原先从不回收）。
@@ -685,14 +686,23 @@ func (s *Shell) callOutput(ctx context.Context, cx *toolhub.Cx, raw json.RawMess
 		t.Stop()
 	}
 	s.mu.Lock() // 读偏移只由本函数推进
-	text, next, dropped := j.buf.since(j.read)
-	// 清洗会去掉转义序列，但**尾部残缺的序列不能算读完**：它的终止字节还没写进来，
-	// 这时推进读偏移会把后半截（比如 "end"）当参数吞掉（D3 的偶发失败）。
-	// 让 clean 告诉调用方「末尾有多少字节要留到下次」，偏移就停在那里。
-	// 清洗要在锁内做：偏移的读和写必须是一个原子步骤，否则并发的两次 job_output
-	// 会各自读到旧偏移、再互相覆盖（后写的把前一次的推进冲掉，同一段输出被吐两次）。
-	text, hold := s.cleanHolding(text)
-	j.read = next - int64(hold)
+	chunk, next, dropped := j.buf.since(j.read)
+	data := []byte(chunk)
+	// 解码（UTF-8 校验，非法用 GBK 回退）与清洗都会去掉一些字节，但**末尾没写完的不能算读完**：
+	// 半个多字节字符（解码留到下次）和残缺的转义序列（清洗留到下次，见下）都要留到下次读取再拼，
+	// 否则后半截会被当成另一种编码或序列参数吞掉。偏移的读和写必须是一个原子步骤，否则并发的两次
+	// job_output 会各自读到旧偏移、再互相覆盖（后写的把前一次的推进冲掉，同一段输出被吐两次）。
+	head := 0
+	if dropped > 0 { // 缓冲被环形覆盖：保留段可能从半个字符开始
+		head = trimPartialHead(data)
+	}
+	text, hold := decodeOutput(data[head:])
+	text, warn := splitEncodingWarn(text)
+	if warn != "" {
+		slog.Debug("shell: PowerShell 未能把输出切到 UTF-8（提示行已从结果里去掉）", "warn", warn)
+	}
+	text, ansiHold := s.cleanHolding(text)
+	j.read = next - int64(head) - int64(hold) - int64(ansiHold)
 	s.mu.Unlock()
 	if dropped > 0 {
 		text = fmt.Sprintf("…（%d 字节输出已超出缓冲被丢弃）\n", dropped) + text
@@ -704,7 +714,7 @@ func (s *Shell) callOutput(ctx context.Context, cx *toolhub.Cx, raw json.RawMess
 		s.mu.Lock()
 		rest, _, _ := j.buf.since(j.read)
 		s.mu.Unlock()
-		if rest == "" || hold > 0 { // 结束时进程不会再写：残缺尾部也一并算读完，否则这个 job 永远留着
+		if rest == "" || hold+ansiHold > 0 { // 结束时进程不会再写：残缺尾部也一并算读完，否则这个 job 永远留着
 			s.forget(j)
 		}
 		status := fmt.Sprintf("[%s 已结束，退出码 %d]", j.id, j.exit)

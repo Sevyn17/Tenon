@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/text/encoding/simplifiedchinese"
+
 	"github.com/Sevyn17/tenon/runtime/session"
 	"github.com/Sevyn17/tenon/runtime/toolhub"
 )
@@ -406,6 +408,46 @@ func TestShellDescriptionExplainsExitCodeRules(t *testing.T) {
 		if !strings.Contains(d, want) {
 			t.Errorf("shell 工具描述应写明 %q：%q", want, d)
 		}
+	}
+}
+
+// 6.2 第 5 条：中文 Windows 上 Windows PowerShell 5.1 的报错按 GBK 编码写出（解析报错时包装层还没来得及把输出
+// 切到 UTF-8），原先把字节直接当 UTF-8 用，整段变成替换字符。现在先按 UTF-8 校验，不合法再用 GBK 回退解码。
+// 用 cmd / type（cat）直接吐 GBK 字节、不经 PowerShell 包装层，与报错由 PowerShell 宿主直接写出的情形一致。
+func TestShellGBKOutput(t *testing.T) {
+	dir := t.TempDir()
+	want := "所在位置 行:3 字符: 20"
+	gbk, err := simplifiedchinese.GBK.NewEncoder().Bytes([]byte(want))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "gbk.txt"), gbk, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := NewShell(dir)
+	defer s.Close()
+	if runtime.GOOS == "windows" {
+		s.argv = func(string) []string { return []string{"cmd", "/c", "type gbk.txt"} }
+	} else {
+		s.argv = func(string) []string { return []string{"sh", "-c", "cat gbk.txt"} }
+	}
+	out, isErr := callT(t, s, "shell", `{"command":"x"}`)
+	if isErr || !strings.Contains(out, want) {
+		t.Fatalf("前台：GBK 编码的中文输出应可读: isErr=%v %q", isErr, out)
+	}
+	// 后台 job 的增量读走同一条解码路径。
+	out, _ = callT(t, s, "shell", `{"command":"x","background":true}`)
+	i := strings.Index(out, "job-")
+	if i < 0 {
+		t.Fatalf("应返回 job id: %q", out)
+	}
+	id := out[i:]
+	if j := strings.IndexAny(id, "（ "); j > 0 {
+		id = id[:j]
+	}
+	out, _ = callT(t, s, "job_output", `{"id":"`+id+`","wait":true,"timeout":20}`)
+	if !strings.Contains(out, want) {
+		t.Fatalf("后台 job：GBK 编码的中文输出应可读（id=%s）: %q", id, out)
 	}
 }
 
