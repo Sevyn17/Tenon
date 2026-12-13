@@ -3,14 +3,17 @@ package host
 // fork / 旁支（session-core D3，M4.5）：存储层复制完整前缀 [0, upto)，新会话自身完整、不依赖来源存活；
 // 条目 id 与调用 id 统一重新分配（data-contract §6），保持全局唯一。分叉点必须是回合起点（或日志末尾），
 // 来源会话须为 Idle。origin = fork（分支）/ side（旁支，多轮追问、用完即弃）。
+// ForkAs 同上，但新会话的配置按另一个智能体定义重建（历史与工作目录仍来自来源）。
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
 
+	"github.com/Sevyn17/tenon/runtime/agent"
 	"github.com/Sevyn17/tenon/runtime/session"
 	"github.com/Sevyn17/tenon/runtime/store"
 )
@@ -88,6 +91,113 @@ func (h *Host) ForkIf(ctx context.Context, src, dst string, upto int, origin str
 	// session.forked 已由 CreateSession 在建会话的同一事务里写成持久事件（06 10.5 表一）。
 	return hd, nil
 }
+
+// ForkAs 从 src 的 [0, upto) 分出新会话 dst，并按另一个智能体定义 def 重建新会话的配置：
+// 工具清单、模型、参数、权限档位用 def 的（来源会话记的会话级权限档位与允许规则不继承）；
+// 历史条目、回合号、fork 元信息与工作目录仍来自 src。约束同 Fork：来源须 Idle、目标已存在返回
+// store.ErrConflict；upto < 0 表示整段日志。origin = fork（分支）/ side（旁支）。
+func (h *Host) ForkAs(ctx context.Context, src, dst, def string, upto int, origin string) (Handle, error) {
+	if origin == "" {
+		origin = "fork"
+	}
+	if origin != "fork" && origin != "side" {
+		return Handle{}, fmt.Errorf("host: fork 的 origin 只能是 fork / side，得到 %q", origin)
+	}
+	if def == "" {
+		return Handle{}, errors.New("host: ForkAs 缺智能体定义名")
+	}
+	if h.New == nil {
+		return Handle{}, errors.New("host: 没有会话构造器，不能分叉")
+	}
+	if ok, err := h.DB.Exists(ctx, dst); err != nil || ok {
+		if err == nil {
+			err = fmt.Errorf("%w: host: 会话 %s 已存在", store.ErrConflict, dst)
+		}
+		return Handle{}, err
+	}
+	zero := 0
+	l, err := h.DB.Load(ctx, src, &zero)
+	if err != nil {
+		return Handle{}, err
+	}
+	core, err := session.Restore(l.Snapshot)
+	if err != nil {
+		return Handle{}, err
+	}
+	if core.Status() != session.StatusIdle {
+		return Handle{}, fmt.Errorf("%w: 来源会话 %s 有进行中的回合，不能分叉", session.ErrNotIdle, src)
+	}
+	if upto >= 0 && upto < l.Snapshot.Header.LogLen {
+		if err := core.Rewind(upto); err != nil {
+			return Handle{}, fmt.Errorf("host: 分叉点 %d 不是回合起点: %w", upto, err)
+		}
+	}
+	snap := core.Snapshot()
+	hdr := snap.Header
+	entries, last, err := remap(snap.Entries)
+	if err != nil {
+		return Handle{}, err
+	}
+	hdr.LastEntryID = last
+	hdr.PendingModelRequestID = ""
+	// 配置按 def 重建：会话行还没落库，这里构造出来的配置只用来填新会话的头部。
+	ag, cfg, err := h.New(dst, def)
+	if err != nil {
+		return Handle{}, err
+	}
+	hdr.Config = cfg
+	delete(hdr.Ext, extModeKey)
+	delete(hdr.Ext, extRulesKey)
+	bm, err := store.MergeMeta(l.Meta.Meta, map[string]any{store.MetaFork: store.ForkInfo{From: src, Upto: hdr.LogLen, Kind: origin}})
+	if err != nil {
+		return Handle{}, err
+	}
+	m := store.SessionMeta{ID: dst, AgentID: def, Workdir: l.Meta.Workdir, // 会话键不复制：分叉是新会话，键唯一
+		Creator: l.Meta.Creator, Title: l.Meta.Title, Meta: bm}
+	if ag.Cfg != nil {
+		m.AgentID, m.ConfigRef = ag.Cfg.Name, ag.CfgRef
+		if len(ag.Cfg.Use) > 0 {
+			raw, err := json.Marshal(ag.Cfg.Use)
+			if err != nil {
+				return Handle{}, err
+			}
+			m.UseConfig = raw
+		}
+	}
+	if err := h.DB.CreateSession(ctx, m, hdr, entries); err != nil {
+		return Handle{}, err
+	}
+	if err := h.created(ctx, dst, Origin{Kind: origin, ForkUpto: hdr.LogLen}); err != nil {
+		return Handle{}, err
+	}
+	hd, err := h.open(ctx, dst, def, h.New, func(a *agent.Agent, c *session.Config) error {
+		if _, err := a.OpenAs(ctx, c, store.SessionMeta{ID: dst, Workdir: m.Workdir}); err != nil {
+			return err
+		}
+		if a.RefreshSystem == nil {
+			return nil
+		}
+		// 系统块按新会话的工作目录重算（构造时 Ctx 还没绑定目录）；此时 actor 还没起，改内核是安全的。
+		sys, err := a.RefreshSystem()
+		if err != nil {
+			return err
+		}
+		if _, err := a.Core.SetConfig(session.ConfigPatch{System: &sys}); err != nil {
+			return err
+		}
+		return a.Commit(ctx)
+	})
+	if err != nil {
+		return Handle{}, err
+	}
+	return hd, nil
+}
+
+// 会话头 Ext 里会话级权限档位与允许规则的键（同 permission.ExtMode / ExtRules）：ForkAs 不继承来源的这两个键。
+const (
+	extModeKey  = "permission.mode"
+	extRulesKey = "permission.allow"
+)
 
 // remap 深拷贝条目并重新分配条目 id 与调用 id（结果的 call_id 同步映射）。
 func remap(in []*session.Entry) ([]*session.Entry, string, error) {
