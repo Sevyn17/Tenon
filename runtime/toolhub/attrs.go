@@ -18,6 +18,10 @@ const (
 	// AttrWritePath 本工具会写参数里指定的单个文件：值为参数中路径字段的名字（如 "path"）。
 	// 文件检查点据此在调用前后精确快照该文件（docs/50 M9）。
 	AttrWritePath = "write_path"
+	// AttrReadPath 本工具读参数里指定的本机路径：值为参数中路径字段的名字（如 "path"）。
+	// 权限层据此判断本次调用读的是不是会话工作目录之外的路径（Mortise docs/98 6.1 第 3 条）。
+	// 只给带本机路径参数的读类工具声明；读工件、记忆、会话这类不碰本机路径的工具不声明。
+	AttrReadPath = "read_path"
 	// AttrMayWrite 本工具可能改工作区里任意文件（shell、扩展进程、非只读 MCP），值为 true。
 	// 文件检查点据此在调用前后扫描工作区。run_code 不设：它的子调用各自经过调用栈。
 	AttrMayWrite = "may_write_files"

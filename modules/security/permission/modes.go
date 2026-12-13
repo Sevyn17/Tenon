@@ -18,8 +18,8 @@ package permission
 //	"mcp.*"         = { default = "ask" }            # 键可写通配，精确键优先，其次最长的通配键
 //	"sandbox.level" = { level = "workspace-write" }
 //
-// outside 是"目录外"条件（§3.6 新条件）：本次调用写的路径在会话工作目录外、或会话没有工作目录时，
-// 该项取 default 与 outside 里更严的那个。
+// outside 是"目录外"条件（§3.6 新条件）：本次调用读或写的路径在会话工作目录外、或会话没有工作目录时，
+// 该项取 default 与 outside 里更严的那个。只对声明了路径参数的读写工具有意义；命令类不经它判读。
 
 import (
 	"embed"

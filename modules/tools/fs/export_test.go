@@ -66,6 +66,16 @@ func TestWriteAtomicAndWalk(t *testing.T) {
 	}
 }
 
+// read_file / grep / glob / list_dir 声明 read_path（权限层据此判断本次读的是不是工作目录外的路径）。
+func TestReadToolsDeclareReadPath(t *testing.T) {
+	root := t.TempDir()
+	for _, tl := range []*toolhub.Tool{ReadFile(root), Grep(root), Glob(root), ListDir(root)} {
+		if tl.Attrs[toolhub.AttrReadPath] != "path" {
+			t.Fatalf("%s 应声明 read_path=path", tl.Spec.Name)
+		}
+	}
+}
+
 // write_file / edit 声明 write_path（检查点据此精确快照）。
 func TestWriteToolsDeclareWritePath(t *testing.T) {
 	root := t.TempDir()

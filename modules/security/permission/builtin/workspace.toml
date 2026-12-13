@@ -5,7 +5,7 @@ description = "Reads, writes and commands inside the session folder run directly
 default = "ask"
 
 [items]
-"fs.read"       = { default = "allow" }
+"fs.read"       = { default = "allow", outside = "ask" } # 目录外读询问（docs/98 6.1 第 3 条）；shell 读目录外不经此项
 "fs.write"      = { default = "allow", outside = "ask" }
 "shell.exec"    = { default = "allow", outside = "ask" }
 "shell.job"     = { default = "allow" }

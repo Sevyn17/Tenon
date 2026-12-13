@@ -54,7 +54,7 @@ func WriteFile(root string, tr ...*Tracker) *toolhub.Tool {
 
 // ListDir 列出目录（目录名带 /，按名排序；默认工作目录）。
 func ListDir(root string) *toolhub.Tool {
-	return simpleCx("list_dir", "列出目录内容（路径相对工作目录，默认工作目录；目录名以 / 结尾）。递归查找文件用 glob。",
+	t := simpleCx("list_dir", "列出目录内容（路径相对工作目录，默认工作目录；目录名以 / 结尾）。递归查找文件用 glob。",
 		`{"type":"object","properties":{"path":{"type":"string"}}}`,
 		func(_ context.Context, cx *toolhub.Cx, raw json.RawMessage) (string, error) {
 			var a struct{ Path string }
@@ -90,4 +90,6 @@ func ListDir(root string) *toolhub.Tool {
 			}
 			return strings.Join(names, "\n") + more, nil
 		})
+	t.Attrs = map[string]any{toolhub.AttrReadPath: "path"} // 权限层据此判断读的是不是工作目录外的路径
+	return t
 }

@@ -156,18 +156,26 @@ func (p Policy) decide(cx *toolhub.Cx, args json.RawMessage) Decision {
 	return Decision{Action: act, Reason: why, Detail: detail}
 }
 
-// outsideWorkdir 规则表的"目录外"条件（Mortise docs/89 §3.6）：本次调用写的路径在会话工作目录外，
-// 或会话没有工作目录而工具会写文件（写文件工具、shell 等可能写文件的命令）。只写文件的工具才看这个条件；
-// 档位里写了 outside 的项按它取值（workspace 档位：目录外写改为询问）。
+// outsideWorkdir 规则表的"目录外"条件（Mortise docs/89 §3.6）：本次调用读或写的路径在会话工作目录外，
+// 或会话没有工作目录。带路径参数的写类工具（AttrWritePath）与读类工具（AttrReadPath，Mortise docs/98 6.1 第 3 条）
+// 才看这个条件；命令类（AttrMayWrite）只在会话没有工作目录时成立，写入范围由沙箱约束。
+// 档位里写了 outside 的项按它取值（workspace 档位：目录外写、目录外读都改为询问）。
+// 这不是读边界：shell 读工作目录外的文件不经这里判定（命令执行不在权限项里）。
 func (p Policy) outsideWorkdir(cx *toolhub.Cx, args json.RawMessage) (string, bool) {
 	attrs := cx.Tool.Attrs
-	field, _ := attrs[toolhub.AttrWritePath].(string)
+	name := cx.Tool.Spec.Name
+	wfield, _ := attrs[toolhub.AttrWritePath].(string)
 	mayWrite, _ := attrs[toolhub.AttrMayWrite].(bool)
-	if field == "" && !mayWrite {
+	rfield, _ := attrs[toolhub.AttrReadPath].(string)
+	if wfield == "" && !mayWrite && rfield == "" {
 		return "", false
 	}
+	verb, field := "写", wfield
+	if field == "" && rfield != "" {
+		verb, field = "读", rfield
+	}
 	if p.Root == "" {
-		return fmt.Sprintf("%s：会话没有工作目录，写操作需要确认", cx.Tool.Spec.Name), true
+		return fmt.Sprintf("%s：会话没有工作目录，%s操作需要确认", name, verb), true
 	}
 	if field == "" { // 命令类：在工作目录内执行，写入范围由沙箱约束
 		return "", false
@@ -178,7 +186,7 @@ func (p Policy) outsideWorkdir(cx *toolhub.Cx, args json.RawMessage) (string, bo
 	if path == "" || InWorkdir(p.Root, path) {
 		return "", false
 	}
-	return fmt.Sprintf("%s 写工作目录外的路径 %s，需要确认", cx.Tool.Spec.Name, path), true
+	return fmt.Sprintf("%s %s工作目录外的路径 %s，需要确认", name, verb, path), true
 }
 
 // InWorkdir 路径 path（相对路径按 root 解析）是否在 root 之内；按字面与真实位置（跟随符号链接、junction）各查一次。

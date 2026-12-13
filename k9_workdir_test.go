@@ -227,7 +227,7 @@ func mustRead(t *testing.T, p string) string {
 	return string(b)
 }
 
-// fs 能经权限读写目录外的绝对路径；workspace 档位下目录内写自动通过、目录外写询问（批准后写成）、拒绝后不写。
+// fs 能经权限读写目录外的绝对路径；workspace 档位下目录内读写自动通过、目录外读写询问（批准后写成）、拒绝后不写。
 func TestK9OutsideAbsPathGoesThroughPermission(t *testing.T) {
 	r := newK9Rig(t)
 	in, out := t.TempDir(), t.TempDir()
@@ -253,9 +253,9 @@ func TestK9OutsideAbsPathGoesThroughPermission(t *testing.T) {
 	if mustRead(t, ok) != "out" {
 		t.Fatal("批准后应写到目录外的绝对路径")
 	}
-	// 读目录外的绝对路径：fs.read 放行，不问。
-	if n := r.turn("s", callArgs("read_file", map[string]string{"path": ok}), true); n != 0 {
-		t.Fatalf("读目录外文件不应询问，问了 %d 次", n)
+	// 读目录外的绝对路径：workspace 档位下询问一次（Mortise docs/98 6.1 第 3 条），批准后读到。
+	if n := r.turn("s", callArgs("read_file", map[string]string{"path": ok}), true); n != 1 {
+		t.Fatalf("读目录外文件应询问一次，问了 %d 次", n)
 	}
 }
 

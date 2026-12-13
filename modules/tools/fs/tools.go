@@ -1,7 +1,8 @@
 // Package fs：文件与搜索工具（read_file / write_file / edit / grep / glob / list_dir）。
 //
 // 相对路径按会话工作目录解析（callctx.Ctx.Workdir()；无目录会话的起点是用户目录）；
-// 工作目录外的绝对路径不拒绝，能不能读写交给权限判定（Mortise docs/89 §1.6、§3.3）。
+// 工作目录外的绝对路径不拒绝，能不能读写交给权限判定（Mortise docs/89 §1.6、§3.3）：
+// workspace 档位下目录外读、写都要询问（docs/98 6.1 第 3 条）。shell 读工作目录外的文件不经这里。
 package fs
 
 import (

@@ -47,6 +47,7 @@ func ReadFile(root string, tr ...*Tracker) *toolhub.Tool {
 	t := toolhub.Simple("read_file",
 		fmt.Sprintf("读取文本文件（路径相对工作目录）。offset 为起始行（1 起），limit 为行数；默认最多 %d 行 / %dKB，截断时按提示用 offset 继续。", ReadMaxLines, ReadMaxBytes>>10),
 		`{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer","description":"起始行号，1 起"},"limit":{"type":"integer","description":"最多读取的行数"}},"required":["path"]}`, nil)
+	t.Attrs = map[string]any{toolhub.AttrReadPath: "path"} // 权限层据此判断读的是不是工作目录外的路径
 	t.Call = func(_ context.Context, cx *toolhub.Cx, raw json.RawMessage) (toolhub.Output, error) {
 		var a struct {
 			Path          string
@@ -236,7 +237,7 @@ func skippedNote(dirs []string) string {
 
 // Grep 内容搜索。
 func Grep(root string) *toolhub.Tool {
-	return simpleCx("grep",
+	t := simpleCx("grep",
 		fmt.Sprintf("在文件内容中搜索（正则或字面量），返回 路径:行号: 内容。遵守 .gitignore，跳过二进制文件。默认最多 %d 条匹配。", GrepLimit),
 		`{"type":"object","properties":{
 "pattern":{"type":"string","description":"正则（RE2 语法）或字面量"},
@@ -261,6 +262,8 @@ func Grep(root string) *toolhub.Tool {
 			}
 			return grep(ctx, baseDir(cx, root), a.Pattern, a.Path, a.Glob, a.IgnoreCase, a.Literal, a.Context, a.Limit)
 		})
+	t.Attrs = map[string]any{toolhub.AttrReadPath: "path"} // 权限层据此判断读的是不是工作目录外的路径
+	return t
 }
 
 func grep(ctx context.Context, root, pattern, p, glob string, icase, literal bool, ctxLines, limit int) (string, error) {
@@ -410,7 +413,7 @@ func matchGlob(glob, rel, start, root string) bool {
 
 // Glob 按模式找文件。
 func Glob(root string) *toolhub.Tool {
-	return simpleCx("glob",
+	t := simpleCx("glob",
 		fmt.Sprintf("按文件名模式查找文件（如 **/*.go、cmd/**/main.go；不含 / 的模式匹配任意层的文件名），按修改时间由新到旧，遵守 .gitignore。默认最多 %d 条。", GlobLimit),
 		`{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","description":"搜索起点目录（默认工作目录）"},"limit":{"type":"integer"}},"required":["pattern"]}`,
 		func(ctx context.Context, cx *toolhub.Cx, raw json.RawMessage) (string, error) {
@@ -424,6 +427,8 @@ func Glob(root string) *toolhub.Tool {
 			}
 			return globFiles(ctx, baseDir(cx, root), a.Pattern, a.Path, a.Limit)
 		})
+	t.Attrs = map[string]any{toolhub.AttrReadPath: "path"} // 权限层据此判断读的是不是工作目录外的路径
+	return t
 }
 
 func globFiles(ctx context.Context, root, pattern, p string, limit int) (string, error) {
