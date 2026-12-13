@@ -110,6 +110,13 @@ type TurnRangeStore interface {
 	TurnRange(ctx context.Context, id string, turn uint32) (from, to int, ok bool, err error)
 }
 
+// TurnLister 可选：列出日志里还在的回合号（Mortise docs/98 5.9：改动记录只需要回合号的集合）。
+// 与 TurnRangeStore 一样不加进 Store：没实现的存储由宿主扫 Entries 兜底，结果相同，只是慢。
+type TurnLister interface {
+	// TurnNumbers 当前日志里还在的回合号（升序、去重），不解码条目正文。空日志与会话不存在返回空。
+	TurnNumbers(ctx context.Context, id string) ([]uint32, error)
+}
+
 // EntryLocator 可选：按条目 id 找它所在的回合（Mortise docs/72 B2，session.locate）。与 TurnRangeStore 一样不加进 Store：
 // 没实现的存储由 appapi 扫 Entries 兜底，只是查不到已回退的条目。
 type EntryLocator interface {

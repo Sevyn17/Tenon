@@ -66,6 +66,7 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 		{"Preview", testPreview},
 		{"SessionQuery", testSessionQuery},
 		{"TurnRange", testTurnRange},
+		{"TurnNumbers", testTurnNumbers},
 		{"EntryLocate", testEntryLocate},
 		{"EntrySearch", testEntrySearch},
 		{"UsageSummary", testUsageSummary},

@@ -6,8 +6,10 @@ package host
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/Sevyn17/tenon/runtime/session"
+	"github.com/Sevyn17/tenon/runtime/store"
 )
 
 // TurnCalls 当前日志里的一个回合：回合号、首条条目下标与本回合的工具调用 id（按出现顺序）。
@@ -55,6 +57,37 @@ func (h *Host) Turns(ctx context.Context, id string) ([]TurnCalls, error) {
 			}
 		}
 	}
+	return out, nil
+}
+
+// TurnNumbers 会话当前日志里还在的回合号（升序、去重），只要回合号的集合（Mortise docs/98 5.9：改动记录每次列改动都要它）。
+// 存储实现了 store.TurnLister 就用它（不解码条目正文）；没实现就扫 Entries 兜底，结果与 Turns 的回合集合一致。
+// 会话不存在返回 ErrSessionNotFound。
+func (h *Host) TurnNumbers(ctx context.Context, id string) ([]uint32, error) {
+	ok, err := h.DB.Exists(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, fmt.Errorf("%w: %s", ErrSessionNotFound, id)
+	}
+	if tl, ok := h.DB.(store.TurnLister); ok {
+		return tl.TurnNumbers(ctx, id)
+	}
+	es, err := h.DB.Entries(ctx, id, 0, -1)
+	if err != nil {
+		return nil, err
+	}
+	var out []uint32
+	seen := map[uint32]bool{}
+	for _, e := range es {
+		if e == nil || seen[e.Turn] {
+			continue
+		}
+		seen[e.Turn] = true
+		out = append(out, e.Turn)
+	}
+	slices.Sort(out)
 	return out, nil
 }
 

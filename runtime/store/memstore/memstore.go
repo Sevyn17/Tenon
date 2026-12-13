@@ -655,6 +655,30 @@ func (s *Store) TurnRange(ctx context.Context, id string, turn uint32) (int, int
 	return from, to, ok, nil
 }
 
+// TurnNumbers 当前日志里还在的回合号（store.TurnLister，Mortise docs/98 5.9）：扫描条目正文里的回合号，升序、去重。
+func (s *Store) TurnNumbers(ctx context.Context, id string) ([]uint32, error) {
+	if err := s.lock(); err != nil {
+		return nil, err
+	}
+	defer s.mu.Unlock()
+	x := s.live(id)
+	if x == nil {
+		return nil, nil
+	}
+	var out []uint32
+	seen := map[uint32]bool{}
+	for _, e := range x.entries {
+		t := entryTurn(e.body)
+		if seen[t] {
+			continue
+		}
+		seen[t] = true
+		out = append(out, t)
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
 // Exists 报告会话是否存在（未删除）。
 func (s *Store) Exists(ctx context.Context, id string) (bool, error) {
 	if err := s.lock(); err != nil {
@@ -931,6 +955,8 @@ var (
 )
 
 var _ store.SpanReader = (*Store)(nil)
+
+var _ store.TurnLister = (*Store)(nil)
 
 // Spans 按会话、回合、种类分页读 span（store.SpanReader，与 sqlite 同语义：按 (开始毫秒, id) 升序）。
 func (s *Store) Spans(ctx context.Context, q store.SpanQuery) ([]store.Span, error) {
