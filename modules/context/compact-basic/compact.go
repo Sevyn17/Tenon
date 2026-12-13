@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/Sevyn17/tenon/runtime/modelhub"
 	"github.com/Sevyn17/tenon/runtime/reqlog"
@@ -21,6 +22,11 @@ import (
 const (
 	DefaultHeadroom  = 16384 // 阈值里给工具结果与下一步留的余量
 	DefaultKeepRatio = 0.16  // 保留最近 (W−O)×16% 的 token
+	// 次级阈值（docs/98 6.2 第 14 条）：按窗口的阈值在大窗口下够不着（deepseek-flash 窗口 104 万、
+	// 最大输出 39 万，阈值约 64 万 token，单次最大输入 19.9 万），所以再按条数与字节各给一条：
+	// 仍会进入请求的条目数超过 DefaultMaxEntries 或累计字节超过 DefaultMaxBytes，就在两个回合之间压缩一次。
+	DefaultMaxEntries = 5000
+	DefaultMaxBytes   = 8 << 20
 )
 
 var (
@@ -51,6 +57,11 @@ type Compactor struct {
 	// befores 可空：运行时读 before_compact 点位上的登记（组件 Setup 时接好，见 plugin.go）。
 	befores func() []BeforeCompact
 	Redact  func(string) string // 可空；摘要落库前脱敏
+
+	// 次级阈值已触发过的会话（docs/98 6.2 第 14 条）：同一阈值只触发一次，
+	// 条目数与字节都回落到阈值及以下（压缩生效后）才重新武装。fired 由 mu 保护。
+	mu    sync.Mutex
+	fired map[string]bool
 }
 
 // Threshold floor(min(W×0.8, W−O−B))；Window 未知返回 0。
@@ -86,19 +97,76 @@ func Estimate(req session.Request) int {
 	return reqlog.Compose(req, len(req.Messages), nil, false).Total
 }
 
+// secondaryDue 次级阈值是否该触发（docs/98 6.2 第 14 条）：仍会进入请求的条目数或累计字节超过阈值，
+// 且处在两个回合之间（当前回合还没有模型回复），且本会话这一轮越线还没触发过。
+// 触发即记下；条目数与字节都回落到阈值及以下（压缩生效后）才重新武装。
+func (c *Compactor) secondaryDue(sessionID string, core *session.Core) bool {
+	snap := core.Snapshot()
+	n, size := liveLoad(core, snap.Header.CompactionBase)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if n <= DefaultMaxEntries && size <= DefaultMaxBytes {
+		delete(c.fired, sessionID)
+		return false
+	}
+	if c.fired[sessionID] || !betweenTurns(core, snap.Header.Turn) {
+		return false
+	}
+	if c.fired == nil {
+		c.fired = map[string]bool{}
+	}
+	c.fired[sessionID] = true
+	return true
+}
+
+// liveLoad 仍会进入请求的条目数与累计字节（条目体的 JSON 字节数，与 entryTokens 同一口径）：
+// 加载窗口里最后一个压缩点之后的部分，含那次压缩的摘要条目本身。
+func liveLoad(core *session.Core, compactionBase int) (n int, size int64) {
+	cx := core.Context()
+	from := lowBound(cx, compactionBase) - cx.Base
+	if from > 0 && cx.Items[from-1].Item.Kind == session.KindCompaction {
+		from-- // 摘要条目本身也进请求
+	}
+	for _, e := range cx.Items[from:] {
+		b, _ := json.Marshal(e.Item)
+		n++
+		size += int64(len(b))
+	}
+	return n, size
+}
+
+// betweenTurns 是否处在两个回合之间：没有进行中的回合，或当前回合还没有模型回复条目
+// （回合进行中不压缩——等这一回合结束、下一回合开始前再压）。
+func betweenTurns(core *session.Core, turn *session.TurnInfo) bool {
+	if turn == nil {
+		return true
+	}
+	cx := core.Context()
+	for i := len(cx.Items) - 1; i >= 0 && cx.Items[i].Turn == turn.Turn; i-- {
+		if cx.Items[i].Item.Kind == session.KindAssistant {
+			return false
+		}
+	}
+	return true
+}
+
 // Plan 实现 agent.Compactor：需要压缩时返回视图与条目 meta；不需要返回 nil。
 // force：上下文超限后的强制压缩（忽略阈值与 Auto）。
+// 自动压缩两条触发条件：按窗口的阈值（原有）与按条数 / 字节的次级阈值（docs/98 6.2 第 14 条）；
+// 手动压缩（force）与自动压缩走同一条路径：Plan → CutPoint → At。
 func (c *Compactor) Plan(ctx context.Context, sessionID string, core *session.Core, force bool) (*reqlog.CompactionView, map[string]any, error) {
 	if !force {
 		if !c.Auto || c.Threshold() == 0 {
 			return nil, nil, nil
 		}
-		req, err := session.BuildRequest(core.Context())
-		if err != nil {
-			return nil, nil, err
-		}
-		if Estimate(req) < c.Threshold() {
-			return nil, nil, nil
+		if !c.secondaryDue(sessionID, core) {
+			req, err := session.BuildRequest(core.Context())
+			if err != nil {
+				return nil, nil, err
+			}
+			if Estimate(req) < c.Threshold() {
+				return nil, nil, nil
+			}
 		}
 	}
 	upto := CutPoint(core, c.keep())

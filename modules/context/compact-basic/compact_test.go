@@ -2,6 +2,7 @@ package compactbasic
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -11,21 +12,54 @@ import (
 
 func txt(s string) session.Content { return session.Content{session.NewTextPart(s)} }
 
+func newCore(tools ...session.ToolSpec) *session.Core {
+	return session.New(&session.Config{Model: "m", System: []session.SystemBlock{{Text: "sys"}}, Tools: tools, Policy: session.DefaultPolicy()})
+}
+
+// addTurn 追加一个完整回合（用户与助手各一条 text）。
+func addTurn(t *testing.T, c *session.Core, text string) {
+	t.Helper()
+	need, err := c.Input(txt("问"+text), map[string]any{session.MetaSource: "user"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ModelDone(need.Model.RequestID, need.ID, session.AssistantItem{Content: txt("答" + text)}, session.StopReason{V: "EndTurn"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// turnsText 造 n 个回合，每回合用户与助手各一条 text（条目数 = 2n）。
+func turnsText(t *testing.T, n int, text string) *session.Core {
+	t.Helper()
+	c := newCore()
+	for i := 0; i < n; i++ {
+		addTurn(t, c, text)
+	}
+	return c
+}
+
 // turns 造 n 个回合，每回合用户与助手各一条长文本。
 func turns(t *testing.T, n int) *session.Core {
 	t.Helper()
-	c := session.New(&session.Config{Model: "m", System: []session.SystemBlock{{Text: "sys"}}, Policy: session.DefaultPolicy()})
-	long := strings.Repeat("内容", 200)
-	for i := 0; i < n; i++ {
-		need, err := c.Input(txt("问"+long), map[string]any{session.MetaSource: "user"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := c.ModelDone(need.Model.RequestID, need.ID, session.AssistantItem{Content: txt("答" + long)}, session.StopReason{V: "EndTurn"}); err != nil {
-			t.Fatal(err)
-		}
+	return turnsText(t, n, strings.Repeat("内容", 200))
+}
+
+// ask 开一个新回合，停在等模型的状态（处在两个回合之间）。
+func ask(t *testing.T, c *session.Core) *session.Need {
+	t.Helper()
+	need, err := c.Input(txt("新问题"), map[string]any{session.MetaSource: "user"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	return c
+	return need
+}
+
+// answer 让当前回合的模型回复到达并结束回合。
+func answer(t *testing.T, c *session.Core, need *session.Need) {
+	t.Helper()
+	if _, err := c.ModelDone(need.Model.RequestID, need.ID, session.AssistantItem{Content: txt("新回答")}, session.StopReason{V: "EndTurn"}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func fake(out string, calls *int) Summarizer {
@@ -150,5 +184,90 @@ func TestTurnRangeAndRecallNote(t *testing.T) {
 	// JSON 往返后的 meta（落库再读）仍能取到起点。
 	if f, ok := metaTurnStart(map[string]any{"turn_range": []any{float64(3), float64(9)}}); !ok || f != 3 {
 		t.Fatal("JSON 往返 meta 应能取起点")
+	}
+}
+
+// docs/98 6.2 第 14 条：按窗口的阈值在大窗口下够不着（deepseek-flash 阈值约 64 万 token，
+// 单次最大输入 19.9 万），所以再按条数与字节各给一条次级阈值。
+// 下面三个测试的窗口都取 400 万（按窗口的阈值约 320 万 token，够不着），只有次级阈值能触发。
+
+// 条目数超过 5000 时触发一次；不超过不触发；触发后再次调用不重复压缩。
+func TestSecondaryThresholdByEntries(t *testing.T) {
+	core := turnsText(t, 2500, strings.Repeat("内容", 100)) // 5000 条
+	n := 0
+	c := &Compactor{Auto: true, Window: 4_000_000, MaxOutput: 390_000, Summarize: fake("摘要", &n)}
+	if v, _, err := c.Plan(context.Background(), "s", core, false); err != nil || v != nil || n != 0 {
+		t.Fatalf("5000 条不超过次级阈值，不应压缩: %v %v %d", v, err, n)
+	}
+	need := ask(t, core) // 5001 条：超过
+	v, meta, err := c.Plan(context.Background(), "s", core, false)
+	if err != nil || v == nil || n != 1 {
+		t.Fatalf("条目数超过次级阈值应压缩一次: %v %v %d", v, err, n)
+	}
+	// 触发后再次调用（压缩条目还没落）：不重复压缩。
+	if v, _, err := c.Plan(context.Background(), "s", core, false); err != nil || v != nil || n != 1 {
+		t.Fatalf("同一阈值只触发一次: %v %v %d", v, err, n)
+	}
+	if err := core.Compact(v.Summary, v.Upto, meta); err != nil {
+		t.Fatal(err)
+	}
+	answer(t, core, need)
+	ask(t, core)
+	if v, _, err := c.Plan(context.Background(), "s", core, false); err != nil || v != nil || n != 1 {
+		t.Fatalf("压缩生效后条目数回落到阈值以下，不应再压缩: %v %v %d", v, err, n)
+	}
+}
+
+// 条目累计字节超过 8 MB 时触发一次；不超过不触发；触发后再次调用不重复压缩。
+func TestSecondaryThresholdByBytes(t *testing.T) {
+	n := 0
+	c := &Compactor{Auto: true, Window: 4_000_000, MaxOutput: 390_000, Summarize: fake("摘要", &n)}
+	if v, _, err := c.Plan(context.Background(), "small", turnsText(t, 6, "短"), false); err != nil || v != nil || n != 0 {
+		t.Fatalf("远低于次级阈值不应压缩: %v %v %d", v, err, n)
+	}
+	core := turnsText(t, 5, strings.Repeat("x", 900_000)) // 10 条 × 约 0.9 MB ≈ 9 MB
+	need := ask(t, core)
+	v, meta, err := c.Plan(context.Background(), "s", core, false)
+	if err != nil || v == nil || n != 1 {
+		t.Fatalf("累计字节超过次级阈值应压缩一次: %v %v %d", v, err, n)
+	}
+	if v, _, err := c.Plan(context.Background(), "s", core, false); err != nil || v != nil || n != 1 {
+		t.Fatalf("同一阈值只触发一次: %v %v %d", v, err, n)
+	}
+	if err := core.Compact(v.Summary, v.Upto, meta); err != nil {
+		t.Fatal(err)
+	}
+	answer(t, core, need)
+	ask(t, core)
+	if v, _, err := c.Plan(context.Background(), "s", core, false); err != nil || v != nil || n != 1 {
+		t.Fatalf("压缩生效后累计字节回落到阈值以下，不应再压缩: %v %v %d", v, err, n)
+	}
+}
+
+// 只在两个回合之间触发：回合进行中（已有模型回复、等着下一步）不压缩，回到回合之间才压缩。
+func TestSecondaryThresholdOnlyBetweenTurns(t *testing.T) {
+	core := newCore(session.ToolSpec{Name: "t"})
+	for i := 0; i < 5; i++ {
+		addTurn(t, core, strings.Repeat("x", 900_000)) // 约 9 MB，超过字节阈值
+	}
+	n := 0
+	c := &Compactor{Auto: true, Window: 4_000_000, MaxOutput: 390_000, Summarize: fake("摘要", &n)}
+	need := ask(t, core)
+	n2, err := core.ModelDone(need.Model.RequestID, need.ID, session.AssistantItem{Content: txt("调工具"),
+		ToolCalls: []session.ToolCall{{Name: "t", Args: json.RawMessage(`{}`)}}}, session.StopReason{V: "ToolUse"})
+	if err != nil || n2.Kind != session.NeedTools {
+		t.Fatalf("应进入等工具结果: %v %v", n2, err)
+	}
+	n3, err := core.SubmitResult(n2.Tools.Calls[0].ID, txt("结果"), session.ToolOK) // 步边界 → 第 2 步
+	if err != nil || n3.Kind != session.NeedModel {
+		t.Fatalf("应进入下一步: %v %v", n3, err)
+	}
+	if v, _, err := c.Plan(context.Background(), "s", core, false); err != nil || v != nil || n != 0 {
+		t.Fatalf("回合进行中不应压缩: %v %v %d", v, err, n)
+	}
+	answer(t, core, n3)
+	ask(t, core)
+	if v, _, err := c.Plan(context.Background(), "s", core, false); err != nil || v == nil || n != 1 {
+		t.Fatalf("回到两个回合之间应压缩一次: %v %v %d", v, err, n)
 	}
 }
