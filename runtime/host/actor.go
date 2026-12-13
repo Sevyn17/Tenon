@@ -413,24 +413,12 @@ func (a *actor) idle(ctx context.Context, c Command) (bool, error) {
 		if err := a.checkCursor(ctx, c.IfCursor); err != nil {
 			return false, err
 		}
-		if c.ToTurn > 0 { // protocol 2 rewind {to_turn}：在 actor 里按已提交日志解析，和执行是同一个状态
-			to, err := turnStart(core, c.ToTurn)
-			if err != nil {
-				return false, err
-			}
-			c.To = to
+		truncated, err := a.rewind(ctx, &c)
+		if err != nil {
+			return false, err
 		}
-		if c.RewoundTo != nil {
-			*c.RewoundTo = c.To
-		}
-		if c.To == core.Snapshot().Header.LogLen { // 目标回合已不存在：什么都不截（重发同一 to_turn 无害）
+		if !truncated { // 目标回合已不存在：什么都不截（重发同一 to_turn 无害）
 			return false, nil
-		}
-		if err := core.Rewind(c.To); err != nil {
-			return false, err
-		}
-		if err := a.ag.Commit(ctx); err != nil {
-			return false, err
 		}
 		// Rewind 作废回退点之后签发的 corr（11 11.2、09 9.6）。
 		voided, _ := a.h.DB.VoidCorrAfter(ctx, a.id, c.To)
@@ -1179,6 +1167,46 @@ func (a *actor) checkCursor(ctx context.Context, want *int64) error {
 		return fmt.Errorf("%w: 期望 %d，当前 %d", ErrStale, *want, l.Cursor)
 	}
 	return nil
+}
+
+// rewind 按命令回退日志（To，或 ToTurn 在 actor 里解析成的下标），返回是否真的截了。
+// 会话按压缩边界开窗：回退点在窗口之前，或回退会截掉压缩条目而更早的压缩点不在窗口里时，内核以
+// ErrBadRewind 拒绝；这时从 0 重读整份日志再回退，提交后按新的压缩点重新开窗。
+// 按下标回退到窗口内的非回合起点也会白读一次全长才报错（产品只暴露 to_turn，不经过这里）。
+func (a *actor) rewind(ctx context.Context, c *Command) (bool, error) {
+	truncated, err := a.rewindHere(ctx, c)
+	if err != nil && a.ag.Core.Snapshot().Base > 0 && errors.Is(err, session.ErrBadRewind) {
+		if lerr := a.ag.LoadFull(ctx); lerr != nil {
+			return false, lerr
+		}
+		truncated, err = a.rewindHere(ctx, c)
+		if rerr := a.ag.Rewindow(); rerr != nil && err == nil {
+			err = rerr // 回退已提交，只是没能收窄窗口
+		}
+	}
+	return truncated, err
+}
+
+// rewindHere 在当前窗口里解析回退点、回退并提交（窗口没变时就是整份日志）；返回是否真的截了。
+func (a *actor) rewindHere(ctx context.Context, c *Command) (bool, error) {
+	core := a.ag.Core
+	if c.ToTurn > 0 { // protocol 2 rewind {to_turn}：在 actor 里按已提交日志解析，和执行是同一个状态
+		to, err := turnStart(core, c.ToTurn)
+		if err != nil {
+			return false, err
+		}
+		c.To = to
+	}
+	if c.RewoundTo != nil {
+		*c.RewoundTo = c.To
+	}
+	if c.To == core.Snapshot().Header.LogLen { // 目标回合已不存在：什么都不截（重发同一 to_turn 无害）
+		return false, nil
+	}
+	if err := core.Rewind(c.To); err != nil {
+		return false, err
+	}
+	return true, a.ag.Commit(ctx)
 }
 
 // turnStart 回合 turn 的起点下标（该回合首条 User 条目）：rewind {to_turn} 截到这里。

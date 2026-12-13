@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/Sevyn17/tenon/runtime/reqlog"
 	"github.com/Sevyn17/tenon/runtime/session"
@@ -83,6 +84,54 @@ func (a *Agent) OpenAs(ctx context.Context, cfg *session.Config, meta store.Sess
 		a.resumed.req, a.resumed.view = a.recoverRequest(ctx, n.Model.RequestID)
 	}
 	return true, nil
+}
+
+// LoadFull 从 0 重读整份日志，把内核换成全长窗口：回退到压缩点之前这类需要更早条目的操作用。
+// 只在 Idle、内存与存储一致（没有未提交的改动）时可用；读到的 log_len 与内存不符说明别的写者推进过会话，拒换。
+func (a *Agent) LoadFull(ctx context.Context) error {
+	if a.Store == nil || a.Core == nil {
+		return errors.New("agent: 会话未打开")
+	}
+	if a.Core.Status() != session.StatusIdle {
+		return session.ErrNotIdle
+	}
+	if s := a.Core.Snapshot(); s.Header.LogLen != a.buf.committed {
+		return fmt.Errorf("%w: 有未提交的改动，不能重读整份日志", session.ErrState)
+	}
+	zero := 0
+	l, err := a.Store.Load(ctx, a.SessionID, &zero)
+	if err != nil {
+		return err
+	}
+	if l.Snapshot.Header.LogLen != a.buf.committed {
+		return fmt.Errorf("%w: 存储里的日志长度 %d 与内存 %d 不一致", store.ErrConflict, l.Snapshot.Header.LogLen, a.buf.committed)
+	}
+	c, err := session.Restore(l.Snapshot)
+	if err != nil {
+		return err
+	}
+	a.Core = c
+	return nil
+}
+
+// Rewindow 按头部的压缩点重新开窗：全长内核换成只含 [CompactionBase, LogLen) 的内核，释放更早的条目。
+// 窗口已经是从压缩点开始（或没有压缩点）时什么都不做。
+func (a *Agent) Rewindow() error {
+	if a.Core == nil {
+		return errors.New("agent: 会话未打开")
+	}
+	s := a.Core.Snapshot()
+	if s.Base >= s.Header.CompactionBase {
+		return nil
+	}
+	c, err := session.Restore(session.Snapshot{Header: s.Header, Base: s.Header.CompactionBase,
+		Entries: s.Entries[s.Header.CompactionBase:]})
+	if err != nil {
+		return err
+	}
+	a.Core = c
+	a.publishSnapshot(c.Snapshot())
+	return nil
 }
 
 // fillUseConfig 新会话落库前把配置里的组件配置存成 use_config（docs/89 §3.1：配置只来自 Resolver，

@@ -493,7 +493,7 @@ func (c *Core) Rewind(to int) error {
 				found = true
 			}
 		}
-		if !found && c.base != 0 {
+		if c.base != 0 && (!found || prev < c.base) {
 			return ErrBadRewind // 更早的压缩点不在加载窗口内，宿主需从 0 重读
 		}
 		c.hdr.CompactionBase = prev

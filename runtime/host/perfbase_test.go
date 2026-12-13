@@ -15,10 +15,11 @@ package host
 //	TENON_PERF_SESSIONS         多会话场景的会话数（缺省 20）
 //	TENON_PERF_SESSION_ENTRIES  多会话场景每个会话的条目数（缺省 10000）
 //	TENON_PERF_REPEAT           每项计时重复次数（缺省 5）
+//	TENON_PERF_COMPACTED       1 = 大会话带压缩边界（压缩点约在日志的 1/10 处，冷打开只读压缩点之后的窗口）；缺省 0 = 没有压缩边界
 //
 // 量的是什么：
 //   - 冷打开：新建的 Host 打开存储里已有的会话（进程内没有该会话的任何对象）：存储读出 JSON 正文并反序列化，
-//     再 session.Restore 逐条校验。
+//     再 session.Restore 逐条校验。有压缩边界时只读压缩点之后的窗口（两种存储的 Load 缺省从 compaction_base 读）。
 //   - Host.Turns：runtime/host/query.go，每次全量读条目。
 //   - session.entries：照 appapi App.Entries 的取法（LoadHead 只读头部，再按区间读存储），不含线上格式翻译。
 //   - 存储：tenon 模块内只有内存存储 memstore，条目与 sqlite 一样按 JSON 存取。所以量到的是「读出正文 + 反序列化 +
@@ -50,6 +51,22 @@ package host
 // 同一规模另跑过两次，耗时随机器负载变化：较早一次冷打开中位 4962 ms、Host.Turns 5218 ms、多会话全部打开 7609 ms；
 // 多会话部分单独再跑一次，中位 17015 ms（5 次 14414–60042）。
 // 读法：冷打开与 Host.Turns 都是秒级、都随日志全长线性增长（每条约 50 微秒）；翻页取 50 条是十毫秒级。
+//
+// —— 回退到压缩点之前的修复（docs/98 5.9）前后，2026-12-13，同一台机器、同一规模 ——
+// 修复只动回退路径，不碰打开与加载；没有压缩边界的会话前后走同一条路径，差异是机器负载。
+//
+// 没有压缩边界（100000 条，全长加载）：
+//
+//	冷打开 Host.OpenExisting     改前 2650 ms（5 次 2559–2888），改后 2991 ms（5 次 2540–3842）
+//	打开后的堆内存               改前改后都是 HeapAlloc +215.1 MiB、HeapInuse +301.8 MiB
+//	Host.Turns                  改前 2620 ms，改后 2311 ms
+//	多会话全部打开               改前 4667 ms，改后 5919 ms；堆内存都是 HeapAlloc +430.5 MiB
+//
+// 带压缩边界（TENON_PERF_COMPACTED=1；压缩点在下标 10000，冷打开只读窗口里的 90001 条）：
+//
+//	冷打开 Host.OpenExisting     1723 ms（5 次 1646–1880）
+//	打开后的堆内存               HeapAlloc +193.5 MiB、HeapInuse +262.6 MiB（约为全长的 90%，与窗口大小成比例）
+//	Host.Turns                  2394 ms（仍读全长）
 
 import (
 	"context"
@@ -81,6 +98,7 @@ type perfScale struct {
 	Sessions       int // 多会话场景的会话数
 	SessionEntries int // 多会话场景每个会话的条目数
 	Repeat         int // 每项计时重复次数
+	Compacted      bool
 }
 
 // perfScaleFromEnv 读环境变量里的规模；没给的用缺省（100000 条 × 2 KB、20 个 × 10000 条、计时 5 次）。
@@ -108,6 +126,7 @@ func perfScaleFromEnv(t *testing.T) perfScale {
 		}
 		*e.dst = n
 	}
+	s.Compacted = os.Getenv("TENON_PERF_COMPACTED") == "1"
 	return s
 }
 
@@ -131,12 +150,17 @@ func perfBigSession(t *testing.T, s perfScale) {
 	const id = "perf-big"
 
 	entries, hdr, total := perfBuild(s.Entries, s.EntryBytes)
+	if s.Compacted {
+		entries, hdr, total = perfCompact(entries, hdr, s.Entries/10)
+		t.Logf("大会话带压缩边界：压缩点 = 下标 %d（冷打开只读 [压缩点, 末尾) 共 %d 条）", hdr.CompactionBase, hdr.LogLen-hdr.CompactionBase)
+	}
 	if err := db.CreateSession(ctx, store.SessionMeta{ID: id}, hdr, entries); err != nil {
 		t.Fatalf("写入大会话: %v", err)
 	}
+	logLen := hdr.LogLen
 	entries, hdr = nil, session.Header{} // 造数据用的条目不再引用：之后量到的堆内存只含存储里的 JSON 正文与打开后的会话
 	runtime.GC()
-	t.Logf("大会话：%d 条，JSON 正文共 %.1f MiB，平均每条 %d 字节", s.Entries, perfMiB(uint64(total)), total/int64(s.Entries))
+	t.Logf("大会话：%d 条，JSON 正文共 %.1f MiB，平均每条 %d 字节", logLen, perfMiB(uint64(total)), total/int64(logLen))
 
 	// 补充：冷打开的两段成本分开量——存储读出并反序列化（Store.Load）与逐条校验（session.Restore）。
 	// 先空跑一次（不计时）：第一次把堆涨到这个规模的一次性代价不计入，量完即丢弃、不留在进程里。
@@ -385,6 +409,31 @@ func perfLog(n, entryBytes, toolLen int) ([]*session.Entry, session.Header, int6
 		NextNeedID:  uint64(turn) + 1,
 	}
 	return entries, hdr, total
+}
+
+// perfCompact 给造好的日志在 want 之后最近的回合起点处插一条压缩条目，头部记上压缩点：
+// 会话按窗口加载时只读 [压缩点, 末尾)，不再反序列化整份日志。返回新的条目、头部与全部条目的序列化总字节。
+func perfCompact(entries []*session.Entry, hdr session.Header, want int) ([]*session.Entry, session.Header, int64) {
+	base := max(want, 1)
+	for base < len(entries) && (entries[base].Item.Kind != session.KindUser || entries[base-1].Turn == entries[base].Turn) {
+		base++
+	}
+	sum := &session.Entry{V: 1, ID: perfEntryID(len(entries)), Turn: entries[base-1].Turn, At: entries[base-1].At,
+		Item: session.Item{Kind: session.KindCompaction, Compaction: &session.CompactionItem{Upto: base,
+			Summary: session.Content{session.NewTextPart("压测基线：压缩点之前的日志已总结成这一条。")}}}}
+	out := make([]*session.Entry, 0, len(entries)+1)
+	out = append(out, entries[:base]...)
+	out = append(out, sum)
+	out = append(out, entries[base:]...)
+	var total int64
+	for _, e := range out {
+		b, _ := json.Marshal(e)
+		total += int64(len(b))
+	}
+	hdr.CompactionBase = base
+	hdr.LogLen = len(out)
+	hdr.LastEntryID = out[len(out)-1].ID
+	return out, hdr, total
 }
 
 // perfCalibrate 求工具结果正文的字节数，使一个完整回合（2*perfRounds+2 条）的序列化总字节等于 entryBytes × 条数。
