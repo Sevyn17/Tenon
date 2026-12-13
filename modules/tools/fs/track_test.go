@@ -3,6 +3,7 @@ package fs
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -81,5 +82,77 @@ func TestPluginToolsShareTracker(t *testing.T) {
 	callAs(t, ReadFile(root, tr), "s", `{"path":"b.txt"}`)
 	if o := callAs(t, Edit(root, tr), "s", `{"path":"b.txt","edits":[{"old_text":"b","new_text":"c"}]}`); o.Status != session.ToolOK {
 		t.Fatalf("同一记录下读后编辑应成功：%q", outText(o))
+	}
+}
+
+// docs/98 6.3 第 15 条：写入冲突的报错带上记录值与当前值的差异（大小、修改时间），
+// 能给出首个不同的行时给出行号与内容。write_file 与 edit 的报错一致。
+func TestConflictErrorShowsRecordedAndCurrent(t *testing.T) {
+	root := t.TempDir()
+	p := filepath.Join(root, "c.txt")
+	old, cur := "第一行\n第二行\n第三行\n", "第一行\n第二行改了\n第三行\n"
+	if err := os.WriteFile(p, []byte(old), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tr := &Tracker{}
+	rd, ed, wr := ReadFile(root, tr), Edit(root, tr), WriteFile(root, tr)
+	callAs(t, rd, "s1", `{"path":"c.txt"}`)
+	time.Sleep(20 * time.Millisecond)
+	if err := os.WriteFile(p, []byte(cur), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, args string }{
+		{"write_file", `{"path":"c.txt","content":"x"}`},
+		{"edit", `{"path":"c.txt","edits":[{"old_text":"第一行","new_text":"第一行改"}]}`},
+	} {
+		tl := wr
+		if tc.name == "edit" {
+			tl = ed
+		}
+		o := callAs(t, tl, "s1", tc.args)
+		txt := outText(o)
+		if o.Status != session.ToolError || !strings.Contains(txt, "被改过") {
+			t.Fatalf("%s：外部改过后应拒绝：%q", tc.name, txt)
+		}
+		for _, want := range []string{
+			"记录值", "当前值", "修改时间",
+			fmt.Sprintf("大小 %d 字节", len(old)), fmt.Sprintf("大小 %d 字节", len(cur)),
+			"首个不同的行：第 2 行", "记录：第二行\n",
+		} {
+			if !strings.Contains(txt, want) {
+				t.Fatalf("%s：冲突报错应含 %q：%q", tc.name, want, txt)
+			}
+		}
+		if !strings.HasSuffix(txt, "当前：第二行改了") {
+			t.Fatalf("%s：冲突报错应以当前第 2 行的内容结尾：%q", tc.name, txt)
+		}
+	}
+}
+
+// 留不下内容副本的大文件给不出首个不同的行，但记录值与当前值的大小、修改时间照样给。
+func TestConflictErrorWithoutLineDiff(t *testing.T) {
+	root := t.TempDir()
+	p := filepath.Join(root, "big.txt")
+	if err := os.WriteFile(p, []byte(strings.Repeat("a\n", 150_000)), 0o644); err != nil { // 300 KB
+		t.Fatal(err)
+	}
+	tr := &Tracker{}
+	callAs(t, ReadFile(root, tr), "s1", `{"path":"big.txt","limit":1}`)
+	time.Sleep(20 * time.Millisecond)
+	if err := os.WriteFile(p, []byte(strings.Repeat("b\n", 150_001)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	o := callAs(t, WriteFile(root, tr), "s1", `{"path":"big.txt","content":"x"}`)
+	txt := outText(o)
+	if o.Status != session.ToolError || !strings.Contains(txt, "被改过") {
+		t.Fatalf("外部改过后应拒绝：%q", txt)
+	}
+	for _, want := range []string{"记录值", "当前值", "修改时间", "大小 300000 字节", "大小 300002 字节"} {
+		if !strings.Contains(txt, want) {
+			t.Fatalf("冲突报错应含 %q：%q", want, txt)
+		}
+	}
+	if strings.Contains(txt, "首个不同的行") {
+		t.Fatalf("没留内容副本时不应给首个不同的行：%q", txt)
 	}
 }
