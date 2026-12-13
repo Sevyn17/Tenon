@@ -156,3 +156,161 @@ func TestConflictErrorWithoutLineDiff(t *testing.T) {
 		t.Fatalf("没留内容副本时不应给首个不同的行：%q", txt)
 	}
 }
+
+// 内容副本的预算：单会话 TrackBodyBudget、全局 TrackBodyGlobalBudget；任一用完，新记录只留大小与修改时间。
+
+// bigFiles 造 n 个正好 TrackBodyMaxBytes 字节的文本文件，返回路径。
+// 先写一个源文件再硬链接出其余的：省掉 n 份 256 KB 的写入（硬链接不可用时退回整份写）。
+func bigFiles(t *testing.T, dir string, n int) []string {
+	t.Helper()
+	body := []byte(strings.Repeat("a", TrackBodyMaxBytes))
+	src := filepath.Join(dir, "src.bin")
+	if err := os.WriteFile(src, body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := make([]string, n)
+	for i := range out {
+		out[i] = filepath.Join(dir, fmt.Sprintf("big-%03d.txt", i))
+		if err := os.Link(src, out[i]); err != nil {
+			if err := os.WriteFile(out[i], body, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return out
+}
+
+// rewrite 把 p 换成一个内容为 content 的新文件（先删再写：p 可能是别的文件的硬链接）。
+func rewrite(t *testing.T, p string, content []byte) {
+	t.Helper()
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// keptBody 某个会话对某个文件是否留了内容副本。
+func keptBody(tr *Tracker, sid, p string) bool {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	return tr.seen[sid][p].kept
+}
+
+func noteAs(tr *Tracker, sid, p string) { tr.Note(&toolhub.Cx{SessionID: sid}, p) }
+
+// fill 用记账把 sid 的副本额度填到单会话上限（不经文件：省掉几十次 256 KB 的读）。
+func fill(tr *Tracker, sid string) {
+	big := stamp{regular: true, body: strings.Repeat("b", TrackBodyMaxBytes), kept: true}
+	for i := 0; i < TrackBodyBudget/TrackBodyMaxBytes; i++ {
+		tr.record(sid, fmt.Sprintf("%s-fill-%03d.txt", sid, i), big)
+	}
+}
+
+// 单会话超过 16 MB：该会话不再留副本，别的会话不受影响。
+func TestBodyBudgetPerSession(t *testing.T) {
+	tr := &Tracker{}
+	files := bigFiles(t, t.TempDir(), 2)
+	fill(tr, "s1") // s1 的 16 MB 用满
+	noteAs(tr, "s1", files[0])
+	if keptBody(tr, "s1", files[0]) {
+		t.Fatal("单会话上限用完后 s1 不应再留副本")
+	}
+	noteAs(tr, "s2", files[1])
+	if !keptBody(tr, "s2", files[1]) {
+		t.Fatal("s1 用满单会话上限不应影响 s2")
+	}
+}
+
+// 多个会话合计超过 64 MB：后来的会话不再留副本，已留的不收回。
+func TestBodyBudgetGlobal(t *testing.T) {
+	tr := &Tracker{}
+	files := bigFiles(t, t.TempDir(), 3)
+	for s := 1; s <= 4; s++ { // 4 × 16 MB = 64 MB，全局上限用满
+		fill(tr, fmt.Sprintf("s%d", s))
+	}
+	if tr.total != TrackBodyGlobalBudget {
+		t.Fatalf("全局已留 %d 字节，应为 %d", tr.total, TrackBodyGlobalBudget)
+	}
+	for _, p := range files {
+		noteAs(tr, "s5", p)
+		if keptBody(tr, "s5", p) {
+			t.Fatalf("全局上限用完后 s5 的 %s 不应再留副本", filepath.Base(p))
+		}
+	}
+	if !keptBody(tr, "s1", "s1-fill-000.txt") {
+		t.Fatal("已在预算内的副本不应被收回")
+	}
+}
+
+// 预算回收后仍能留：同一文件重记成更小的内容，旧的副本释放出额度。
+func TestBodyBudgetReclaimed(t *testing.T) {
+	tr := &Tracker{}
+	files := bigFiles(t, t.TempDir(), 6)
+	big := stamp{regular: true, body: strings.Repeat("b", TrackBodyMaxBytes), kept: true}
+	for _, p := range files[:3] { // s1 的三个文件先各记一份 256 KB 的副本
+		tr.record("s1", p, big)
+	}
+	for s := 1; s <= 4; s++ { // 再把四个会话的额度填满，全局 64 MB 用满
+		fill(tr, fmt.Sprintf("s%d", s))
+	}
+	if tr.total != TrackBodyGlobalBudget {
+		t.Fatalf("全局已留 %d 字节，应为 %d", tr.total, TrackBodyGlobalBudget)
+	}
+	// s1 的这三个文件改成 1 KB 后重记，各释放约 255 KB。
+	for _, p := range files[:3] {
+		rewrite(t, p, []byte(strings.Repeat("b", 1024)))
+		noteAs(tr, "s1", p)
+		if !keptBody(tr, "s1", p) {
+			t.Fatal("重记的小文件应留副本")
+		}
+	}
+	// s1 自己的额度也回收了：再记一个新文件仍能留。
+	noteAs(tr, "s1", files[3])
+	if !keptBody(tr, "s1", files[3]) {
+		t.Fatal("单会话额度回收后应能再留副本")
+	}
+	// 全局回收的约 765 KB，s1 自己用掉 256 KB，还够 s5 留一份 256 KB 的副本，再下一份留不下。
+	noteAs(tr, "s5", files[4])
+	if !keptBody(tr, "s5", files[4]) {
+		t.Fatal("全局额度回收后应能再留副本")
+	}
+	noteAs(tr, "s5", files[5])
+	if keptBody(tr, "s5", files[5]) {
+		t.Fatal("回收的额度用完后不应再留副本")
+	}
+}
+
+// 预算回收：会话的记录表满 TrackMaxFiles 个文件被整表清空时，它占的全局额度一并释放。
+// 直接调 record 记账、不经文件：造 4096 个文件在这台机器上要几十秒。
+func TestBodyBudgetReclaimedOnTableClear(t *testing.T) {
+	tr := &Tracker{}
+	small := stamp{regular: true, body: strings.Repeat("a", 4096), kept: true}
+	for i := 0; i < TrackMaxFiles; i++ { // 4096 × 4 KB = 16 MB
+		p := fmt.Sprintf("s1-%04d.txt", i)
+		tr.record("s1", p, small)
+		if !keptBody(tr, "s1", p) {
+			t.Fatalf("s1 第 %d 个文件应留副本", i+1)
+		}
+	}
+	for s := 2; s <= 4; s++ { // 再加 48 MB，全局上限用满
+		fill(tr, fmt.Sprintf("s%d", s))
+	}
+	if tr.total != TrackBodyGlobalBudget {
+		t.Fatalf("全局已留 %d 字节，应为 %d", tr.total, TrackBodyGlobalBudget)
+	}
+	big := stamp{regular: true, body: strings.Repeat("b", TrackBodyMaxBytes), kept: true}
+	tr.record("s5", "s5-0.txt", big)
+	if keptBody(tr, "s5", "s5-0.txt") {
+		t.Fatal("全局上限用完后不应再留副本")
+	}
+	tr.record("s1", "s1-4096.txt", big) // 第 4097 个：整表清空，s1 占的 16 MB 从全局额度里释放
+	if !keptBody(tr, "s1", "s1-4096.txt") {
+		t.Fatal("清表后应能再留副本")
+	}
+	tr.record("s5", "s5-1.txt", big)
+	if !keptBody(tr, "s5", "s5-1.txt") {
+		t.Fatal("清表释放的全局额度应让别的会话再留副本")
+	}
+}

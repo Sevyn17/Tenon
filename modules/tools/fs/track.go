@@ -23,6 +23,8 @@ const (
 	TrackBodyMaxBytes = 256 << 10
 	// TrackBodyBudget 每个会话留内容副本的总字节上限；用完后只记大小与修改时间。
 	TrackBodyBudget = 16 << 20
+	// TrackBodyGlobalBudget 全部会话留内容副本的总字节上限；用完后只记大小与修改时间。
+	TrackBodyGlobalBudget = 64 << 20
 	// trackDiffLineRunes 首个不同的行两边各显示的最多字符数。
 	trackDiffLineRunes = 200
 )
@@ -37,9 +39,10 @@ type stamp struct {
 
 // Tracker 记录各会话读过 / 写过的文件状态。零值可用；nil 表示不检查。
 type Tracker struct {
-	mu   sync.Mutex
-	seen map[string]map[string]stamp // 会话 → 绝对路径 → 状态
-	kept map[string]int64            // 会话 → 已留内容副本的字节数
+	mu    sync.Mutex
+	seen  map[string]map[string]stamp // 会话 → 绝对路径 → 状态
+	kept  map[string]int64            // 会话 → 已留内容副本的字节数
+	total int64                       // 全部会话已留内容副本的字节数
 }
 
 func stampOf(p string) (stamp, bool) {
@@ -77,8 +80,12 @@ func (t *Tracker) Note(cx *toolhub.Cx, p string) {
 	if !ok {
 		return
 	}
-	s = s.withBody(p)
-	sid := sessionOf(cx)
+	t.record(sessionOf(cx), p, s.withBody(p))
+}
+
+// record 记账（Note 的后半段）：存下状态，并按单会话与全局两个上限决定这份内容副本留不留。
+// 旧副本被新记录取代、整表清空时，额度一并回收；任一上限用完，新记录只留大小与修改时间。
+func (t *Tracker) record(sid, p string, s stamp) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.seen == nil {
@@ -89,17 +96,23 @@ func (t *Tracker) Note(cx *toolhub.Cx, p string) {
 	if m == nil || len(m) >= TrackMaxFiles {
 		m = map[string]stamp{}
 		t.seen[sid] = m
+		t.total -= t.kept[sid] // 整表清空：该会话的副本全部释放
 		t.kept[sid] = 0
 	}
 	prev := m[p]
-	n := t.kept[sid] - int64(len(prev.body)) // 旧副本被新记录取代
-	if s.kept && n+int64(len(s.body)) > TrackBodyBudget {
-		s.body, s.kept = "", false // 预算用完：只记大小与修改时间
+	freed := int64(0)
+	if prev.kept {
+		freed = int64(len(prev.body)) // 旧副本被新记录取代
+	}
+	n, g := t.kept[sid]-freed, t.total-freed
+	if s.kept && (n+int64(len(s.body)) > TrackBodyBudget || g+int64(len(s.body)) > TrackBodyGlobalBudget) {
+		s.body, s.kept = "", false // 任一上限用完：只记大小与修改时间
 	}
 	if s.kept {
 		n += int64(len(s.body))
+		g += int64(len(s.body))
 	}
-	t.kept[sid] = n
+	t.kept[sid], t.total = n, g
 	m[p] = s
 }
 
