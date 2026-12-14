@@ -120,6 +120,10 @@ func TestF2_LoosenedLevelHint(t *testing.T) {
 	if !strings.Contains(got["1"], "新会话生效") {
 		t.Fatalf("放宽后可见应提示新会话生效：%q", got["1"])
 	}
+	// Mortise docs/98 4.4：界面上「权限档位」改叫「权限」，前端按这句字面匹配给「新建会话」按钮。
+	if want := "工具 bash 的权限已放宽，新会话生效；本会话不可用"; got["1"] != want {
+		t.Fatalf("放宽提示应为 %q，得到 %q", want, got["1"])
+	}
 	if got["2"] != hints["2"] {
 		t.Fatalf("真不存在的保持原文案：%q", got["2"])
 	}

@@ -78,7 +78,7 @@ func (h *Hub) RewriteHints(ts *Toolset, calls []session.ToolCall, hints map[stri
 		if !h.visibleTool(c.Name) {
 			continue
 		}
-		out[c.ID] = "工具 " + c.Name + " 的权限档位已放宽，新会话生效；本会话不可用"
+		out[c.ID] = "工具 " + c.Name + " 的权限已放宽，新会话生效；本会话不可用"
 	}
 	return out
 }
