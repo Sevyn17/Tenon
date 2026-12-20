@@ -224,7 +224,7 @@ jobs:
           pnpm --version
           test "$(node --version)" = v22.23.5
           test "$(pnpm --version)" = 9.15.9
-          pnpm install --frozen-lockfile
+          pnpm install --frozen-lockfile --registry=https://registry.npmmirror.com --fetch-retries=5
 
       - name: typecheck
         working-directory: web
