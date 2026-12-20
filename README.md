@@ -3,11 +3,12 @@
 Go 智能体框架。运行时（`runtime/`）只提供机制：会话、信封、检查点、崩溃恢复、守卫；工具、权限、沙箱、提示词等能力由标准模块（`modules/`）的组件提供，应用经 SDK（根包 `tenon`）装配。
 
 ```bash
-go get github.com/Sevyn17/tenon@v0.7.3
+go get github.com/Sevyn17/tenon@v0.8.0
 ```
 
-> **版本提示**：最新发布版是 `v0.7.3`（2026-12-12）。从 `v0.3.0` 起，框架不再自带 SQLite 实现，持久化存储由产品提供。
-> [CHANGELOG](<CHANGELOG.md>) 的「未发布」部分不在该版本中。正式接入请锁定已发布的 tag，
+> **版本提示**：`v0.8.0`（2026-12-15）新增 `Host.ForkAs`、`Host.TurnNumbers` 和可选的 `store.TurnLister`。
+> 升级前请读 [CHANGELOG](<CHANGELOG.md>) 的权限与参数校验变更。从 `v0.3.0` 起，持久化存储由产品提供，框架不再自带 SQLite 实现。
+> 正式接入请锁定已发布的 tag，
 > 前端协议客户端 `@tenon/client` 也取自同一 tag 的 `web/`。本地联调通过不代表锁定版本可用，
 > 验证步骤见 [SDK 接口 7.4.1](<docs/01 - 设计文档/框架设计/07 - SDK 接口.md>)。
 
