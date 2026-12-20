@@ -12,6 +12,13 @@ on:
 permissions:
   contents: read
 
+env:
+  GIT_TERMINAL_PROMPT: '0'
+
+defaults:
+  run:
+    shell: bash
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -21,20 +28,28 @@ jobs:
     name: Go（gofmt / 文件名 / 文档链接 / vet / test / race）
     runs-on: ubuntu-latest
     env:
-      # 模块代理：GitHub 托管 runner 直连 proxy.golang.org 即可；自建 runner（如 NAS 上的
-      # Gitea act_runner，容器里访问不了 Google）需要国内镜像。这里列多个，Go 按顺序回退。
-      # GOFLAGS 关掉 toolchain 自动下载：go.mod 的 go 版本由 setup-go 装好，避免容器里再拉。
-      #
-      # 自建 runner 的容器每次是新的，模块缓存默认不保留 → 每次都要全量下载，镜像一抖就
-      # 整 job 失败（goproxy.cn 的 unexpected EOF / PROTOCOL_ERROR）。所以：
-      #   · GOMODCACHE 指到 $HOME 下的固定路径（act_runner 保留宿主 $HOME，跨 job 复用）
-      #   · 下载失败重试 3 次（网络抖动通常一次重试就过）
       GOPROXY: https://goproxy.cn,https://goproxy.io,https://proxy.golang.org,direct
       GOSUMDB: sum.golang.google.cn
       GOTOOLCHAIN: local
+      GOWORK: 'off'
       GOFLAGS: -mod=readonly
     steps:
-      - uses: actions/checkout@v4
+      - name: 检出并核对当前提交
+        run: |
+          set -euo pipefail
+          git init -q
+          git remote add origin "${GITHUB_SERVER_URL%/}/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA" || git fetch --no-tags --depth=1 origin "$GITHUB_REF"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          actual=$(git rev-parse HEAD)
+          test "$actual" = "$GITHUB_SHA"
+          echo "已检出 $actual"
+
+      - name: 固定 Go 模块缓存
+        run: |
+          mkdir -p "$HOME/go/pkg/mod"
+          echo "GOMODCACHE=$HOME/go/pkg/mod" >> "$GITHUB_ENV"
 
       # Go 工具链：自建 runner（act_runner）从 github.com 下 go-*.tar.gz 常超时
       # （ETIMEDOUT / TLS EOF），而且 act_runner 对 steps.<id>.outputs 的 if 条件支持不稳，
@@ -173,32 +188,49 @@ jobs:
           exit 1
 
       - name: go.mod / go.sum 未被改写
-        run: git diff --exit-code go.mod go.sum
+        run: git diff --exit-code HEAD -- go.mod go.sum
 
   web:
     name: 前端（typecheck / test）
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: web
     steps:
-      - uses: actions/checkout@v4
+      - name: 检出并核对当前提交
+        run: |
+          set -euo pipefail
+          git init -q
+          git remote add origin "${GITHUB_SERVER_URL%/}/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA" || git fetch --no-tags --depth=1 origin "$GITHUB_REF"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          actual=$(git rev-parse HEAD)
+          test "$actual" = "$GITHUB_SHA"
+          echo "已检出 $actual"
 
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 9
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: web/pnpm-lock.yaml
+      - name: 准备 Node.js 和 pnpm
+        run: |
+          set -euo pipefail
+          tools=$(mktemp -d)
+          npm install --prefix "$tools" --no-save --no-package-lock --ignore-scripts --no-audit --no-fund \
+            "node-linux-$(node -p process.arch)@22.23.5" pnpm@9.15.9
+          echo "$tools/node_modules/.bin" >> "$GITHUB_PATH"
 
       - name: 安装依赖
-        run: pnpm install --frozen-lockfile
+        working-directory: web
+        run: |
+          set -euo pipefail
+          node --version
+          pnpm --version
+          test "$(node --version)" = v22.23.5
+          test "$(pnpm --version)" = 9.15.9
+          pnpm install --frozen-lockfile
 
       - name: typecheck
+        working-directory: web
         run: pnpm run typecheck
 
       - name: test
+        working-directory: web
         run: pnpm test
+
+      - name: Web 依赖声明与锁文件未被改写
+        run: git diff --exit-code HEAD -- web/package.json web/pnpm-lock.yaml
