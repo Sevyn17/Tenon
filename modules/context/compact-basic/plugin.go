@@ -6,6 +6,7 @@ package compactbasic
 import (
 	"github.com/Sevyn17/tenon/runtime/assemble"
 	"github.com/Sevyn17/tenon/runtime/component"
+	"github.com/Sevyn17/tenon/runtime/store"
 )
 
 // PointBeforeCompact 登记 BeforeCompact，返回错误即拒绝本次压缩。
@@ -47,6 +48,7 @@ func (p *compactPlugin) Setup(cx *component.Registrar) error {
 		return err
 	}
 	c := &Compactor{Auto: cfg.Auto, Headroom: cfg.Headroom, KeepRatio: cfg.KeepRatio}
+	component.RegisterAt(cx, assemble.OnSessionDelete, "compact-basic", store.Cleaner(c.ForgetSession))
 	p.c, p.m, p.model, p.seenAt = c, m, cfg.Model, m.Model
 	bind(c, m, cfg.Model)
 	items := cx.PointItems(PointBeforeCompact)

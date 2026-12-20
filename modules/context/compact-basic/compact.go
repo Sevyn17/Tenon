@@ -60,9 +60,10 @@ type Compactor struct {
 
 	// 次级阈值已触发过的会话（docs/98 6.2 第 14 条）：同一阈值只触发一次，
 	// 条目数与字节都回落到阈值及以下（压缩生效后）才重新武装。fired 由 mu 保护。
-	mu       sync.Mutex
-	fired    map[string]bool
-	inFlight map[string]bool
+	mu           sync.Mutex
+	fired        map[string]bool
+	inFlight     map[string]uint64
+	nextFlightID uint64
 }
 
 // Threshold floor(min(W×0.8, W−O−B))；Window 未知返回 0。
@@ -101,31 +102,38 @@ func Estimate(req session.Request) int {
 // secondaryDue 次级阈值是否该触发（docs/98 6.2 第 14 条）：仍会进入请求的条目数或累计字节超过阈值，
 // 且处在两个回合之间（当前回合还没有模型回复），且本会话这一轮越线还没触发过。
 // 成功形成压缩视图后记下；条目数与字节都回落到阈值及以下（压缩生效后）才重新武装。
-func (c *Compactor) secondaryDue(sessionID string, core *session.Core) (reserved, busy bool) {
+func (c *Compactor) secondaryDue(sessionID string, core *session.Core) (reservation uint64, busy bool) {
 	snap := core.Snapshot()
 	n, size := liveLoad(core, snap.Header.CompactionBase)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.inFlight[sessionID] {
-		return false, true
+	if c.inFlight[sessionID] != 0 {
+		return 0, true
 	}
 	if n <= DefaultMaxEntries && size <= DefaultMaxBytes {
 		delete(c.fired, sessionID)
-		return false, false
+		return 0, false
 	}
 	if c.fired[sessionID] || !betweenTurns(core, snap.Header.Turn) {
-		return false, false
+		return 0, false
 	}
 	if c.inFlight == nil {
-		c.inFlight = map[string]bool{}
+		c.inFlight = map[string]uint64{}
 	}
-	c.inFlight[sessionID] = true
-	return true, false
+	c.nextFlightID++
+	if c.nextFlightID == 0 {
+		c.nextFlightID++
+	}
+	c.inFlight[sessionID] = c.nextFlightID
+	return c.nextFlightID, false
 }
 
-func (c *Compactor) finishSecondary(sessionID string, success bool) {
+func (c *Compactor) finishSecondary(sessionID string, reservation uint64, success bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if reservation == 0 || c.inFlight[sessionID] != reservation {
+		return
+	}
 	delete(c.inFlight, sessionID)
 	if !success {
 		return
@@ -134,6 +142,14 @@ func (c *Compactor) finishSecondary(sessionID string, success bool) {
 		c.fired = map[string]bool{}
 	}
 	c.fired[sessionID] = true
+}
+
+func (c *Compactor) ForgetSession(_ context.Context, sessionID string) error {
+	c.mu.Lock()
+	delete(c.fired, sessionID)
+	delete(c.inFlight, sessionID)
+	c.mu.Unlock()
+	return nil
 }
 
 // liveLoad 仍会进入请求的条目数与累计字节（条目体的 JSON 字节数，与 entryTokens 同一口径）：
@@ -176,12 +192,12 @@ func (c *Compactor) Plan(ctx context.Context, sessionID string, core *session.Co
 		if !c.Auto || c.Threshold() == 0 {
 			return nil, nil, nil
 		}
-		reserved, busy := c.secondaryDue(sessionID, core)
+		reservation, busy := c.secondaryDue(sessionID, core)
 		if busy {
 			return nil, nil, nil
 		}
-		if reserved {
-			defer func() { c.finishSecondary(sessionID, view != nil && err == nil) }()
+		if reservation != 0 {
+			defer func() { c.finishSecondary(sessionID, reservation, view != nil && err == nil) }()
 		} else {
 			req, err := session.BuildRequest(core.Context())
 			if err != nil {

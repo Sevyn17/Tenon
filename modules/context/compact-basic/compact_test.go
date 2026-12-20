@@ -5,11 +5,75 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 
 	"github.com/Sevyn17/tenon/runtime/session"
 )
+
+func TestForgetSessionDoesNotClearNewReservation(t *testing.T) {
+	core := turnsText(t, 2501, strings.Repeat("内容", 100))
+	ask(t, core)
+	oldStarted := make(chan struct{})
+	newStarted := make(chan struct{})
+	releaseOld := make(chan struct{})
+	releaseNew := make(chan struct{})
+	var calls atomic.Int32
+	compactor := &Compactor{Auto: true, Window: 4_000_000, MaxOutput: 390_000, Summarize: func(context.Context, session.Request) (string, error) {
+		switch calls.Add(1) {
+		case 1:
+			close(oldStarted)
+			<-releaseOld
+		case 2:
+			close(newStarted)
+			<-releaseNew
+		default:
+			return "", errors.New("unexpected summary call")
+		}
+		return "摘要", nil
+	}}
+	oldDone := make(chan error, 1)
+	go func() {
+		_, _, err := compactor.Plan(context.Background(), "session", core, false)
+		oldDone <- err
+	}()
+	<-oldStarted
+	if err := compactor.ForgetSession(context.Background(), "session"); err != nil {
+		t.Fatal(err)
+	}
+	newDone := make(chan error, 1)
+	go func() {
+		_, _, err := compactor.Plan(context.Background(), "session", core, false)
+		newDone <- err
+	}()
+	<-newStarted
+	compactor.mu.Lock()
+	newReservation := compactor.inFlight["session"]
+	compactor.mu.Unlock()
+	if newReservation == 0 {
+		t.Fatal("new session should hold a reservation")
+	}
+	close(releaseOld)
+	if err := <-oldDone; err != nil {
+		t.Fatal(err)
+	}
+	compactor.mu.Lock()
+	if compactor.inFlight["session"] != newReservation || compactor.fired["session"] {
+		compactor.mu.Unlock()
+		t.Fatal("stale completion must preserve the new reservation without marking it fired")
+	}
+	compactor.mu.Unlock()
+	close(releaseNew)
+	if err := <-newDone; err != nil {
+		t.Fatal(err)
+	}
+	compactor.mu.Lock()
+	defer compactor.mu.Unlock()
+	if compactor.inFlight["session"] != 0 || !compactor.fired["session"] {
+		t.Fatal("current completion should finish and mark the session fired")
+	}
+}
 
 func txt(s string) session.Content { return session.Content{session.NewTextPart(s)} }
 
