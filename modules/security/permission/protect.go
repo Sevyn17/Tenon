@@ -18,6 +18,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/Sevyn17/tenon/pkg/wsfs"
 )
 
 // protectedHit 本次调用是否触及受保护目录；返回命中的目录。
@@ -39,11 +41,25 @@ func (p Policy) protectedHit(args json.RawMessage) (string, bool) {
 			}
 			path = filepath.Join(base, path)
 		}
-		path = normPath(filepath.Clean(path))
-		for _, d := range p.Protected {
-			nd := normPath(filepath.Clean(d))
-			if nd != "" && (path == nd || strings.HasPrefix(path, nd+"/")) {
-				return d, true
+		path, err := filepath.Abs(path)
+		if err != nil {
+			return "路径无法安全解析", true
+		}
+		real, err := wsfs.RealPath(path)
+		if err != nil {
+			return "路径无法安全解析", true
+		}
+		for _, dir := range p.Protected {
+			if dir == "" {
+				continue
+			}
+			clean, err := filepath.Abs(dir)
+			if err != nil || wsfs.Within(clean, path) {
+				return dir, true
+			}
+			resolved, err := wsfs.RealPath(clean)
+			if err != nil || wsfs.Within(resolved, real) {
+				return dir, true
 			}
 		}
 	}

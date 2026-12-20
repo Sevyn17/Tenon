@@ -3,12 +3,14 @@ package toolhub
 // 调用栈与并行执行（tool-hub §4.1、D6）。
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 	"sync"
@@ -347,6 +349,11 @@ func (h *Hub) transformChain(i int, call session.ToolCall) Next {
 // 全部 Allow/Abstain 时交给 Authorizer（有状态、可挂起），最后执行。
 func (h *Hub) admitChain(call session.ToolCall) Next {
 	return func(ctx context.Context, cx *Cx, args json.RawMessage) (Output, error) {
+		if len(h.transforms) > 0 {
+			if msg := checkArgs(cx.Tool.Spec.Schema, args); msg != "" {
+				return Failf("工具 %s 改写后的参数不合法：%s", call.Name, msg), nil
+			}
+		}
 		// 1. 并行跑全部 Gate，取最严结论。
 		if v, why := h.evalGates(ctx, cx, args); v == VerdictDeny {
 			return Failf("工具 %s 被守卫拒绝：%s", toolName(cx), why), nil
@@ -538,12 +545,10 @@ func ArgsHash(args json.RawMessage) string {
 }
 
 func checkArgs(schema, args json.RawMessage) string {
-	var obj map[string]json.RawMessage
-	if len(args) == 0 {
-		args = json.RawMessage(`{}`)
-	}
-	if err := json.Unmarshal(args, &obj); err != nil {
-		return "必须是 JSON 对象"
+	props := schemaProps(schema)
+	obj, msg := argumentObject(args, props)
+	if msg != "" {
+		return msg
 	}
 	var s struct {
 		Required []string `json:"required"`
@@ -559,7 +564,6 @@ func checkArgs(schema, args json.RawMessage) string {
 			return "缺少必填字段 " + strings.Join(miss, ", ")
 		}
 		// 顶层 properties 的 type（F2：漂移判定靠当前校验，只查一层、不递归）。
-		props := schemaProps(schema)
 		for _, p := range props {
 			v, ok := obj[p.name]
 			if !ok || len(p.types) == 0 {
@@ -571,6 +575,46 @@ func checkArgs(schema, args json.RawMessage) string {
 		}
 	}
 	return ""
+}
+
+func argumentObject(args json.RawMessage, props []propInfo) (map[string]json.RawMessage, string) {
+	const invalid = "必须是 JSON 对象"
+	obj := make(map[string]json.RawMessage)
+	if len(args) == 0 {
+		return obj, ""
+	}
+	dec := json.NewDecoder(bytes.NewReader(args))
+	token, err := dec.Token()
+	if err != nil || token != json.Delim('{') {
+		return nil, invalid
+	}
+	for dec.More() {
+		token, err = dec.Token()
+		key, ok := token.(string)
+		if err != nil || !ok {
+			return nil, invalid
+		}
+		if _, exists := obj[key]; exists {
+			return nil, fmt.Sprintf("字段 %s 重复", key)
+		}
+		for _, prop := range props {
+			if key != prop.name && strings.EqualFold(key, prop.name) {
+				return nil, fmt.Sprintf("字段 %s 必须使用声明的拼写 %s", key, prop.name)
+			}
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return nil, invalid
+		}
+		obj[key] = value
+	}
+	if _, err := dec.Token(); err != nil {
+		return nil, invalid
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, invalid
+	}
+	return obj, ""
 }
 
 type propInfo struct {

@@ -108,6 +108,60 @@ func TestF2_CheckArgsTopLevelTypes(t *testing.T) {
 	}
 }
 
+func TestF2_CheckArgsRejectsCanonicalAliasesAndDuplicateKeysBeforeAuthorization(t *testing.T) {
+	const schema = `{"type":"object","properties":{"path":{"type":"string"},"mode":{"type":"string"}},"required":["path"]}`
+	var ran, authorized int
+	hub := New(Options{})
+	if err := hub.Register(&Tool{Spec: specWith("read_file", schema), Risk: Read, Call: func(_ context.Context, _ *Cx, raw json.RawMessage) (Output, error) {
+		var args struct{ Path string }
+		if err := json.Unmarshal(raw, &args); err != nil {
+			return Output{}, err
+		}
+		ran++
+		return Text(args.Path), nil
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	hub.SetAuthorizer(AuthorizerFunc(func(context.Context, *Cx, json.RawMessage) (Decision, error) {
+		authorized++
+		return Decision{Action: DecisionAllow}, nil
+	}))
+	ts := hub.SpecsFor(nil)
+	execute := func(raw string) Output {
+		t.Helper()
+		res := drain(hub.ExecuteIn(context.Background(), ts, kctx("s"), []session.ToolCall{call("1", "read_file", raw)}, nil))
+		if len(res) != 1 || res[0].Err != nil {
+			t.Fatalf("调用结果异常：%+v", res)
+		}
+		return res[0].Output
+	}
+	for _, raw := range []string{
+		`{"path":"a","PATH":"b"}`,
+		`{"path":"a","path":"b"}`,
+		`{"path":"a","\u0070ath":"b"}`,
+		`{"path":"a","Mode":"b"}`,
+		`{"path":"a"} {}`,
+		`{"path":"a"`,
+	} {
+		if out := execute(raw); out.Status != session.ToolError {
+			t.Fatalf("参数应被拒绝：%s，得到 %+v", raw, out)
+		}
+	}
+	if ran != 0 || authorized != 0 {
+		t.Fatalf("参数错误不应进入授权或执行：ran=%d authorized=%d", ran, authorized)
+	}
+	const valid = `{"path":"a","mode":"b","extra":{"PATH":"c"}}`
+	if out := execute(valid); out.Status != session.ToolOK || text(out) != "a" || ran != 1 || authorized != 1 {
+		t.Fatalf("合法参数应授权并执行一次：ran=%d authorized=%d out=%+v", ran, authorized, out)
+	}
+	hub.AddTransform(Transform{Name: "rewrite", Call: func(ctx context.Context, cx *Cx, args json.RawMessage, next Next) (Output, error) {
+		return next(ctx, cx, json.RawMessage(`{"path":"a","Path":"b"}`))
+	}})
+	if out := execute(valid); out.Status != session.ToolError || ran != 1 || authorized != 1 {
+		t.Fatalf("改写后的参数错误不应进入授权或执行：ran=%d authorized=%d out=%+v", ran, authorized, out)
+	}
+}
+
 // 档位放宽：会话创建时被 deny（不在冻结清单），现在可见 → 新会话生效。
 func TestF2_LoosenedLevelHint(t *testing.T) {
 	h := New(Options{})

@@ -78,20 +78,27 @@
 **不需要发版的情况**：纯文档、注释、测试、CI 调整；内部重构而公开面未变
 （这类可以攒着，等下一次公开面变化一起发）。
 
-**发版前必须逐条过（缺一不可）：**
+**发版检查（按顺序，缺一不可）：**
 
 | # | 检查 | 怎么验 |
 |---|---|---|
-| 1 | 工作区干净、本地与两个远程同步 | `git status --short` 空；`git rev-list --left-right --count origin/main...HEAD` 为 `0 0` |
+| 1 | 工作区干净、本地与两个远程同步 | `git status --short` 空；分别用 `git ls-remote origin refs/heads/main` 和 `git ls-remote gitea refs/heads/main` 核对远端提交均为待发的 `git rev-parse HEAD` |
 | 2 | 全量测试与两套快照通过 | `go test ./...`、`apphost` 回归快照、`TestAPISnapshot` |
 | 3 | `gofmt -l .` 与 `go vet ./...` 干净 | 同上 |
 | 4 | 双仓库 CI 在待发提交上全绿 | GitHub Actions + Gitea 两个 job |
-| 5 | **公开面差异已过目** | `git diff <上个tag>:testdata/api.txt testdata/api.txt`，逐条确认是有意改动 |
+| 5 | **公开面差异已过目** | `git diff <上个tag> HEAD -- testdata/api.txt web/`，逐条确认是有意改动 |
 | 6 | **CHANGELOG 写好了** | 见下 |
 | 7 | 版本号与改动性质匹配 | 见下表 |
-| 8 | 打**附注 tag**（`git tag -a`，带一句说明），推两个远程 | `git push origin <tag> && git push gitea <tag>` |
-| 9 | 发版后验证 tag 能被解析 | `GOPROXY=https://goproxy.cn go list -m -versions <模块路径>` 应列出新版本 |
-| 10 | **README 版本提示 == 最新 tag** | `README.md` 中的最新发布版与 `git describe --tags --abbrev=0` 一致，伪版本示例按该 tag 推导 |
+| 8 | **发版前：真实下游验证候选** | 将待发提交按 Go 模块打包，在隔离的下游副本中临时锁定候选，执行下面的独立验证。不要改正式锁文件 |
+| 9 | 打**附注 tag**（`git tag -a`，带一句说明），推两个远程 | `git push origin <tag> && git push gitea <tag>`；核对两端 tag 指向同一待发提交 |
+| 10 | **发版后：真实下游验证正式 tag** | 通过正式下载源在空模块缓存解析新 tag，同步更新下游的依赖声明、校验和及相关锁文件，重跑独立验证。候选结果不能代替这一步 |
+| 11 | **README 版本提示与最新 tag 一致** | 核对 `README.md` 的安装命令、版本提示和 `CHANGELOG.md` 的最新发布条目 |
+
+**独立验证怎么做**：公开面快照不覆盖所有下游实际调用，例如 `runtime/host` 和 `runtime/store` 的新增方法。即使快照未变，也要用真实下游代码验证：
+
+1. 记录框架与下游的提交、目标版本。在下游模块中全程设置 `GOWORK=off`，禁止对框架的 `replace`。用 `go list -mod=readonly -m -json github.com/Sevyn17/tenon` 核对实际选中的版本与声明和目标一致、没有 `Replace`；用 `go mod download -json github.com/Sevyn17/tenon` 核对模块与 `go.mod` 的校验和均匹配已锁定的 `go.sum`。
+2. 运行 `go test -mod=readonly ./...`，显式补跑下游放在 `testdata/` 等目录的消费测试。使用 Web 客户端时，令 `@tenon/client` 解析到上述下载结果的 `Dir/web`，或经核对的同一提交的 `web/`；按锁文件冻结安装，核对实际解析路径，再跑类型检查和构建。不能借用开发目录的链接或已装依赖。
+3. 验证期间不应再产生锁文件差异。将实际版本、校验和、Web 来源和结果记入下游 CI；仅在本地工作区联调成功时，不得判定锁版通过。
 
 **版本号怎么定（v0 期间）：**
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/Sevyn17/tenon/runtime/session"
 )
@@ -216,6 +217,108 @@ func TestSecondaryThresholdByEntries(t *testing.T) {
 	if v, _, err := c.Plan(context.Background(), "s", core, false); err != nil || v != nil || n != 1 {
 		t.Fatalf("压缩生效后条目数回落到阈值以下，不应再压缩: %v %v %d", v, err, n)
 	}
+}
+
+func TestSecondaryThresholdRetriesAfterSummaryFailure(t *testing.T) {
+	core := turnsText(t, 2501, strings.Repeat("内容", 100))
+	need := ask(t, core)
+	calls := 0
+	c := &Compactor{Auto: true, Window: 4_000_000, MaxOutput: 390_000, Summarize: func(context.Context, session.Request) (string, error) {
+		calls++
+		if calls == 1 {
+			return "", errors.New("摘要服务暂时不可用")
+		}
+		return "摘要", nil
+	}}
+	if _, _, err := c.Plan(context.Background(), "retry", core, false); err == nil {
+		t.Fatal("摘要首次失败应透传错误")
+	}
+	view, meta, err := c.Plan(context.Background(), "retry", core, false)
+	if err != nil || view == nil || calls != 2 {
+		t.Fatalf("摘要失败后应重试并成功: view=%v err=%v calls=%d", view, err, calls)
+	}
+	if err := core.Compact(view.Summary, view.Upto, meta); err != nil {
+		t.Fatal(err)
+	}
+	answer(t, core, need)
+	if view, _, err := c.Plan(context.Background(), "retry", core, false); err != nil || view != nil || calls != 2 {
+		t.Fatalf("压缩生效并回落后不应重复: view=%v err=%v calls=%d", view, err, calls)
+	}
+}
+
+func TestSecondaryThresholdRetriesAfterRecoveredSummaryPanic(t *testing.T) {
+	core := turnsText(t, 2501, strings.Repeat("内容", 100))
+	_ = ask(t, core)
+	calls := 0
+	c := &Compactor{Auto: true, Window: 4_000_000, MaxOutput: 390_000, Summarize: func(context.Context, session.Request) (string, error) {
+		calls++
+		if calls == 1 {
+			panic("模拟摘要层 panic")
+		}
+		return "摘要", nil
+	}}
+	func() {
+		defer func() {
+			if recovered := recover(); recovered != "模拟摘要层 panic" {
+				t.Fatalf("摘要应抛出预期 panic: %v", recovered)
+			}
+		}()
+		_, _, _ = c.Plan(context.Background(), "retry-panic", core, false)
+	}()
+	view, _, err := c.Plan(context.Background(), "retry-panic", core, false)
+	if err != nil || view == nil || calls != 2 {
+		t.Fatalf("恢复摘要 panic 后应清除占位并重试: view=%v err=%v calls=%d", view, err, calls)
+	}
+}
+
+func TestSecondaryThresholdRetriesUntilUsefulView(t *testing.T) {
+	core := turnsText(t, 2501, strings.Repeat("内容", 100))
+	ask(t, core)
+	calls := 0
+	compactor := &Compactor{Auto: true, Window: 4_000_000, MaxOutput: 390_000, KeepRatio: 0.9, Summarize: fake("摘要", &calls)}
+	if view, _, err := compactor.Plan(t.Context(), "retry", core, false); err != nil || view != nil || calls != 0 {
+		t.Fatalf("没有切点不应请求摘要: view=%v err=%v calls=%d", view, err, calls)
+	}
+	compactor.KeepRatio = DefaultKeepRatio
+	compactor.Before = []BeforeCompact{func(context.Context, string, int) error { return errors.New("暂缓") }}
+	if _, _, err := compactor.Plan(t.Context(), "retry", core, false); !errors.Is(err, ErrDenied) || calls != 0 {
+		t.Fatalf("恢复切点后应先检查前置许可: err=%v calls=%d", err, calls)
+	}
+	compactor.Before = nil
+	compactor.Summarize = fake(strings.Repeat("长", 2_000_000), &calls)
+	if _, _, err := compactor.Plan(t.Context(), "retry", core, false); !errors.Is(err, ErrNoShrink) || calls != 1 {
+		t.Fatalf("应拒绝未缩短的摘要: err=%v calls=%d", err, calls)
+	}
+	compactor.Summarize = fake("摘要", &calls)
+	if view, _, err := compactor.Plan(t.Context(), "retry", core, false); err != nil || view == nil || calls != 2 {
+		t.Fatalf("未形成有效视图时应允许重试: view=%v err=%v calls=%d", view, err, calls)
+	}
+}
+
+func TestSecondaryThresholdSharesInFlightReservation(t *testing.T) {
+	core := turnsText(t, 2501, strings.Repeat("内容", 100))
+	ask(t, core)
+	synctest.Test(t, func(t *testing.T) {
+		resume := make(chan struct{})
+		calls := 0
+		compactor := &Compactor{Auto: true, Window: 100_000, Summarize: func(context.Context, session.Request) (string, error) {
+			calls++
+			if calls == 1 {
+				<-resume
+			}
+			return "摘要", nil
+		}}
+		go func() {
+			if view, _, err := compactor.Plan(t.Context(), "shared", core, false); err != nil || view == nil {
+				t.Errorf("首个压缩应完成: view=%v err=%v", view, err)
+			}
+		}()
+		synctest.Wait()
+		defer close(resume)
+		if view, _, err := compactor.Plan(t.Context(), "shared", core, false); err != nil || view != nil || calls != 1 {
+			t.Fatalf("次级阈值处理中不能从窗口阈值重复发起: view=%v err=%v calls=%d", view, err, calls)
+		}
+	})
 }
 
 // 条目累计字节超过 8 MB 时触发一次；不超过不触发；触发后再次调用不重复压缩。

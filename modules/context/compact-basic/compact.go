@@ -60,8 +60,9 @@ type Compactor struct {
 
 	// 次级阈值已触发过的会话（docs/98 6.2 第 14 条）：同一阈值只触发一次，
 	// 条目数与字节都回落到阈值及以下（压缩生效后）才重新武装。fired 由 mu 保护。
-	mu    sync.Mutex
-	fired map[string]bool
+	mu       sync.Mutex
+	fired    map[string]bool
+	inFlight map[string]bool
 }
 
 // Threshold floor(min(W×0.8, W−O−B))；Window 未知返回 0。
@@ -99,24 +100,40 @@ func Estimate(req session.Request) int {
 
 // secondaryDue 次级阈值是否该触发（docs/98 6.2 第 14 条）：仍会进入请求的条目数或累计字节超过阈值，
 // 且处在两个回合之间（当前回合还没有模型回复），且本会话这一轮越线还没触发过。
-// 触发即记下；条目数与字节都回落到阈值及以下（压缩生效后）才重新武装。
-func (c *Compactor) secondaryDue(sessionID string, core *session.Core) bool {
+// 成功形成压缩视图后记下；条目数与字节都回落到阈值及以下（压缩生效后）才重新武装。
+func (c *Compactor) secondaryDue(sessionID string, core *session.Core) (reserved, busy bool) {
 	snap := core.Snapshot()
 	n, size := liveLoad(core, snap.Header.CompactionBase)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.inFlight[sessionID] {
+		return false, true
+	}
 	if n <= DefaultMaxEntries && size <= DefaultMaxBytes {
 		delete(c.fired, sessionID)
-		return false
+		return false, false
 	}
 	if c.fired[sessionID] || !betweenTurns(core, snap.Header.Turn) {
-		return false
+		return false, false
+	}
+	if c.inFlight == nil {
+		c.inFlight = map[string]bool{}
+	}
+	c.inFlight[sessionID] = true
+	return true, false
+}
+
+func (c *Compactor) finishSecondary(sessionID string, success bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.inFlight, sessionID)
+	if !success {
+		return
 	}
 	if c.fired == nil {
 		c.fired = map[string]bool{}
 	}
 	c.fired[sessionID] = true
-	return true
 }
 
 // liveLoad 仍会进入请求的条目数与累计字节（条目体的 JSON 字节数，与 entryTokens 同一口径）：
@@ -154,12 +171,18 @@ func betweenTurns(core *session.Core, turn *session.TurnInfo) bool {
 // force：上下文超限后的强制压缩（忽略阈值与 Auto）。
 // 自动压缩两条触发条件：按窗口的阈值（原有）与按条数 / 字节的次级阈值（docs/98 6.2 第 14 条）；
 // 手动压缩（force）与自动压缩走同一条路径：Plan → CutPoint → At。
-func (c *Compactor) Plan(ctx context.Context, sessionID string, core *session.Core, force bool) (*reqlog.CompactionView, map[string]any, error) {
+func (c *Compactor) Plan(ctx context.Context, sessionID string, core *session.Core, force bool) (view *reqlog.CompactionView, meta map[string]any, err error) {
 	if !force {
 		if !c.Auto || c.Threshold() == 0 {
 			return nil, nil, nil
 		}
-		if !c.secondaryDue(sessionID, core) {
+		reserved, busy := c.secondaryDue(sessionID, core)
+		if busy {
+			return nil, nil, nil
+		}
+		if reserved {
+			defer func() { c.finishSecondary(sessionID, view != nil && err == nil) }()
+		} else {
 			req, err := session.BuildRequest(core.Context())
 			if err != nil {
 				return nil, nil, err

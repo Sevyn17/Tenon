@@ -3,14 +3,13 @@
 Go 智能体框架。运行时（`runtime/`）只提供机制：会话、信封、检查点、崩溃恢复、守卫；工具、权限、沙箱、提示词等能力由标准模块（`modules/`）的组件提供，应用经 SDK（根包 `tenon`）装配。
 
 ```bash
-go get github.com/Sevyn17/tenon
+go get github.com/Sevyn17/tenon@v0.7.3
 ```
 
-> **版本提示**：最新发布版是 `v0.7.0`（2026-12-04）。历史版本 `v0.3.0` 删除了框架自带的
-> SQLite 实现，持久化存储由产品提供，当前最新版仍沿用这一边界；`go get` 不带版本号会拿到最新发布版。
-> 需要 `main` 上尚未发版的内容时用 `go get github.com/Sevyn17/tenon@main`，会解析成伪版本
-> （形如 `v0.7.1-0.<时间>-<hash>`——伪版本号按上一个 tag 推，**不代表下一个正式版是
-> v0.7.1**）。变更见 [CHANGELOG](<CHANGELOG.md>)。
+> **版本提示**：最新发布版是 `v0.7.3`（2026-12-12）。从 `v0.3.0` 起，框架不再自带 SQLite 实现，持久化存储由产品提供。
+> [CHANGELOG](<CHANGELOG.md>) 的「未发布」部分不在该版本中。正式接入请锁定已发布的 tag，
+> 前端协议客户端 `@tenon/client` 也取自同一 tag 的 `web/`。本地联调通过不代表锁定版本可用，
+> 验证步骤见 [SDK 接口 7.4.1](<docs/01 - 设计文档/框架设计/07 - SDK 接口.md>)。
 
 ```go
 import (
@@ -49,7 +48,7 @@ app, err := tenon.New(std.Default(),
 | [adapters/](adapters/) | 插件能力 → 协议接口的适配器（模型列表、权限档位、建议追问、自动标题） |
 | [transport/](transport/) | 协议载体：`web`（HTTP + WebSocket 服务）、`bind`（桌面壳进程内绑定） |
 | [tenontest/](tenontest/) | 应用端到端测试套件：内存存储 + 脚本模型 + 断言 |
-| [web/](web/) | 参考前端 `@tenon/web`：client（协议客户端）/ ui（设计系统）/ shell（工作台） |
+| [web/](web/) | 协议客户端 `@tenon/client`；界面由应用实现 |
 | [examples/](examples/) | 上手文档的可运行对应物，CI 里编译并跑 |
 | [docs/](docs/00%20-%20索引.md) | 按阶段分目录：设计文档、开发管理、上手指南、调研报告 |
 
@@ -66,7 +65,7 @@ app, err := tenon.New(std.Default(),
 | [计划](<docs/02 - 开发管理/01 - 开发计划.md>) | 开发计划、进度与决策日志 |
 | [03 - 约束清单](<docs/01 - 设计文档/03 - 约束清单.md>) | 内核与插件的分界原则、所有限制和可调参数 |
 | [06 - 应用协议契约](<docs/01 - 设计文档/06 - 应用协议契约.md>) | 前端与服务端之间的协议 |
-| [web/](web/) | 前端：协议客户端、hooks、组件、工作台 |
+| [web/](web/) | 前端协议客户端 |
 
 ## 检查
 

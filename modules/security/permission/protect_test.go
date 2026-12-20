@@ -1,8 +1,12 @@
 package permission
 
 import (
+	"context"
 	"encoding/json"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/Sevyn17/tenon/runtime/session"
@@ -43,6 +47,40 @@ func TestProtectedDirs(t *testing.T) {
 		d := p.Decide(cx(c.tool), json.RawMessage(c.args))
 		if (d.Action == Deny) != c.deny {
 			t.Errorf("%s：得到 %s（%s）", c.name, d.Action, d.Reason)
+		}
+	}
+}
+
+func TestProtectedDirectoryLinks(t *testing.T) {
+	root, home := t.TempDir(), t.TempDir()
+	link := filepath.Join(root, "alias")
+	if runtime.GOOS == "windows" {
+		if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, home).CombinedOutput(); err != nil {
+			t.Skipf("建不了 junction：%v %s", err, out)
+		}
+	} else if err := os.Symlink(home, link); err != nil {
+		t.Skipf("建不了符号链接：%v", err)
+	}
+	for _, test := range []struct {
+		tool, protected, path string
+		want                  toolhub.DecisionAction
+	}{
+		{"list_dir", home, "alias", toolhub.DecisionDeny},
+		{"read_file", home, filepath.Join(link, "sessions.db"), toolhub.DecisionDeny},
+		{"write_file", home, filepath.Join("alias", "new", "config.toml"), toolhub.DecisionDeny},
+		{"read_file", link, filepath.Join(home, "config.toml"), toolhub.DecisionDeny},
+		{"read_file", home, filepath.Join("alias-old", "data"), toolhub.DecisionAllow},
+	} {
+		policy := Policy{Mode: Full, Root: root, Protected: []string{test.protected}, Rules: []Rule{{Tool: "*", Action: Allow}}}
+		auth := Authorizer(func(string) Policy { return policy })
+		cx := &toolhub.Cx{Tool: &toolhub.Tool{Spec: session.ToolSpec{Name: test.tool}}, Approved: true}
+		args, err := json.Marshal(map[string]string{"path": test.path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		decision, err := auth.Authorize(context.Background(), cx, args)
+		if err != nil || decision.Action != test.want {
+			t.Errorf("%s %s：得到 %+v，期望 %v，错误 %v", test.tool, test.path, decision, test.want, err)
 		}
 	}
 }
