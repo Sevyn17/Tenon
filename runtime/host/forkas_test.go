@@ -198,3 +198,94 @@ func TestForkAsRebuildsConfigForNewDefinition(t *testing.T) {
 	}
 	_ = time.Second
 }
+
+func TestForkRejectsUptoBeyondLogAndDoesNotCreateDestination(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t, nil, &fakeModel{})
+	if _, err := r.h.CreateIn(ctx, "src", "", "wa", nil); err != nil {
+		t.Fatal(err)
+	}
+	l, err := r.db.Load(ctx, "src", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upto := l.Snapshot.Header.LogLen + 1
+	for _, name := range []string{"fork-if", "fork-as"} {
+		var err error
+		if name == "fork-if" {
+			_, err = r.h.ForkIf(ctx, "src", name, upto, "side", nil)
+		} else {
+			_, err = r.h.ForkAs(ctx, "src", name, "reviewer", upto, "side")
+		}
+		if !errors.Is(err, session.ErrBadRewind) {
+			t.Fatalf("%s: 越过日志末尾应返回 ErrBadRewind: %v", name, err)
+		}
+		if ok, checkErr := r.db.Exists(ctx, name); checkErr != nil || ok {
+			t.Fatalf("%s: 边界校验失败不应创建目标: ok=%v err=%v", name, ok, checkErr)
+		}
+	}
+}
+
+func TestForkOpenFailureRetainsDestinationAndCanRetry(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t, nil, &fakeModel{})
+	if _, err := r.h.CreateIn(ctx, "src", "", "wa", nil); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := errors.New("恢复前的打开失败")
+	r.h.Hooks.OnRestore = func(id string) error {
+		if id == "dst" {
+			return sentinel
+		}
+		return nil
+	}
+	_, err := r.h.Fork(ctx, "src", "dst", -1, "side")
+	if !errors.Is(err, ErrForkOpen) || !errors.Is(err, sentinel) {
+		t.Fatalf("应保留底层打开错误并标记 ErrForkOpen: %v", err)
+	}
+	if ok, checkErr := r.db.Exists(ctx, "dst"); checkErr != nil || !ok {
+		t.Fatalf("打开失败后目标会话应保留: ok=%v err=%v", ok, checkErr)
+	}
+	r.h.Hooks.OnRestore = nil
+	hd, err := r.h.OpenExisting(ctx, "dst")
+	if err != nil {
+		t.Fatalf("清除原因后应可用 OpenExisting 重试: %v", err)
+	}
+	if hd.ID() != "dst" {
+		t.Fatalf("重试打开的会话 id = %q", hd.ID())
+	}
+	r.h.Hooks.OnRestore = func(id string) error {
+		if id == "dst-as" {
+			return sentinel
+		}
+		return nil
+	}
+	_, err = r.h.ForkAs(ctx, "src", "dst-as", "reviewer", -1, "side")
+	if !errors.Is(err, ErrForkOpen) || !errors.Is(err, sentinel) {
+		t.Fatalf("ForkAs 应保留底层打开错误并标记 ErrForkOpen: %v", err)
+	}
+	if ok, checkErr := r.db.Exists(ctx, "dst-as"); checkErr != nil || !ok {
+		t.Fatalf("ForkAs 打开失败后目标会话应保留: ok=%v err=%v", ok, checkErr)
+	}
+}
+
+func TestForkOnCreateReceivesSource(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t, nil, &fakeModel{})
+	if _, err := r.h.CreateIn(ctx, "src", "", "wa", nil); err != nil {
+		t.Fatal(err)
+	}
+	var got Origin
+	r.h.Hooks.OnCreate = func(id string, origin Origin) error {
+		if id == "dst" {
+			got = origin
+		}
+		return nil
+	}
+	if _, err := r.h.Fork(ctx, "src", "dst", -1, "side"); err != nil {
+		t.Fatal(err)
+	}
+	if got.Kind != "side" || got.From != "src" {
+		t.Fatalf("OnCreate 应收到分叉来源: %+v", got)
+	}
+}
