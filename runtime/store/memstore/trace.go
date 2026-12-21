@@ -74,7 +74,11 @@ func (s *Store) Prune(ctx context.Context, before time.Time) (int, error) {
 	}
 	s.traces = kt
 	// 会话事件按保留期清理（06 10.12 Q3），清掉的最大游标记进 eventFloor（与 sqlite 的 event_floor 一致）。
-	for _, x := range s.sessions {
+	for id, current := range s.sessions {
+		if len(current.events) == 0 {
+			continue
+		}
+		x := s.writable(id)
 		ke := x.events[:0]
 		for _, ev := range x.events {
 			if ev.at < cut {

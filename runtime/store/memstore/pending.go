@@ -8,6 +8,11 @@ import (
 	"github.com/Sevyn17/tenon/runtime/store"
 )
 
+func clonePending(pending store.Pending) store.Pending {
+	pending.Payload = cloneRaw(pending.Payload)
+	return pending
+}
+
 // IssueCorr 登记一条待回复（11 11.2 待回复表 / 13 13.3 D3）。
 func (s *Store) IssueCorr(ctx context.Context, p store.Pending) error {
 	if p.Corr == "" || p.SessionID == "" {
@@ -21,7 +26,7 @@ func (s *Store) IssueCorr(ctx context.Context, p store.Pending) error {
 		return fmt.Errorf("memstore: corr %s 已登记", p.Corr)
 	}
 	p.CreatedAt = s.now()
-	s.pending[p.Corr] = p
+	s.pending[p.Corr] = clonePending(p)
 	return nil
 }
 
@@ -45,7 +50,7 @@ func (s *Store) ClaimCorr(ctx context.Context, corr, sessionID, from string) (st
 	}
 	p.Used = true
 	s.pending[corr] = p
-	return p, nil
+	return clonePending(p), nil
 }
 
 // PendingCorr 读一条登记（不存在返回 ErrNotFound）。
@@ -58,7 +63,7 @@ func (s *Store) PendingCorr(ctx context.Context, corr string) (store.Pending, er
 	if !ok {
 		return store.Pending{}, store.ErrNotFound
 	}
-	return p, nil
+	return clonePending(p), nil
 }
 
 // VoidCorrAfter 作废某会话在日志位置 idx 及之后签发的未用 corr（Rewind 语义）。
