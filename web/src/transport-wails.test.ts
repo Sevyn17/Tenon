@@ -47,6 +47,37 @@ function fakeRuntime(caps: string[] = ["reconnect_event"]) {
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 describe("wailsTransport 换运行时通知", () => {
+  it.each(["新握手已完成", "新握手失败", "客户端已关闭"])("%s 时旧握手不能改写工作目录、能力或重新拉取列表", async (scenario) => {
+    const runtime = fakeRuntime();
+    let release!: () => void;
+    let attempts = 0;
+    const original = runtime.rt.Call.ByName;
+    runtime.rt.Call.ByName = async (name, ...args) => {
+      if (args[0] !== "hello") return original(name, ...args);
+      if (++attempts === 1) {
+        await new Promise<void>(resolve => { release = resolve; });
+        return JSON.stringify({ capabilities: ["previous"], workdir: "/previous" });
+      }
+      if (scenario === "新握手失败") throw new Error("offline");
+      return JSON.stringify({ capabilities: ["current"], workdir: "/current" });
+    };
+    const client = createClient({ transport: wailsTransport(Promise.resolve(runtime.rt)) });
+    const pending = client.start();
+    await flush();
+    if (scenario === "客户端已关闭") client.close();
+    else if (scenario === "新握手失败") await expect(client.start()).rejects.toThrow();
+    else await client.start();
+    await flush();
+    const before = runtime.calls.length;
+    release();
+    await pending;
+    await flush();
+    expect(client.hello.get()?.workdir).toBe(scenario === "新握手已完成" ? "/current" : undefined);
+    expect(client.can("previous")).toBe(false);
+    expect(runtime.calls).toHaveLength(before);
+    if (scenario !== "客户端已关闭") client.close();
+  });
+
   it("收到 tenon:reconnected：状态 reconnecting → open，再发 local.reconnected", async () => {
     const f = fakeRuntime();
     const conn = connect(wailsTransport(Promise.resolve(f.rt)));

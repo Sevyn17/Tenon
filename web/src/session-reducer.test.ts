@@ -26,6 +26,15 @@ const snap = (over: Partial<SessionSnapshot> = {}): SessionSnapshot => ({
 const run = (s: SessionState, ...evs: Envelope[]) => evs.reduce((x, e) => reduce(x, e, 1000), s);
 
 describe("session reducer", () => {
+  it("压缩条目与压缩点共享同一游标，迟到的旧压缩点无效", () => {
+    const state = run(initialState("s"),
+      ev("entry.appended", { entry: entry(4, 2, "compaction") }, 8),
+      ev("log.compacted", { upto: 4, entry_idx: 4 }, 8),
+      ev("log.compacted", { upto: 2, entry_idx: 2 }, 6),
+    );
+    expect(state).toMatchObject({ cursor: 8, base: 4, len: 5 });
+  });
+
   it("快照带 live：晚连上的客户端立刻看到正在输出的内容", () => {
     const s = applySnapshot(
       initialState("s"),
