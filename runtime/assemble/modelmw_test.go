@@ -8,10 +8,12 @@ import (
 	"testing"
 
 	"github.com/Sevyn17/tenon/runtime/component"
+	"github.com/Sevyn17/tenon/runtime/modelhub"
+	"github.com/Sevyn17/tenon/runtime/reqlog"
 	"github.com/Sevyn17/tenon/runtime/session"
 )
 
-// 中间件能改请求（换模型 / 脱敏）与回复。
+// 中间件能改请求的模型与回复。
 func TestModelMWAdapts(t *testing.T) {
 	asm := ctxTestAssembly(t, func(cx *component.Registrar) error {
 		component.Wrap(cx, component.ModelCall, func(ctx context.Context, req component.ModelCallReq,
@@ -63,6 +65,69 @@ func TestModelMWError(t *testing.T) {
 	})
 	if err != boom {
 		t.Fatalf("错误应传回：%v", err)
+	}
+}
+
+type overflowMiddlewareProbe struct {
+	requests []session.Request
+}
+
+func (probe *overflowMiddlewareProbe) Stream(_ context.Context, request session.Request, _ func(string)) (session.AssistantItem, session.StopReason, error) {
+	probe.requests = append(probe.requests, request)
+	if len(probe.requests) == 1 {
+		return session.AssistantItem{}, session.StopReason{}, &modelhub.Failure{Code: modelhub.CodeContextOverflow}
+	}
+	return session.AssistantItem{Content: session.Content{session.NewTextPart("ok")}}, session.StopReason{V: "EndTurn"}, nil
+}
+
+func (*overflowMiddlewareProbe) Plan(_ context.Context, _ string, _ *session.Core, force bool) (*reqlog.CompactionView, map[string]any, error) {
+	if !force {
+		return nil, nil, nil
+	}
+	return &reqlog.CompactionView{Summary: session.Content{session.NewTextPart("summary")}, Upto: 1}, nil, nil
+}
+
+func TestModelMWObservesRecompression(test *testing.T) {
+	var calls []component.ModelCallReq
+	var renders []component.ContextReq
+	assembly := ctxTestAssembly(test, func(registrar *component.Registrar) error {
+		component.Wrap(registrar, component.Context, func(ctx context.Context, request component.ContextReq,
+			next func(context.Context, component.ContextReq) (component.ContextResp, error)) (component.ContextResp, error) {
+			renders = append(renders, request)
+			request.Request.Messages[0].Content[0].Text = "rendered-" + request.Request.Messages[0].Content[0].Text
+			return next(ctx, request)
+		})
+		component.Wrap(registrar, component.ModelCall, func(ctx context.Context, request component.ModelCallReq,
+			next func(context.Context, component.ModelCallReq) (component.ModelCallResp, error)) (component.ModelCallResp, error) {
+			calls = append(calls, request)
+			if request.Retried {
+				request.Request.Model = "fallback"
+			}
+			return next(ctx, request)
+		})
+		return nil
+	})
+	probe := &overflowMiddlewareProbe{}
+	builder := &Builder{Model: "initial", ContextMW: ctxMiddleware(assembly), ModelMW: modelMiddleware(assembly), Compactor: probe}
+	active, config, err := builder.Build("session", "")
+	if err != nil {
+		test.Fatal(err)
+	}
+	active.Core = session.New(config)
+	active.Model = probe
+	end, err := active.Send(test.Context(), "question")
+	if err != nil || end.Kind != session.EndDone || len(renders) != 2 || len(calls) != 2 || len(probe.requests) != 2 {
+		test.Fatalf("end=%v err=%v renders=%d calls=%d requests=%d", end, err, len(renders), len(calls), len(probe.requests))
+	}
+	for index, call := range calls {
+		if renders[index].SessionID != "session" || renders[index].Turn != 1 || call.SessionID != "session" || call.Step != 1 ||
+			call.Turn != 1 || call.RequestID == "" || call.RequestID != calls[0].RequestID || call.Retried != (index == 1) {
+			test.Fatalf("render=%+v model=%+v", renders[index], call)
+		}
+	}
+	if probe.requests[0].Model != "initial" || probe.requests[1].Model != "fallback" ||
+		probe.requests[0].Messages[0].Content[0].Text != "rendered-question" || probe.requests[1].Messages[0].Content[0].Text != "rendered-summary" {
+		test.Fatalf("重试模型和正文不符：%+v", probe.requests)
 	}
 }
 

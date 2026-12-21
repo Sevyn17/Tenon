@@ -15,6 +15,7 @@ import (
 	"github.com/Sevyn17/tenon/runtime/assemble"
 	"github.com/Sevyn17/tenon/runtime/component"
 	"github.com/Sevyn17/tenon/runtime/ext"
+	"github.com/Sevyn17/tenon/runtime/host"
 	"github.com/Sevyn17/tenon/runtime/store"
 	"github.com/Sevyn17/tenon/runtime/toolhub"
 )
@@ -370,7 +371,7 @@ func open(root string, cfg Config, force, fixedSandbox string, db func() store.S
 		if d == nil {
 			return "", nil
 		}
-		l, err := d.Load(context.Background(), id, nil)
+		l, err := host.LoadHead(context.Background(), d, id)
 		if err != nil {
 			return "", nil
 		}

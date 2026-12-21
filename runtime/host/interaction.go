@@ -164,6 +164,10 @@ func waitOutcome(deadline time.Time) string {
 // 没赢（已结束）返回已有的结束内容与 won = false。等待方不在本进程：会话由别的进程持有时返回 store.ErrLeaseLost；
 // 会话在本进程但没人等（上次进程留下的），把它标为 voided 后返回 won = false。
 func (h *Host) Respond(ctx context.Context, id string, r store.Resolution, ans Answer) (store.Pending, bool, error) {
+	if !h.enter() {
+		return store.Pending{}, false, ErrClosed
+	}
+	defer h.workers.Done()
 	p, err := h.DB.Interaction(ctx, id)
 	if err != nil {
 		return store.Pending{}, false, err
@@ -242,6 +246,10 @@ func (h *Host) abandonAsk(corr string, ch chan Answer) (Answer, bool) {
 }
 
 func (h *Host) interact(ctx context.Context, sessionID string, r Request, opened func(string)) (Answer, error) {
+	if !h.enter() {
+		return Answer{}, ErrClosed
+	}
+	defer h.workers.Done()
 	hd, ok := h.Get(sessionID)
 	if !ok {
 		return Answer{}, fmt.Errorf("%w: %s", ErrSessionNotFound, sessionID)
@@ -313,6 +321,12 @@ func (h *Host) interact(ctx context.Context, sessionID string, r Request, opened
 		}
 		outcome = waitOutcome(r.Deadline)
 		return Answer{}, ctx.Err()
+	case <-a.stop:
+		if ans, answered := h.abandonAsk(corr, ch); answered {
+			outcome = ""
+			return ans, nil
+		}
+		return Answer{}, ErrClosed
 	case <-a.exit:
 		if ans, answered := h.abandonAsk(corr, ch); answered {
 			outcome = ""
@@ -323,14 +337,17 @@ func (h *Host) interact(ctx context.Context, sessionID string, r Request, opened
 }
 
 // voidStale 会话打开时：上次进程留下的、本会话发起的未结束交互标为 voided（等它的人已经不在了）。
-func (h *Host) voidStale(ctx context.Context, id string) {
+func (h *Host) voidStale(ctx context.Context, id string) error {
 	ps, err := h.DB.OpenInteractions(ctx, id)
 	if err != nil {
-		return
+		return err
 	}
 	for _, p := range ps {
 		if p.SessionID == id {
-			_, _, _ = h.DB.ResolveInteraction(ctx, p.InteractionID, store.Resolution{Outcome: OutcomeVoided})
+			if _, _, err := h.DB.ResolveInteraction(ctx, p.InteractionID, store.Resolution{Outcome: OutcomeVoided}); err != nil {
+				return err
+			}
 		}
 	}
+	return nil
 }

@@ -7,9 +7,11 @@
 package reqlog
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -38,13 +40,15 @@ type Shell struct {
 
 // Record 结构化请求记录（与 store 的 session_requests 行一一对应）。
 type Record struct {
-	RequestID   string
-	Shell       Shell
-	PrefixBase  int
-	PrefixEnd   int
-	View        *CompactionView
-	FinalHash   string
-	Composition Composition
+	RequestID    string
+	Shell        Shell
+	PrefixBase   int
+	PrefixEnd    int
+	View         *CompactionView
+	Render       *RenderPatch
+	Recompressed bool
+	FinalHash    string
+	Composition  Composition
 }
 
 // Build 从内核上下文、基础请求与 Transform 之后的最终请求生成记录，并做 R2 结构校验：
@@ -52,26 +56,44 @@ type Record struct {
 // ② 最终请求的 tools 是基础请求 tools 的子集（只能收窄）。
 // sources[i] 给后缀第 i 条消息标来源，可为 nil。
 func Build(requestID string, ctx session.Context, view *CompactionView, base, final session.Request) (*Record, error) {
+	return BuildRendered(requestID, ctx, view, base, base, final)
+}
+
+func CheckShape(base, final session.Request) error {
+	if !slices.Equal(base.System, final.System) {
+		return fmt.Errorf("%w: 系统指令被改写", ErrShape)
+	}
 	if len(final.Messages) < len(base.Messages) {
-		return nil, fmt.Errorf("%w: 消息被删减（%d < %d）", ErrShape, len(final.Messages), len(base.Messages))
+		return fmt.Errorf("%w: 消息被删减（%d < %d）", ErrShape, len(final.Messages), len(base.Messages))
 	}
-	for i := range base.Messages {
-		if !sameJSON(base.Messages[i], final.Messages[i]) {
-			return nil, fmt.Errorf("%w: 前缀第 %d 条消息被改写", ErrShape, i)
+	for index := range base.Messages {
+		if !sameMessage(base.Messages[index], final.Messages[index]) {
+			return fmt.Errorf("%w: 前缀第 %d 条消息被改写", ErrShape, index)
 		}
 	}
-	allowed := map[string]string{}
-	for _, t := range base.Tools {
-		b, _ := json.Marshal(t)
-		allowed[t.Name] = string(b)
+	allowed := make(map[string]session.ToolSpec, len(base.Tools))
+	for _, tool := range base.Tools {
+		allowed[tool.Name] = tool
 	}
-	for _, t := range final.Tools {
-		b, _ := json.Marshal(t)
-		if w, ok := allowed[t.Name]; !ok || w != string(b) {
-			return nil, fmt.Errorf("%w: 工具 %q 不在基础请求中或定义被改", ErrShape, t.Name)
+	for _, tool := range final.Tools {
+		original, ok := allowed[tool.Name]
+		if !ok || original.Description != tool.Description || (!bytes.Equal(original.Schema, tool.Schema) && !sameJSON(original, tool)) {
+			return fmt.Errorf("%w: 工具 %q 重复、不在基础请求中或定义被改", ErrShape, tool.Name)
 		}
+		delete(allowed, tool.Name)
+	}
+	return nil
+}
+
+func BuildRendered(requestID string, ctx session.Context, view *CompactionView, original, base, final session.Request) (*Record, error) {
+	if err := CheckShape(base, final); err != nil {
+		return nil, err
 	}
 	h, err := session.RequestHash(final)
+	if err != nil {
+		return nil, fmt.Errorf("%w: 请求无法编码: %w", ErrShape, err)
+	}
+	patch, err := renderDiff(original.Messages, base.Messages, final.Messages)
 	if err != nil {
 		return nil, err
 	}
@@ -81,11 +103,14 @@ func Build(requestID string, ctx session.Context, view *CompactionView, base, fi
 		PrefixBase: ctx.Base,
 		PrefixEnd:  ctx.Base + len(ctx.Items),
 		View:       view,
+		Render:     patch,
 		FinalHash:  h,
 	}
-	// 注入已全部进内核历史（框架设计 12.4 C4），最终请求不再有「后缀」这一段；
-	// 前缀之外的额外消息属于非法改写，由上面的前缀校验兜底（只允许追加，本版没有追加方）。
-	r.Composition = Compose(final, len(base.Messages), nil, view != nil || hasCompaction(ctx))
+	active := ctx.LastCompaction()
+	if active != nil {
+		r.PrefixBase = max(r.PrefixBase, active.Item.Compaction.Upto)
+	}
+	r.Composition = Compose(final, len(base.Messages), nil, view != nil || active != nil && len(active.Item.Compaction.Summary) > 0)
 	return r, nil
 }
 
@@ -109,6 +134,12 @@ func Rebuild(r *Record, ctx session.Context) (session.Request, error) {
 	}
 	final := session.Request{Model: r.Shell.Model, System: r.Shell.System, Tools: r.Shell.Tools, Params: r.Shell.Params,
 		Messages: base.Messages}
+	if r.Render != nil {
+		final.Messages, err = r.Render.apply(base.Messages)
+		if err != nil {
+			return session.Request{}, err
+		}
+	}
 	h, err := session.RequestHash(final)
 	if err != nil {
 		return session.Request{}, err
@@ -129,6 +160,13 @@ type Composition struct {
 	// Sub 某些类别的细分，不计入 Total（Parts 各项之和仍等于 Total）：tools:builtin、tools:mcp 之和等于 Parts["tools"]。
 	// 只有出现的分组才有键；旧记录没有这个字段。
 	Sub map[string]int `json:"sub,omitempty"`
+}
+
+type byteCount int
+
+func (count *byteCount) Write(data []byte) (int, error) {
+	*count += byteCount(len(data))
+	return len(data), nil
 }
 
 // Compose 按类别估算 token：system:<来源>、tools、user、assistant、tool_result、compaction_summary、inject:<来源>；
@@ -163,21 +201,28 @@ func Compose(req session.Request, suffixFrom int, sources []string, summaryFirst
 			add("tools", n)
 		}
 	}
-	for i, m := range req.Messages {
-		n := est(msgLen(m))
+	var size byteCount
+	encoder := json.NewEncoder(&size)
+	for index := range req.Messages {
+		message := &req.Messages[index]
+		size = 0
+		if err := encoder.Encode(message); err != nil {
+			continue
+		}
+		tokens := est(int(size) - 1)
 		switch {
-		case i >= suffixFrom:
-			src := "transform"
-			if j := i - suffixFrom; j < len(sources) && sources[j] != "" {
-				src = sources[j]
+		case index >= suffixFrom:
+			source := "transform"
+			if offset := index - suffixFrom; offset < len(sources) && sources[offset] != "" {
+				source = sources[offset]
 			}
-			add("inject:"+src, n)
-		case i == 0 && m.Role == "user" && summaryFirst:
-			add("compaction_summary", n)
-		case m.Role == "tool":
-			add("tool_result", n)
+			add("inject:"+source, tokens)
+		case index == 0 && message.Role == "user" && summaryFirst:
+			add("compaction_summary", tokens)
+		case message.Role == "tool":
+			add("tool_result", tokens)
 		default:
-			add(m.Role, n)
+			add(message.Role, tokens)
 		}
 	}
 	total := 0
@@ -209,26 +254,11 @@ func ToolGroup(name string) string {
 	return ToolGroupBuiltin
 }
 
-// hasCompaction：加载窗口内是否有压缩条目（有则请求首条消息是摘要）。
-func hasCompaction(ctx session.Context) bool {
-	for _, e := range ctx.Items {
-		if e.Item.Kind == session.KindCompaction && len(e.Item.Compaction.Summary) > 0 {
-			return true
-		}
-	}
-	return false
-}
-
 // est：粗估 token（约 4 字节 1 token；中文按 UTF-8 3 字节，误差由厂商用量校准）。
 func est(bytes int) int { return (bytes + 3) / 4 }
-
-func msgLen(m session.Message) int {
-	b, _ := json.Marshal(m)
-	return len(b)
-}
 
 func sameJSON(a, b any) bool {
 	x, e1 := json.Marshal(a)
 	y, e2 := json.Marshal(b)
-	return e1 == nil && e2 == nil && string(x) == string(y)
+	return e1 == nil && e2 == nil && bytes.Equal(x, y)
 }

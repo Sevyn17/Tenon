@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Sevyn17/tenon/runtime/reqlog"
 	"github.com/Sevyn17/tenon/runtime/session"
 )
 
@@ -118,30 +119,8 @@ func (h *Hub) SideCall(ctx context.Context, alias string, req session.Request) (
 }
 
 // CheckShape R2：最终请求的消息以基础请求为前缀（逐字节），工具是子集且定义不变。
-//
-// 04 4.3.2：原挂在 modelhub.Layer 链上；层删除后改由 agent 在 ModelCall 中间件链**外面**调用
-// （中间件能改 Request，包括偷偷放宽工具集，所以这个校验必须保留）。
 func CheckShape(base, final session.Request) error {
-	if len(final.Messages) < len(base.Messages) {
-		return fmt.Errorf("消息被删减（%d < %d）", len(final.Messages), len(base.Messages))
-	}
-	for i := range base.Messages {
-		if !sameJSON(base.Messages[i], final.Messages[i]) {
-			return fmt.Errorf("前缀第 %d 条消息被改写", i)
-		}
-	}
-	allowed := map[string]string{}
-	for _, t := range base.Tools {
-		b, _ := json.Marshal(t)
-		allowed[t.Name] = string(b)
-	}
-	for _, t := range final.Tools {
-		b, _ := json.Marshal(t)
-		if w, ok := allowed[t.Name]; !ok || w != string(b) {
-			return fmt.Errorf("工具 %q 被放宽或改写", t.Name)
-		}
-	}
-	return nil
+	return reqlog.CheckShape(base, final)
 }
 
 // schedule 逐计划项执行。
@@ -209,7 +188,6 @@ func (h *Hub) runStep(ctx context.Context, r *Request, si int, step PlanStep, ou
 	if retries <= 0 {
 		retries = h.pol.Retries
 	}
-	attemptKey := fmt.Sprintf("%s#%d", r.RequestID, si)
 	shell := shellHash(r.Req)
 	delay := h.pol.Initial
 	var last *Failure
@@ -222,6 +200,12 @@ func (h *Hub) runStep(ctx context.Context, r *Request, si int, step PlanStep, ou
 	if base.Req.Params.Reasoning != nil && (m.Caps.Reasoning == nil || !*m.Caps.Reasoning) {
 		base.Req.Params.Reasoning = nil
 	}
+	digest, err := session.RequestHash(base.Req)
+	if err != nil {
+		return &Failure{Code: CodeInvalidRequest, Message: "模型请求无法编码"}
+	}
+	identity := sha256.Sum256([]byte(m.Provider + "\x00" + step.Model + "\x00" + name + "\x00" + digest))
+	attemptKey := fmt.Sprintf("%s#%d-%x", r.RequestID, si, identity[:12])
 	for at := 0; at <= retries; at++ {
 		rr := base
 		rr.AttemptKey = attemptKey
@@ -421,12 +405,6 @@ func shellHash(r session.Request) string {
 	}{r.Model, r.System, r.Tools, r.Params})
 	s := sha256.Sum256(b)
 	return hex.EncodeToString(s[:8])
-}
-
-func sameJSON(a, b any) bool {
-	x, _ := json.Marshal(a)
-	y, _ := json.Marshal(b)
-	return string(x) == string(y)
 }
 
 func newID() string {

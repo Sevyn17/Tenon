@@ -11,10 +11,12 @@ package session
 // （session-core C1 / C2，对拍测试见 request_test.go）。
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"hash"
 )
 
 // Context：内核上下文（M4 §3.2）。
@@ -23,6 +25,15 @@ type Context struct {
 	Items  []*Entry // 恢复时只加载 [base, end)
 	Base   int      // items[0] 在完整日志中的下标
 	Ext    map[string]any
+}
+
+func (ctx Context) LastCompaction() *Entry {
+	for index := len(ctx.Items) - 1; index >= 0; index-- {
+		if entry := ctx.Items[index]; entry.Item.Kind == KindCompaction {
+			return entry
+		}
+	}
+	return nil
 }
 
 // Message：请求消息（已按调用顺序展开）。
@@ -70,15 +81,47 @@ func BuildBranch(ctx Context, extraInput Content) (Request, error) {
 	return req, nil
 }
 
+type jsonHashWriter struct{ digest hash.Hash }
+
+func (writer jsonHashWriter) Write(data []byte) (int, error) {
+	_, err := writer.digest.Write(bytes.TrimSuffix(data, []byte{'\n'}))
+	return len(data), err
+}
+
 // RequestHash 返回请求的确定性哈希（JSON 序列化后 SHA-256，十六进制）。
 // 用于请求记录的 base_hash / final_hash（session-core D1 / D2）。
 func RequestHash(req Request) (string, error) {
-	b, err := json.Marshal(req)
+	digest := sha256.New()
+	encoder := json.NewEncoder(jsonHashWriter{digest: digest})
+	if len(req.Messages) <= 1 {
+		if err := encoder.Encode(req); err != nil {
+			return "", err
+		}
+		return hex.EncodeToString(digest.Sum(nil)), nil
+	}
+	messages := req.Messages
+	req.Messages = []Message{}
+	shell, err := json.Marshal(req)
 	if err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:]), nil
+	before, after, found := bytes.Cut(shell, []byte(`,"Messages":[]`))
+	if !found {
+		return "", fmt.Errorf("%w: 请求缺少消息数组", ErrState)
+	}
+	digest.Write(before)
+	digest.Write([]byte(`,"Messages":[`))
+	for index := range messages {
+		if index > 0 {
+			digest.Write([]byte{','})
+		}
+		if err := encoder.Encode(&messages[index]); err != nil {
+			return "", err
+		}
+	}
+	digest.Write([]byte{']'})
+	digest.Write(after)
+	return hex.EncodeToString(digest.Sum(nil)), nil
 }
 
 // summaryAbs：摘要消息的下标标记。小于任何合法 upto，后续压缩必然取代它。

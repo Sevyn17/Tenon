@@ -23,7 +23,6 @@ import (
 	"github.com/Sevyn17/tenon/runtime/host"
 	"github.com/Sevyn17/tenon/runtime/mail"
 	"github.com/Sevyn17/tenon/runtime/sessioncfg"
-	"github.com/Sevyn17/tenon/runtime/store"
 )
 
 // Session 一个会话。并发安全；同一会话同时只跑一轮（后来的 Send 排到前一轮之后）。
@@ -33,9 +32,6 @@ type Session struct {
 	meta  json.RawMessage
 	user  string
 
-	mu sync.Mutex
-	// id 构造后不变：只在 NewSession / Session 两个构造函数里写，之后只读，所以 ID() 不拿 mu 也能安全地读。
-	// mu 只管 created 与回合串行化。将来若要改 id（例如改名 / 迁移），必须把 mu 加回 ID()（或换成原子读写）。
 	id      string
 	first   string // 第一封信的信封 id：会话还没建时用（id 由它算出）
 	created bool
@@ -71,7 +67,12 @@ func (a *App) Session(ctx context.Context, id string) (*Session, error) {
 	if err := a.ready(ctx); err != nil {
 		return nil, err
 	}
-	ok, err := a.handle.DB().Exists(ctx, id)
+	handle, err := a.beginRead()
+	if err != nil {
+		return nil, err
+	}
+	defer a.dbReads.Done()
+	ok, err := handle.DB().Exists(ctx, id)
 	if err != nil {
 		return nil, wrapErr(err)
 	}
@@ -93,6 +94,48 @@ func (a *App) ready(ctx context.Context) error {
 		return ErrNotStarted
 	}
 	return checkTenant(ctx)
+}
+
+type turnGate struct {
+	active chan struct{}
+	refs   int
+}
+
+func (a *App) acquireTurn(ctx context.Context, id string) (func(), error) {
+	a.mu.Lock()
+	if a.closed || !a.started {
+		a.mu.Unlock()
+		return nil, ErrNotStarted
+	}
+	if a.turnGates == nil {
+		a.turnGates = make(map[string]*turnGate)
+		a.closing = make(chan struct{})
+	}
+	gate := a.turnGates[id]
+	if gate == nil {
+		gate = &turnGate{active: make(chan struct{}, 1)}
+		a.turnGates[id] = gate
+	}
+	gate.refs++
+	a.mu.Unlock()
+	drop := func() {
+		a.mu.Lock()
+		gate.refs--
+		if gate.refs == 0 {
+			delete(a.turnGates, id)
+		}
+		a.mu.Unlock()
+	}
+	select {
+	case gate.active <- struct{}{}:
+		return func() { <-gate.active; drop() }, nil
+	case <-ctx.Done():
+		drop()
+		return nil, ctx.Err()
+	case <-a.closing:
+		drop()
+		return nil, ErrNotStarted
+	}
 }
 
 // ID 会话 id。id 构造后不变（见字段注释），不拿回合用的锁：回合进行中也能立即返回，
@@ -198,45 +241,60 @@ func (s *Session) turn(ctx context.Context, text string, sink func(Event) bool) 
 	if strings.TrimSpace(text) == "" {
 		return nil, fmt.Errorf("%w: 消息为空", ErrInvalid)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	release, err := a.acquireTurn(ctx, s.id)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := a.ready(ctx); err != nil {
+		return nil, err
+	}
 
 	subCtx, stopSub := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopSub()
 	q := newEventQueue(a.bus.Subscribe(subCtx, bus.Filter{Session: s.id}))
 
 	from := mail.Address{Kind: mail.AddrHuman, ID: s.user}
+	inputID := s.first
+	if s.created {
+		inputID = mail.NewID()
+	}
+	env := mail.Envelope{ID: inputID, From: from, To: mail.Address{Kind: mail.AddrSession, ID: s.id},
+		Kind: mail.KindRequest, Origin: mail.OriginHuman, Body: text}
 	if !s.created {
 		// 第一封信：按定义建会话（建前过会话打开守卫、投递守卫与联系检查），再投进去。会话 id 由
 		// （定义, 用户, 信封 id）确定，重试拿到同一个会话（已建好时直接投，inbox 按信封 id 幂等）。
-		env := mail.Envelope{ID: s.first, From: from, To: mail.Address{Kind: mail.AddrSession, ID: s.id},
-			Kind: mail.KindRequest, Origin: mail.OriginHuman, Body: text}
 		probe := env
 		// 门面建的会话用 WithWorkdir 作工作目录（docs/89 §3.3：内核不继承，SDK 显式给）。
 		if _, err := a.host.CreateWith(ctx, host.CreateOptions{ID: s.id, Def: s.agent, Creator: s.user,
-			BizMeta: s.meta, Workdir: a.workdir, Envelope: &probe}); err != nil && !errors.Is(err, store.ErrConflict) {
+			BizMeta: s.meta, Workdir: a.workdir, Envelope: &probe}); err != nil && !errors.Is(err, host.ErrSessionExists) {
 			if errors.Is(err, sessioncfg.ErrNotFound) {
 				return nil, fmt.Errorf("%w: 定义 %s", ErrNotFound, s.agent)
 			}
 			return nil, wrapErr(err)
 		}
-		if err := a.host.Deliver(ctx, env); err != nil {
-			return nil, wrapErr(err)
-		}
-		s.created = true
-	} else if err := a.host.Deliver(ctx, mail.Envelope{From: from, To: mail.Address{Kind: mail.AddrSession, ID: s.id},
-		Kind: mail.KindRequest, Origin: mail.OriginHuman, Body: text}); err != nil {
-		return nil, wrapErr(err)
 	}
+	finish := a.host.TrackInput(ctx, s.id, inputID)
+	if err := a.host.Deliver(ctx, env); err != nil {
+		return nil, wrapErr(finish(err))
+	}
+	s.created = true
 	hd, ok := a.host.Get(s.id)
 	if !ok {
 		var err error
-		if hd, err = a.host.Open(ctx, s.id); err != nil {
-			return nil, wrapErr(err)
+		if hd, err = a.host.OpenExisting(ctx, s.id); err != nil {
+			return nil, wrapErr(finish(err))
 		}
 	}
 	waitCh := make(chan error, 1)
-	go func() { waitCh <- hd.Wait() }()
+	go func() { waitCh <- finish(hd.Wait()) }()
 
 	// 没人回答的确认（Send，且没有 WithProtocolUI / WithUI）：立即拒绝。
 	autoDeny := sink == nil && !a.protocolUIOn
@@ -268,6 +326,9 @@ func (s *Session) turn(ctx context.Context, text string, sink func(Event) bool) 
 		case e := <-q.out:
 			handle(e)
 		case err := <-waitCh:
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			// 回合里发出的事件这时已经在订阅缓冲里（宿主先发 turn_end 再处理 Wait 的屏障），
 			// 但转交的协程可能还没送到：一直交到这一轮的 turn_end 为止，兜底等 2 秒。
 			if err == nil && !ended {
@@ -277,6 +338,9 @@ func (s *Session) turn(ctx context.Context, text string, sink func(Event) bool) 
 					select {
 					case e := <-q.out:
 						handle(e)
+					case <-ctx.Done():
+						limit.Stop()
+						return nil, ctx.Err()
 					case <-limit.C:
 						break drain
 					}
@@ -286,13 +350,20 @@ func (s *Session) turn(ctx context.Context, text string, sink func(Event) bool) 
 			if err != nil {
 				return nil, wrapErr(err)
 			}
-			out, err := lastAssistant(ctx, a.handle, s.id)
+			handle, err := a.beginRead()
+			if err != nil {
+				return nil, err
+			}
+			defer a.dbReads.Done()
+			out, err := lastAssistant(ctx, handle, s.id, inputID)
 			if err != nil {
 				return nil, wrapErr(err)
 			}
 			return &Reply{Text: out, SessionID: s.id}, nil
 		case <-ctx.Done():
-			_ = hd.Post(host.Command{Kind: host.Cancel})
+			_ = hd.Post(host.Command{Kind: host.Cancel, ItemID: inputID})
+			go func(unlock func()) { <-waitCh; unlock() }(release)
+			release = nil
 			return nil, ctx.Err()
 		}
 	}
