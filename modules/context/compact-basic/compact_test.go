@@ -283,6 +283,30 @@ func TestSecondaryThresholdByEntries(t *testing.T) {
 	}
 }
 
+func TestLiveLoadStopsAfterEntryThreshold(t *testing.T) {
+	for _, turns := range []struct {
+		count int
+		want  int
+	}{{2500, DefaultMaxEntries}, {2501, DefaultMaxEntries + 1}} {
+		core := turnsText(t, turns.count, "x")
+		if got, _ := liveLoad(core, 0); got != turns.want {
+			t.Fatalf("%d turns: checked %d entries, want %d", turns.count, got, turns.want)
+		}
+	}
+}
+
+func TestLiveLoadStopsAfterByteThreshold(t *testing.T) {
+	core := newCore()
+	addTurn(t, core, strings.Repeat("x", 4_300_000))
+	addTurn(t, core, "short")
+	addTurn(t, core, "short")
+
+	got, size := liveLoad(core, 0)
+	if got != 2 || size <= DefaultMaxBytes || got >= len(core.Context().Items) {
+		t.Fatalf("checked %d of %d entries and %d bytes; should stop at first over-budget byte total", got, len(core.Context().Items), size)
+	}
+}
+
 func TestSecondaryThresholdRetriesAfterSummaryFailure(t *testing.T) {
 	core := turnsText(t, 2501, strings.Repeat("内容", 100))
 	need := ask(t, core)

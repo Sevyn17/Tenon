@@ -164,6 +164,9 @@ func liveLoad(core *session.Core, compactionBase int) (n int, size int64) {
 		b, _ := json.Marshal(e.Item)
 		n++
 		size += int64(len(b))
+		if n > DefaultMaxEntries || size > DefaultMaxBytes {
+			return n, size
+		}
 	}
 	return n, size
 }
