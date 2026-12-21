@@ -1,3 +1,6 @@
+.
+./runtime/assemble/
+./modules/context/...
 ./runtime/host/
 ./runtime/store/...
 ./runtime/session/

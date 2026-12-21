@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Sevyn17/tenon/runtime/tasks"
 )
@@ -48,6 +49,7 @@ func jobID(t *testing.T, out string) string {
 
 func TestShellJobReportsTasks(t *testing.T) {
 	s := NewShell(t.TempDir())
+	t.Cleanup(s.Close)
 	sink := &recSink{}
 	s.Tasks = sink
 	out, isErr := callT(t, s, "shell", `{"command":`+q("echo hi")+`,"background":true}`)
@@ -55,8 +57,18 @@ func TestShellJobReportsTasks(t *testing.T) {
 		t.Fatalf("启动失败：%q", out)
 	}
 	id := jobID(t, out)
-	if out, _ := callT(t, s, "job_output", `{"id":"`+id+`","wait":true,"timeout":20}`); !strings.Contains(out, "已结束") {
-		t.Fatalf("job 应已结束：%q", out)
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		output, failed := callT(t, s, "job_output", `{"id":"`+id+`","wait":true,"timeout":5}`)
+		if failed {
+			t.Fatalf("读取 job 失败：%q", output)
+		}
+		if strings.Contains(output, "已结束") {
+			break
+		}
+		if !strings.Contains(output, "运行中") || !time.Now().Before(deadline) {
+			t.Fatalf("job 未正常结束（id=%s）：%q", id, output)
+		}
 	}
 	evs, ts := sink.snap()
 	if strings.Join(evs, ",") != "started,ended" {

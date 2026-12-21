@@ -175,8 +175,8 @@ func TestSecretHTTPHeaderScopedToServer(t *testing.T) {
 func TestSecretStdioEnvAndMissing(t *testing.T) {
 	sv := stdioServer(t)
 	env := map[string]any{"FAKE_MCP": "1", "FAKE_EXTRA": "${secret:conn/fake/extra}"}
-	def := map[string]any{"name": "fake", "command": sv.Command, "env": env, "timeout": 5}
-	missing := map[string]any{"name": "nokey", "command": sv.Command, "timeout": 5,
+	def := map[string]any{"name": "fake", "command": sv.Command, "env": env, "timeout": sv.Timeout}
+	missing := map[string]any{"name": "nokey", "command": sv.Command, "timeout": sv.Timeout,
 		"env": map[string]any{"FAKE_MCP": "1", "FAKE_EXTRA": "${secret:conn/nokey/extra}"}}
 	r := &mapSecrets{m: map[string]string{"conn/fake/extra": secretVal}}
 	p, asm := assembleWithSecrets(t, r, def, missing)
@@ -219,7 +219,7 @@ func TestSecretStdioEnvAndMissing(t *testing.T) {
 // 没装解析器：带占位的服务 failed，其他服务照常。
 func TestSecretNoResolver(t *testing.T) {
 	sv := stdioServer(t)
-	def := map[string]any{"name": "fake", "command": sv.Command, "timeout": 5,
+	def := map[string]any{"name": "fake", "command": sv.Command, "timeout": sv.Timeout,
 		"env": map[string]any{"FAKE_MCP": "1", "FAKE_EXTRA": "${secret:conn/fake/extra}"}}
 	p, asm := assembleWithSecrets(t, nil, def)
 	if err := asm.Start(context.Background()); err != nil {

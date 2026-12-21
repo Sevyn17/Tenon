@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - codex/tenon-clean-release-review
+      - codex/tenon-main-reliability
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -133,6 +134,12 @@ jobs:
           done
           echo "::error::依赖下载三次都失败（镜像网络问题，非代码问题）"
           exit 1
+
+      - name: 核对模块完整性与锁文件
+        run: |
+          go mod verify
+          go mod tidy -diff
+          git diff --exit-code HEAD -- go.mod go.sum
 
       - name: go vet
         run: go vet ./...
