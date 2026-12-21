@@ -125,7 +125,7 @@ jobs:
       - name: 下载依赖（带重试）
         run: |
           for i in 1 2 3; do
-            if go mod download all; then
+            if go mod download; then
               echo "依赖下载完成"
               exit 0
             fi

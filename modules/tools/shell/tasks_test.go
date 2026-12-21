@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/Sevyn17/tenon/runtime/tasks"
 )
@@ -57,19 +56,7 @@ func TestShellJobReportsTasks(t *testing.T) {
 		t.Fatalf("启动失败：%q", out)
 	}
 	id := jobID(t, out)
-	deadline := time.Now().Add(2 * time.Minute)
-	for {
-		output, failed := callT(t, s, "job_output", `{"id":"`+id+`","wait":true,"timeout":5}`)
-		if failed {
-			t.Fatalf("读取 job 失败：%q", output)
-		}
-		if strings.Contains(output, "已结束") {
-			break
-		}
-		if !strings.Contains(output, "运行中") || !time.Now().Before(deadline) {
-			t.Fatalf("job 未正常结束（id=%s）：%q", id, output)
-		}
-	}
+	waitJobSuccess(t, s, "", id)
 	evs, ts := sink.snap()
 	if strings.Join(evs, ",") != "started,ended" {
 		t.Fatalf("登记序列：%v", evs)
