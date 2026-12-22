@@ -21,10 +21,14 @@ src/
 两者都不手写，改协议只改 Go 侧。
 
 ```bash
-pnpm install
-pnpm test        # 19 个用例：reducer、会话列表、传输层
+pnpm install --frozen-lockfile
+pnpm test        # 状态合成、队列、回放与重连、会话列表、传输层等
 pnpm typecheck   # tsc --noEmit
 ```
+
+重连后，只有同一次订阅成功且回放完成，才能判断是否重投；新快照本身不代表回放完成。
+产品锁版时要核实 `@tenon/client` 的实际入口来自所选 Go 模块的 `web/src/index.ts`，
+不能只看本地链接或包版本。参见 [Mortise 候选复验交接](<../docs/02 - 开发管理/22 - Mortise 主线接入与候选复验交接.md>)。
 
 ## 为什么框架只留这一层
 
