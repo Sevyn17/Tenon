@@ -5,11 +5,11 @@ Go 智能体框架。运行时负责会话、信封、检查点、崩溃恢复�
 **不含产品界面。** 只用 Go SDK 不需要 Node。根目录 [web/](web/README.md) 是 TypeScript 协议 SDK；[transport/web](transport/web/) 是 Go 服务；[modules/tools/web](modules/tools/web/) 是模型工具。选型和依赖边界见[核心与扩展模块清单](<docs/01 - 设计文档/04 - 核心与扩展模块清单.md>)。
 
 ```bash
-go get github.com/Sevyn17/tenon@v0.8.0
+go get github.com/Sevyn17/tenon@v0.9.0
 ```
 
-> **版本提示**：`v0.8.0`（2026-12-21）新增 `Host.ForkAs`、`Host.TurnNumbers` 和可选的 `store.TurnLister`。
-> 升级前请读 [CHANGELOG](<CHANGELOG.md>) 的权限与参数校验变更。从 `v0.3.0` 起，持久化存储由产品提供，框架不再自带 SQLite 实现。
+> **版本提示**：`v0.9.0`（2026-12-22）包含会话回退、恢复和协议客户端可靠性修复；新增协议字段可能要求使用位置字段字面量的 Go 调用方改为具名字段。
+> 升级前请读 [CHANGELOG](<CHANGELOG.md>) 的破坏性变更、权限与参数校验说明。从 `v0.3.0` 起，持久化存储由产品提供，框架不再自带 SQLite 实现。
 > 正式接入请锁定已发布的 tag，
 > 前端协议客户端 `@tenon/client` 也取自同一 tag 的 `web/`。本地联调通过不代表锁定版本可用，
 > 验证步骤见 [SDK 接口 7.4.1](<docs/01 - 设计文档/框架设计/07 - SDK 接口.md>)。
