@@ -5,6 +5,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"net"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -24,6 +26,7 @@ import (
 	"github.com/Sevyn17/tenon/runtime/bus"
 	"github.com/Sevyn17/tenon/runtime/host"
 	"github.com/Sevyn17/tenon/runtime/session"
+	"github.com/Sevyn17/tenon/runtime/store"
 	"github.com/Sevyn17/tenon/runtime/store/memstore"
 	"github.com/Sevyn17/tenon/runtime/toolhub"
 )
@@ -45,10 +48,13 @@ func (fakeModel) Stream(_ context.Context, req session.Request, onText func(stri
 
 func newTestApp(t *testing.T, opts ...func(*appapi.Options)) *appapi.App {
 	t.Helper()
-	db := memstore.New()
-	t.Cleanup(func() { db.Close() })
+	return newTestAppWithStore(t, memstore.New(), opts...)
+}
+
+func newTestAppWithStore(test *testing.T, db store.Store, opts ...func(*appapi.Options)) *appapi.App {
+	test.Helper()
 	b := bus.New(0)
-	t.Cleanup(func() { b.Close(); db.Close() })
+	test.Cleanup(func() { b.Close(); db.Close() })
 	var app *appapi.App
 	h := &host.Host{DB: db, Bus: b}
 	h.New = func(id, def string) (*agent.Agent, *session.Config, error) {
@@ -63,7 +69,7 @@ func newTestApp(t *testing.T, opts ...func(*appapi.Options)) *appapi.App {
 	}
 	app, err := appapi.New(o)
 	if err != nil {
-		t.Fatal(err)
+		test.Fatal(err)
 	}
 	return app
 }
@@ -73,13 +79,17 @@ const testToken = "test-token-0123456789abcdefghijklmnopqrstuv"
 // newTestServer 起 httptest 服务；返回 http 基址（http://127.0.0.1:port）。
 func newTestServer(t *testing.T, static fs.FS) string {
 	t.Helper()
-	app := newTestApp(t)
+	return serveTestApp(t, newTestApp(t), static)
+}
+
+func serveTestApp(test *testing.T, app *appapi.App, static fs.FS) string {
+	test.Helper()
 	ts := httptest.NewUnstartedServer(nil)
 	port := ts.Listener.Addr().(*net.TCPAddr).Port
 	ts.Config.Handler = New(Config{API: app, Token: testToken, Hosts: LoopbackHosts(port),
 		Static: static})
 	ts.Start()
-	t.Cleanup(ts.Close)
+	test.Cleanup(ts.Close)
 	return ts.URL
 }
 
@@ -362,6 +372,62 @@ func TestEventPush(t *testing.T) {
 		case <-dl:
 			return
 		}
+	}
+}
+
+type lostRewindReceipt struct {
+	store.Store
+	armed atomic.Bool
+}
+
+func (database *lostRewindReceipt) Tx(ctx context.Context, apply func(store.Store) error) error {
+	if err := database.Store.Tx(ctx, apply); err != nil || !database.armed.Load() {
+		return err
+	}
+	return errors.Join(appapi.AsError(host.ErrBusy), store.ErrLeaseLost)
+}
+
+func (database *lostRewindReceipt) Replay(ctx context.Context, id string, cursor int64) ([]bus.Envelope, int64, error) {
+	if database.armed.Load() {
+		return nil, 0, store.ErrLeaseLost
+	}
+	return database.Store.Replay(ctx, id, cursor)
+}
+
+func TestWSRewindUnknownIsNotRetryable(test *testing.T) {
+	database := &lostRewindReceipt{Store: memstore.New()}
+	app := newTestAppWithStore(test, database)
+	test.Cleanup(app.Host().Close)
+	handle, err := app.Host().Open(test.Context(), "room")
+	if err != nil {
+		test.Fatal(err)
+	}
+	if err := handle.Do(host.Command{Kind: host.Send, Text: "first"}); err != nil {
+		test.Fatal(err)
+	}
+	if err := handle.Wait(); err != nil {
+		test.Fatal(err)
+	}
+	connection := dial(test, serveTestApp(test, app, nil))
+	frame := connection.call(1, "session.get", wire.SessionArgs{Session: handle.ID()})
+	var snapshot wire.SessionSnapshot
+	if err := json.Unmarshal(frame["result"], &snapshot); err != nil || snapshot.Cursor <= 0 || snapshot.Log.Len != 2 {
+		test.Fatalf("回退前快照：%s，%v", frame, err)
+	}
+	database.armed.Store(true)
+	checkConflict := func(requestID int, cursor int64, reason string) {
+		test.Helper()
+		reply := connection.call(requestID, "session.rewind", wire.RewindArgs{Session: handle.ID(), ToTurn: 1, IfCursor: &cursor})
+		failure := wire.Error{Retry: true}
+		if err := json.Unmarshal(reply["error"], &failure); err != nil || string(reply["ok"]) != "false" || failure.Code != wire.CodeConflict || failure.Details["reason"] != reason || failure.Retry {
+			test.Fatalf("期望 conflict / %s 且不可重试：%s，%v", reason, reply, err)
+		}
+	}
+	checkConflict(2, 0, wire.ConflictStale)
+	checkConflict(3, snapshot.Cursor, wire.ConflictRewindUnknown)
+	events, _, err := database.Store.Replay(test.Context(), handle.ID(), snapshot.Cursor)
+	if err != nil || len(events) != 1 || events[0].Kind != store.EventRewind {
+		test.Fatalf("回执丢失时应已提交一次回退：%+v，%v", events, err)
 	}
 }
 

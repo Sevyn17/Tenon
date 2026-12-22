@@ -28,14 +28,28 @@ export const WAILS_METHOD = "main.Service.Call";
 export const WAILS_EVENT = "tenon:event";
 
 export function toApiError(err: unknown): ApiError {
+  return callError(err, false);
+}
+
+function rewindUnknown(): ApiError {
+  return new ApiError({ code: "conflict", message: "rewind acknowledgement lost", retry: false, details: { reason: "rewind_unknown" } });
+}
+
+function validRewindResult(result: unknown): boolean {
+  const target = (result as { to?: unknown } | null)?.to;
+  return typeof target === "number" && Number.isSafeInteger(target) && target >= 0;
+}
+
+function callError(err: unknown, rewind: boolean): ApiError {
   if (err instanceof ApiError) return err;
   const msg = err instanceof Error ? err.message : String(err);
   try {
     const b = JSON.parse(msg) as ProtocolError;
-    if (b && typeof b.code === "string") return new ApiError(b);
+    if (b && typeof b.code === "string" && b.code) return new ApiError(b);
   } catch {
     /* 非 JSON 错误文本 */
   }
+  if (rewind) return rewindUnknown();
   return new ApiError({ code: "internal", message: msg, retry: false });
 }
 
@@ -76,34 +90,67 @@ export function wailsTransport(runtime: string | Promise<WailsRuntime> = "/wails
   const WAILS_METHOD_NAME = names.method ?? WAILS_METHOD;
   const WAILS_EVENT_NAME = names.event ?? WAILS_EVENT;
   const WAILS_RECONNECTED_NAME = names.reconnectedEvent ?? WAILS_RECONNECTED_EVENT;
-  const rt = typeof runtime === "string" ? (import(/* @vite-ignore */ runtime) as Promise<WailsRuntime>) : runtime;
+  const loading = typeof runtime === "string" ? (import(/* @vite-ignore */ runtime) as Promise<WailsRuntime>) : runtime;
+  let stopLoading!: () => void;
+  const stopped = new Promise<undefined>((resolve) => { stopLoading = () => resolve(undefined); });
+  const rt = Promise.race([loading, stopped]).catch(error => { throw toApiError(error); });
   let off: (() => void) | null = null;
   let closed = false;
+  let rewinds = new Set<(error: ApiError) => void>();
+  const invalidateRewinds = () => {
+    for (const reject of rewinds) reject(rewindUnknown());
+    rewinds = new Set();
+  };
   return {
     async call(cmd, args) {
-      const r = await rt;
-      let out: unknown;
-      try {
-        out = await r.Call.ByName(WAILS_METHOD_NAME, cmd, args === undefined ? "" : JSON.stringify(args));
-      } catch (e) {
-        throw toApiError(e);
+      const rewind = cmd === "session.rewind";
+      const current = rewinds;
+      const bridge = await rt;
+      if (!bridge || closed || (rewind && current !== rewinds)) {
+        throw new ApiError({ code: "internal", message: closed ? "connection closed" : "runtime changed", retry: false });
       }
-      return typeof out === "string" && out !== "" ? JSON.parse(out) : out;
+      let sent = false;
+      let cancel: ((error: ApiError) => void) | undefined;
+      try {
+        const payload = args === undefined ? "" : JSON.stringify(args);
+        const invalidated = rewind ? new Promise<never>((_, reject) => {
+          cancel = reject;
+          current.add(reject);
+        }) : undefined;
+        const request = bridge.Call.ByName(WAILS_METHOD_NAME, cmd, payload);
+        sent = true;
+        const out = invalidated ? await new Promise<unknown>((resolve, reject) => {
+          request.then(resolve, reject);
+          invalidated.then(resolve, reject);
+        }) : await request;
+        const result = typeof out === "string" && out !== "" ? JSON.parse(out) : out;
+        if (rewind && !validRewindResult(result)) throw rewindUnknown();
+        return result;
+      } catch (error) {
+        throw callError(error, rewind && sent);
+      } finally {
+        if (cancel) current.delete(cancel);
+      }
     },
     start(emit, state) {
       state("connecting");
       rt.then(
         (r) => {
-          if (closed) return;
+          if (closed || !r) return;
           const offEvent = r.Events.On(WAILS_EVENT_NAME, (ev) => {
+            if (closed) return;
             const d = ev?.data;
             if (d && typeof d === "object") emit(d as Envelope);
           });
           // 与 wsTransport 断线重连同一条路径（onclose → reconnecting，onopen → open + local.reconnected）：
           // 后端已在新连接上，没有订阅；订阅方从最后收到的游标重新订阅，外壳据此重新 hello。
           const offReconnected = r.Events.On(WAILS_RECONNECTED_NAME, () => {
+            if (closed) return;
+            invalidateRewinds();
             state("reconnecting");
+            if (closed) return;
             state("open");
+            if (closed) return;
             emit(local(LOCAL_RECONNECTED));
           });
           off = () => {
@@ -119,6 +166,8 @@ export function wailsTransport(runtime: string | Promise<WailsRuntime> = "/wails
     },
     close() {
       closed = true;
+      stopLoading();
+      invalidateRewinds();
       off?.();
       off = null;
     },
@@ -128,6 +177,7 @@ export function wailsTransport(runtime: string | Promise<WailsRuntime> = "/wails
 // ---- WebSocket ----
 
 interface Pending {
+  rewind: boolean;
   resolve(v: unknown): void;
   reject(e: unknown): void;
 }
@@ -180,7 +230,9 @@ export function wsTransport(url: string, opts: { heartbeatMs?: number; heartbeat
     open = null;
     rejectOpen?.(disconnected());
     rejectOpen = undefined;
-    for (const request of pending.values()) request.reject(new ApiError({ code: "internal", message: "connection lost", retry: true }));
+    for (const request of pending.values()) {
+      request.reject(request.rewind ? rewindUnknown() : new ApiError({ code: "internal", message: "connection lost", retry: true }));
+    }
     pending.clear();
   };
 
@@ -222,6 +274,7 @@ export function wsTransport(url: string, opts: { heartbeatMs?: number; heartbeat
         } catch {
           return;
         }
+        if (!f || typeof f !== "object") return;
         if (f.event) {
           emit(f.event);
           return;
@@ -230,6 +283,11 @@ export function wsTransport(url: string, opts: { heartbeatMs?: number; heartbeat
         const p = pending.get(f.id);
         if (!p) return;
         pending.delete(f.id);
+        if (p.rewind) {
+          const success = f.ok === true && !f.error && validRewindResult(f.result);
+          const failure = f.ok === false && typeof f.error?.code === "string" && f.error.code !== "" && f.result === undefined;
+          if (!success && !failure) return p.reject(rewindUnknown());
+        }
         if (f.ok) p.resolve(f.result);
         else p.reject(new ApiError(f.error ?? { code: "internal", message: "unknown error", retry: false }));
       };
@@ -243,7 +301,7 @@ export function wsTransport(url: string, opts: { heartbeatMs?: number; heartbeat
       if (socket !== ws || socket.readyState !== WebSocket.OPEN) throw disconnected();
       const id = String(++seq);
       return new Promise((resolve, reject) => {
-        pending.set(id, { resolve, reject });
+        pending.set(id, { rewind: cmd === "session.rewind", resolve, reject });
         try {
           socket.send(JSON.stringify({ id, cmd, args: args ?? {} }));
         } catch (e) {

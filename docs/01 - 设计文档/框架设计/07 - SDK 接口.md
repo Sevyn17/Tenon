@@ -126,6 +126,24 @@ github.com/Sevyn17/tenon v0.1.0 v0.1.1 v0.1.2   # 加 -retracted 才看得到
 
 所以「retract 要等下一个版本才生效」是**误解**，不要拿它当发版理由。
 
+### 7.4.2 独立锁版验证脚本
+
+从**可信、全新、一次性的下游仓库根目录**运行 [check-locked-consumer.mjs](../../../scripts/check-locked-consumer.mjs)，不要在 Tenon 仓库或产品 `client/` 中运行下面的例子。脚本会执行产品的测试与构建，不是沙箱。使用独立测试账号或隔离环境，禁用真实服务和外部写入。准备 Node 22、项目要求的 Go 工具链及固定版本的 pnpm；仅有 Go 的产品不需要 pnpm。
+
+先按已核实的候选信息在模块旁准备 `candidate.mod` 和 `candidate.sum`。`$version`、`$commit`（完整 40 位）、`$sum`、`$goModSum` 来自独立核实的版本记录，不能从当前选中的模块反推预期。PowerShell 示例：
+
+```powershell
+node $check --module client --modfile candidate.mod --web client/web `
+  --extra-package ./testdata/vendor-e2e --pnpm-version 9.15.9 `
+  --version $version --commit $commit --sum $sum --go-mod-sum $goModSum
+if ($LASTEXITCODE -ne 0) { throw '独立锁版验证失败' }
+```
+
+- `$check` 为上述脚本的绝对路径。验证既有正式锁时省略 `--modfile`；模块在根目录时省略 `--module`。纯 Go 用 `--go-only` 替换 Web 和 pnpm 参数。`--extra-package` 可重复，路径相对模块；无额外包时省略。`./...` 不覆盖 `testdata/`。
+- 关闭 Go 工作区及全局 Go 配置，使用空模块缓存；允许指定可信 `GOPROXY` 和 `GOSUMDB`，不接受 `GOSUMDB=off`。先核原锁，再核下载来源、两项和、实际选中的模块目录及测试依赖图。缺少 `Origin.Hash` 须换能提供来源的下载源复验，不按短哈希放行。
+- Web 模式要求声明 `link:` 指向检出根的 `.tenon/web`。脚本临时链接到下载的模块，冻结安装后核对 `@tenon/client` 的实际入口，再跑 `typecheck`、`test` 和 `build`。Go 运行原样测试及模块校验，退出前检查清单与锁是否变化。
+- 不要复用 `.tenon` 或安装目录。脚本只清理自己创建的链接和临时目录，保留安装及构建产物；下一次换干净副本。它不核实远端正式标签、产品工作区声明的业务含义或桌面二进制，不能代替产品自身的发布检查与行为验收。
+
 ## 7.5 守卫执行的位置
 
 根包导出 `GuardPoint`、`GuardRequest`、`Verdict` 和相关常量。登记判定规则要使用 `runtime/component` 的 `component.WrapGuard`，不是 `tenon.RegisterAt`。标准装配的三处判定如下：

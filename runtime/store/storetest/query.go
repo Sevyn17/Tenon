@@ -7,26 +7,57 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Sevyn17/tenon/runtime/session"
 	"github.com/Sevyn17/tenon/runtime/store"
 )
 
-// testPreview 检查点带的预览进会话行：Load 与列表都读得到；空串不覆盖已有值（客户端改进 M7 协议T9）。
-func testPreview(t *testing.T, db store.Store) {
-	ctx := context.Background()
-	c := newCore()
-	create(t, db, store.SessionMeta{Workdir: "w", ID: "s"}, c)
-	_ = c.Record(txt("你好"), nil)
-	n := commitAll(t, db, "s", c, 0, func(cp *store.Checkpoint) { cp.Preview = "第一版" })
-	if l, err := db.Load(ctx, "s", nil); err != nil || l.Preview != "第一版" {
-		t.Fatalf("Load 预览：%+v %v", l, err)
+func requirePreview(test *testing.T, database store.Store, id, want string) *store.Loaded {
+	test.Helper()
+	loaded, err := database.Load(test.Context(), id, nil)
+	if err != nil || loaded.Preview != want {
+		test.Fatalf("Load %s 预览应为 %q：%+v %v", id, want, loaded, err)
 	}
-	_ = c.Record(txt("再说"), nil)
-	commitAll(t, db, "s", c, n, nil) // Preview 为空：保留原值
-	if l, err := db.Load(ctx, "s", nil); err != nil || l.Preview != "第一版" {
-		t.Fatalf("空预览不应覆盖：%+v %v", l, err)
+	list, err := database.ListSessions(test.Context(), 0, 10)
+	if err != nil || len(list) != 1 || list[0].ID != id || list[0].Preview != want {
+		test.Fatalf("ListSessions %s 预览应为 %q：%+v %v", id, want, list, err)
 	}
-	if ls, err := db.ListSessions(ctx, 0, 10); err != nil || len(ls) != 1 || ls[0].Preview != "第一版" {
-		t.Fatalf("列表预览：%+v %v", ls, err)
+	return loaded
+}
+
+func testPreview(test *testing.T, database store.Store) {
+	const id = "s"
+	core := newCore()
+	create(test, database, store.SessionMeta{Workdir: "w", ID: id}, core)
+	if err := core.Inject(session.KindStatus, "不进入预览的状态", nil); err != nil {
+		test.Fatal(err)
+	}
+	if err := core.Record(txt("你好"), nil); err != nil {
+		test.Fatal(err)
+	}
+	length := commitAll(test, database, id, core, 0, func(checkpoint *store.Checkpoint) { checkpoint.Preview = "第一版" })
+	requirePreview(test, database, id, "第一版")
+	if err := core.Record(txt("再说"), nil); err != nil {
+		test.Fatal(err)
+	}
+	length = commitAll(test, database, id, core, length, nil)
+	requirePreview(test, database, id, "第一版")
+	for _, step := range []struct {
+		keep int
+		want string
+	}{{2, "你好"}, {1, ""}} {
+		if err := core.Rewind(step.keep); err != nil {
+			test.Fatal(err)
+		}
+		prefix := core.Snapshot()
+		if err := database.Commit(test.Context(), store.Checkpoint{SessionID: id, ExpectLogLen: length,
+			TruncateFrom: &step.keep, Header: prefix.Header, Preview: store.Preview(prefix.Entries)}); err != nil {
+			test.Fatal(err)
+		}
+		stored := requirePreview(test, database, id, step.want)
+		if stored.Snapshot.Header.LogLen != step.keep || stored.Snapshot.Header.LastEntryID != prefix.Header.LastEntryID {
+			test.Fatalf("截断后应保留 %d 条：%+v", step.keep, stored.Snapshot.Header)
+		}
+		length = step.keep
 	}
 }
 

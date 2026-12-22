@@ -77,10 +77,11 @@ app, err := tenon.New(std.Default(),
 
 ```bash
 bash scripts/ci.sh   # Go 模块、格式、文档、vet、测试与 -race
+node --test scripts/check-locked-consumer.test.mjs
 cd web               # 维护客户端时另跑，使用 pnpm 9.15.9
 pnpm install --frozen-lockfile
 pnpm run typecheck
 pnpm test
 ```
 
-测试不调用真实模型。首次准备依赖需要可用的模块源或完整缓存。
+测试不调用真实模型。首次准备依赖需要可用的模块源或完整缓存。脚本测试不替代真实下游的独立锁版验证，操作见 [SDK 接口 7.4.2](<docs/01 - 设计文档/框架设计/07 - SDK 接口.md>)。

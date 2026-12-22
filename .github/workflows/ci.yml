@@ -6,6 +6,7 @@ on:
       - main
       - codex/tenon-clean-release-review
       - codex/tenon-main-reliability
+      - codex/tenon-v090-hardening
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -222,6 +223,9 @@ jobs:
             --no-save --no-package-lock --ignore-scripts --no-audit --no-fund \
             "node-linux-$(node -p process.arch)@22.23.5" pnpm@9.15.9
           echo "$tools/node_modules/.bin" >> "$GITHUB_PATH"
+
+      - name: 独立消费者锁版脚本回归
+        run: node --test scripts/check-locked-consumer.test.mjs
 
       - name: 安装依赖
         working-directory: web

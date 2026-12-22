@@ -106,8 +106,8 @@ export class ApiError extends Error {
   constructor(b: W.ProtocolError) {
     super(b.message);
     this.code = b.code;
-    this.retry = !!b.retry;
     this.details = b.details;
+    this.retry = !!b.retry && this.reason !== "rewind_unknown";
   }
   /** 服务端提供的 details.reason；缺省时不要根据错误文案推断。 */
   get reason(): string {

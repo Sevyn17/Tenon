@@ -142,6 +142,96 @@ describe("wailsTransport 换运行时通知", () => {
 });
 
 describe("wailsTransport生命周期与恢复快照", () => {
+  const rewindArgs = { session: "s", to_turn: 2, if_cursor: 0 };
+  const unknown = { code: "conflict", reason: "rewind_unknown", retry: false };
+
+  it.each(["切换运行时", "关闭"])("回退已发出，%s 时停止等待，迟到的成功不能改变结果", async (action) => {
+    const runtime = fakeRuntime();
+    let finish!: (value: string) => void;
+    let count = 0;
+    runtime.rt.Call.ByName = () => new Promise<string>((resolve) => {
+      count++;
+      finish = resolve;
+    });
+    const connection = connect(wailsTransport(Promise.resolve(runtime.rt)));
+    const pending = connection.call("session.rewind", rewindArgs);
+    await flush();
+    expect(count).toBe(1);
+    if (action === "关闭") connection.close();
+    else runtime.fire(WAILS_RECONNECTED_EVENT, {});
+    await expect(pending).rejects.toMatchObject(unknown);
+    finish('{"to":0}');
+    await flush();
+    expect(count).toBe(1);
+    connection.close();
+  });
+
+  it("尚未派发就关闭或换代时不调用旧回退", async () => {
+    const runtime = fakeRuntime();
+    const connection = connect(wailsTransport(Promise.resolve(runtime.rt)));
+    await flush();
+    const waiting = connection.call("session.rewind", rewindArgs);
+    runtime.fire(WAILS_RECONNECTED_EVENT, {});
+    await expect(waiting).rejects.toMatchObject({ code: "internal", reason: "", retry: false });
+    connection.close();
+    await expect(connection.call("session.rewind", rewindArgs)).rejects.toMatchObject({ code: "internal", reason: "", retry: false });
+    expect(runtime.calls).toEqual([]);
+  });
+
+  it.each(["原生", "派生"])("%s Promise 已收到回执时，紧随的运行时切换不覆盖成功或明确拒绝", async (kind) => {
+    class BridgePromise<Value> extends Promise<Value> {}
+    const Request = kind === "原生" ? Promise : BridgePromise;
+    const runtime = fakeRuntime();
+    const connection = connect(wailsTransport(Promise.resolve(runtime.rt)));
+    let success!: (value: string) => void;
+    let failure!: (error: Error) => void;
+    runtime.rt.Call.ByName = () => new Request<string>((resolve, reject) => {
+      success = resolve;
+      failure = reject;
+    });
+    const first = connection.call("session.rewind", rewindArgs);
+    await flush();
+    success('{"to":0}');
+    runtime.fire(WAILS_RECONNECTED_EVENT, {});
+    await expect(first).resolves.toEqual({ to: 0 });
+    const second = connection.call("session.rewind", rewindArgs);
+    await flush();
+    failure(new Error('{"code":"conflict","details":{"reason":"stale"}}'));
+    runtime.fire(WAILS_RECONNECTED_EVENT, {});
+    await expect(second).rejects.toMatchObject({ code: "conflict", reason: "stale" });
+    connection.close();
+  });
+
+  it("回退保留合法零值和明确的拒绝，只有丢回执或无效回执才待核对", async () => {
+    const runtime = fakeRuntime();
+    const connection = connect(wailsTransport(Promise.resolve(runtime.rt)));
+    runtime.rt.Call.ByName = async () => '{"to":0}';
+    await expect(connection.call("session.rewind", rewindArgs)).resolves.toEqual({ to: 0 });
+    runtime.rt.Call.ByName = async () => { throw new Error('{"code":"conflict","details":{"reason":"stale"}}'); };
+    await expect(connection.call("session.rewind", rewindArgs)).rejects.toMatchObject({ code: "conflict", reason: "stale" });
+    runtime.rt.Call.ByName = async () => { throw new Error("bridge gone"); };
+    await expect(connection.call("session.rewind", rewindArgs)).rejects.toMatchObject(unknown);
+    await expect(connection.call("session.get", { session: "s" })).rejects.toMatchObject({ code: "internal", reason: "" });
+    for (const invalid of ["{", "{}", "", '{"to":-1}', '{"to":"0"}']) {
+      runtime.rt.Call.ByName = async () => invalid;
+      await expect(connection.call("session.rewind", rewindArgs)).rejects.toMatchObject(unknown);
+    }
+    connection.close();
+  });
+
+  it("已归类的回退结果未知优先于错误的 retry 标记", async () => {
+    const runtime = fakeRuntime();
+    runtime.rt.Call.ByName = async (_method, command, payload) => {
+      expect(command).toBe("session.rewind");
+      expect(JSON.parse(String(payload)).if_cursor).toBe(0);
+      throw new Error(JSON.stringify({ code: "conflict", message: "uncertain", retry: true, details: { reason: "rewind_unknown" } }));
+    };
+    const connection = connect(wailsTransport(Promise.resolve(runtime.rt)));
+    await expect(connection.call("session.rewind", { session: "s", to_turn: 2, if_cursor: 0 }))
+      .rejects.toMatchObject({ code: "conflict", reason: "rewind_unknown", retry: false });
+    connection.close();
+  });
+
   it("close后 runtime才 resolve：不注册事件，也不重新打开", async () => {
     const f = fakeRuntime();
     let resolve!: (rt: WailsRuntime) => void;
@@ -152,6 +242,45 @@ describe("wailsTransport生命周期与恢复快照", () => {
     await flush();
     expect(f.listening()).toBe(0);
     expect(conn.state.get()).toBe("closed");
+  });
+
+  it("尚未初始化的运行时被关闭时，待发回退立即失败且不调用", async () => {
+    let resolve!: (runtime: WailsRuntime) => void;
+    const runtime = new Promise<WailsRuntime>((done) => { resolve = done; });
+    const connection = connect(wailsTransport(runtime));
+    const pending = connection.call("session.rewind", { session: "s", to_turn: 1, if_cursor: 0 });
+    connection.close();
+    await expect(pending).rejects.toMatchObject({ code: "internal", reason: "", retry: false });
+    const current = fakeRuntime();
+    resolve(current.rt);
+    await flush();
+    expect(current.calls).toEqual([]);
+    expect(current.listening()).toBe(0);
+  });
+
+  it("事件监听期间同步关闭：断开后的迟到通知不恢复 open 或发事件", async () => {
+    const runtime = fakeRuntime();
+    const connection = connect(wailsTransport(Promise.resolve(runtime.rt)));
+    const kinds: string[] = [];
+    const states: string[] = [];
+    connection.onEvent((event) => kinds.push(event.kind));
+    connection.state.subscribe((state) => {
+      states.push(state);
+      if (state === "reconnecting") connection.close();
+    });
+    await flush();
+    runtime.fire(WAILS_RECONNECTED_EVENT, {});
+    runtime.fire("tenon:event", { kind: "late" });
+    expect(states.slice(-2)).toEqual(["reconnecting", "closed"]);
+    expect(connection.state.get()).toBe("closed");
+    expect(kinds).toEqual([]);
+  });
+
+  it("运行时 Promise rejected 的回退在未派发前保持可确认的内部错误", async () => {
+    const connection = connect(wailsTransport(Promise.reject(new Error("runtime load failed"))));
+    await expect(connection.call("session.rewind", { session: "s", to_turn: 1, if_cursor: 0 }))
+      .rejects.toMatchObject({ code: "internal", reason: "", retry: false });
+    connection.close();
   });
 
   it("runtime加载失败进入 closed终态", async () => {

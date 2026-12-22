@@ -96,10 +96,7 @@ func testRewindTransaction(test *testing.T, database store.Store) {
 	if err := database.IssueCorr(ctx, store.Pending{Corr: "pending", SessionID: id, ReplyTo: "agent:a", IssuedIdx: 1}); err != nil {
 		test.Fatal(err)
 	}
-	before, err := database.Load(ctx, id, nil)
-	if err != nil {
-		test.Fatal(err)
-	}
+	before := requirePreview(test, database, id, "old")
 	if err := core.Rewind(0); err != nil {
 		test.Fatal(err)
 	}
@@ -127,9 +124,9 @@ func testRewindTransaction(test *testing.T, database store.Store) {
 	if err := rewind(rejected); !errors.Is(err, rejected) {
 		test.Fatal("rollback", err)
 	}
-	stored, err := database.Load(ctx, id, nil)
-	if err != nil || notifications != 0 || stored.Cursor != before.Cursor || stored.Preview != "old" || stored.Snapshot.Header.LastEntryID != before.Snapshot.Header.LastEntryID {
-		test.Fatalf("rollback changed session: %+v, notifications=%d, err=%v", stored, notifications, err)
+	stored := requirePreview(test, database, id, "old")
+	if notifications != 0 || stored.Cursor != before.Cursor || stored.Snapshot.Header.LastEntryID != before.Snapshot.Header.LastEntryID {
+		test.Fatalf("rollback changed session: %+v, notifications=%d", stored, notifications)
 	}
 	if err := rewind(nil); err != nil {
 		test.Fatal(err)
@@ -141,12 +138,9 @@ func testRewindTransaction(test *testing.T, database store.Store) {
 	if target, ok := store.RewindTarget(events[0].Data); !ok || target != 0 || events[0].Session != id || events[0].Seq != before.Cursor+1 {
 		test.Fatalf("invalid rewind evidence: %+v", events[0])
 	}
-	stored, err = database.Load(ctx, id, nil)
-	if err != nil || stored.Snapshot.Header.LogLen != 0 || stored.Snapshot.Header.LastEntryID != "" || stored.Preview != "" {
-		test.Fatalf("rewound session: %+v, err=%v", stored, err)
-	}
-	if list, err := database.ListSessions(ctx, 0, 10); err != nil || len(list) != 1 || list[0].Preview != "" {
-		test.Fatalf("rewound list: %+v, err=%v", list, err)
+	stored = requirePreview(test, database, id, "")
+	if stored.Snapshot.Header.LogLen != 0 || stored.Snapshot.Header.LastEntryID != "" {
+		test.Fatalf("rewound session: %+v", stored)
 	}
 }
 

@@ -123,6 +123,21 @@ func TestRewindUnknownTakesPrecedence(test *testing.T) {
 	}
 }
 
+func TestJoinedRewindUnknownSurvivesWrapping(test *testing.T) {
+	busy := AsError(host.ErrBusy)
+	unknown := fmt.Errorf("transaction: %w", host.ErrRewindUnknown)
+	for _, failure := range []error{errors.Join(busy, unknown), errors.Join(unknown, busy)} {
+		command := AsError(failure)
+		transport := AsError(fmt.Errorf("transport: %w", command))
+		for _, result := range []*Error{command, transport} {
+			wantCode(test, result, wire.CodeConflict, wire.ConflictRewindUnknown)
+			if result.Retry || !errors.Is(result, host.ErrRewindUnknown) || !errors.Is(result, busy) {
+				test.Fatalf("组合错误经多层归类后不能重试或丢失原因：%v", result)
+			}
+		}
+	}
+}
+
 func TestV2CreateIdempotent(t *testing.T) {
 	app := newApp(t)
 	out, e := call2(t, app, "session.create", `{"client_id":"k1"}`)

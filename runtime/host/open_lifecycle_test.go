@@ -436,6 +436,53 @@ func TestHostCloseCancelsActiveSessions(test *testing.T) {
 	}
 }
 
+func TestHostCloseRejectsWorkAfterReopenElsewhere(test *testing.T) {
+	ctx := test.Context()
+	original := newRig(test, nil, &fakeModel{})
+	ask(test, mustOpen(test, original.h, "saved"), "first")
+	original.h.Close()
+
+	successor := newRig(test, original.db, &fakeModel{})
+	defer successor.h.Close()
+	current, err := successor.h.OpenExisting(ctx, "saved")
+	if err != nil {
+		test.Fatal(err)
+	}
+	if _, err := original.h.OpenExisting(ctx, "saved"); !errors.Is(err, ErrClosed) {
+		test.Fatalf("已关闭的宿主不应恢复会话：%v", err)
+	}
+	if _, err := original.h.CreateWith(ctx, CreateOptions{ID: "saved"}); !errors.Is(err, ErrClosed) {
+		test.Fatalf("关闭后应在检查重名前拒绝创建：%v", err)
+	}
+	if _, err := original.h.CreateIn(ctx, "new", "", "work", nil); !errors.Is(err, ErrClosed) {
+		test.Fatalf("关闭后不应创建会话：%v", err)
+	}
+	if _, err := original.h.Fork(ctx, "saved", "fork", -1, "fork"); !errors.Is(err, ErrClosed) {
+		test.Fatalf("关闭后不应分叉：%v", err)
+	}
+	if err := original.h.DeliverText(ctx, "saved", "owner", "late"); !errors.Is(err, ErrClosed) {
+		test.Fatalf("关闭后不应投递：%v", err)
+	}
+	if sent, err := original.h.FlushOutbox(ctx); sent != 0 || !errors.Is(err, ErrClosed) {
+		test.Fatalf("关闭后不应手动派发：%d %v", sent, err)
+	}
+	for _, id := range []string{"new", "fork"} {
+		if exists, err := original.db.Exists(ctx, id); err != nil || exists {
+			test.Fatalf("被拒的操作留下了会话 %s：%v %v", id, exists, err)
+		}
+	}
+	if _, ok := original.h.Get("saved"); ok {
+		test.Fatal("旧宿主仍有活动句柄")
+	}
+	if inbox, err := original.db.Inbox(ctx, "saved"); err != nil || len(inbox) != 0 {
+		test.Fatalf("拒绝的投递进入信箱：%v %v", inbox, err)
+	}
+	ask(test, current, "second")
+	if history := messages(test, current); len(history) != 4 {
+		test.Fatalf("新宿主应保留原历史且能继续写入：%v", history)
+	}
+}
+
 func TestHostCloseWaitsForIndependentInteraction(test *testing.T) {
 	ctx := test.Context()
 	runtime, database := newHumanRig(test, &scriptedModel{})

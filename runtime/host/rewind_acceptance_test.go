@@ -36,6 +36,7 @@ type rewindFaultStore struct {
 	store.Store
 	fault      string
 	seen       atomic.Bool
+	beforeTx   func() error
 	afterWrite func()
 	replay     func(*bus.Envelope)
 }
@@ -49,6 +50,11 @@ func (database *rewindFaultStore) Replay(ctx context.Context, id string, cursor 
 }
 
 func (database *rewindFaultStore) Tx(ctx context.Context, action func(store.Store) error) error {
+	if database.beforeTx != nil {
+		if err := database.beforeTx(); err != nil {
+			return err
+		}
+	}
 	err := database.Store.Tx(ctx, func(view store.Store) error {
 		if database.fault == "lost" {
 			return action(view)
@@ -85,6 +91,57 @@ func (database *rewindFaultStore) VoidCorrAfter(ctx context.Context, sessionID s
 		return 0, errRewindFault
 	}
 	return database.Store.VoidCorrAfter(ctx, sessionID, index)
+}
+
+func TestRewindZeroCursorIsNotOmitted(test *testing.T) {
+	rig := newRig(test, nil, &fakeModel{})
+	defer rig.h.Close()
+	handle := mustOpen(test, rig.h, "room")
+	var zero int64
+	request := Command{Kind: Rewind, ToTurn: 1, IfCursor: &zero}
+	if err := handle.Do(request); err != nil {
+		test.Fatalf("空会话的游标 0 应有效：%v", err)
+	}
+	ask(test, handle, "new input")
+	if err := handle.Do(request); !errors.Is(err, ErrStale) {
+		test.Fatalf("新输入后游标 0 应过期：%v", err)
+	}
+	if head(test, rig, "room").LogLen != 2 {
+		test.Fatal("旧游标截掉了新输入")
+	}
+	request.IfCursor = nil
+	if err := handle.Do(request); err != nil || head(test, rig, "room").LogLen != 0 {
+		test.Fatalf("省略游标仍应兼容原回退行为：%v", err)
+	}
+}
+
+func TestRewindRechecksCursorInsideTransaction(test *testing.T) {
+	ctx := test.Context()
+	memory := memstore.New()
+	database := &rewindFaultStore{Store: memory}
+	rig := newRig(test, database, &fakeModel{})
+	defer rig.h.Close()
+	handle := mustOpen(test, rig.h, "room")
+	ask(test, handle, "keep")
+	ask(test, handle, "also keep")
+	before, err := LoadHead(ctx, database, "room")
+	if err != nil {
+		test.Fatal(err)
+	}
+	database.beforeTx = func() error { return memory.SetWorkdir(ctx, "room", "changed") }
+	if err := handle.Do(Command{Kind: Rewind, ToTurn: 2, IfCursor: &before.Cursor}); !errors.Is(err, ErrStale) {
+		test.Fatalf("预检后只改目录也必须拒绝旧游标：%v", err)
+	}
+	after, err := LoadHead(ctx, database, "room")
+	if err != nil {
+		test.Fatal(err)
+	}
+	if after.Meta.Workdir != "changed" || after.Cursor != before.Cursor+1 {
+		test.Fatalf("只应提交目录变更：%q，游标 %d → %d", after.Meta.Workdir, before.Cursor, after.Cursor)
+	}
+	if after.Snapshot.Header.LogLen != before.Snapshot.Header.LogLen || after.Snapshot.Header.LastEntryID != before.Snapshot.Header.LastEntryID {
+		test.Fatal("事务内发现过期后不应截断日志")
+	}
 }
 
 func TestRewindAcceptance(test *testing.T) {

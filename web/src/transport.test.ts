@@ -189,6 +189,72 @@ describe("wsTransport 建连与关闭", () => {
     session.close();
   });
 
+  it.each(["断线", "主动关闭"])("回退已发送后%s：结果待核对，不重试或重放", async (action) => {
+    const connection = connect(wsTransport("ws://x/ws"));
+    const socket = FakeWS.all[0];
+    socket.open();
+    const reading = connection.call("session.get", { session: "s" });
+    const rewind = connection.call("session.rewind", { session: "s", to_turn: 1, if_cursor: 0 });
+    const frame = JSON.parse(socket.sent[1]);
+    expect(frame.args.if_cursor).toBe(0);
+    if (action === "断线") socket.close();
+    else connection.close();
+    await expect(reading).rejects.toMatchObject({ code: "internal", retry: true });
+    await expect(rewind).rejects.toMatchObject({ code: "conflict", reason: "rewind_unknown", retry: false });
+    await vi.advanceTimersByTimeAsync(1000);
+    if (action === "断线") {
+      const next = FakeWS.all[1];
+      next.open();
+      socket.recv({ id: frame.id, ok: true, result: { to: 0 } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(next.sent).toEqual([]);
+    }
+    expect(socket.sent).toHaveLength(2);
+    connection.close();
+  });
+
+  it("回退未发送时断线不是结果未知，明确拒绝也不被覆盖", async () => {
+    const connection = connect(wsTransport("ws://x/ws"));
+    const args = { session: "s", to_turn: 2, if_cursor: 12 };
+    const first = connection.call("session.rewind", args);
+    FakeWS.all[0].close();
+    await expect(first).rejects.toMatchObject({ code: "internal", reason: "" });
+    expect(FakeWS.all[0].sent).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1000);
+    const socket = FakeWS.all[1];
+    socket.open();
+    const second = connection.call("session.rewind", args);
+    const frame = JSON.parse(socket.sent[0]);
+    socket.recv({ id: frame.id, ok: false, error: { code: "conflict", details: { reason: "stale" }, retry: false } });
+    socket.close();
+    await expect(second).rejects.toMatchObject({ code: "conflict", reason: "stale", retry: false });
+    connection.close();
+  });
+
+  it("回退回执必须有确定的目标或明确的错误，同步发送失败不算丢回执", async () => {
+    const connection = connect(wsTransport("ws://x/ws"));
+    const socket = FakeWS.all[0];
+    socket.open();
+    const args = { session: "s", to_turn: 1, if_cursor: 0 };
+    const reply = (response: object) => {
+      const pending = connection.call("session.rewind", args);
+      const { id } = JSON.parse(socket.sent.at(-1)!);
+      socket.recv({ id, ...response });
+      return pending;
+    };
+    await expect(reply({ ok: true, result: { to: 0 } })).resolves.toEqual({ to: 0 });
+    const busy = { code: "busy", retry: true };
+    for (const invalid of [
+      { ok: false }, { ok: true, result: {} }, { ok: true, result: { to: 0.5 } }, { ok: false, error: {} },
+      { error: busy }, { ok: false, error: busy, result: { to: 0 } }, { ok: true, error: busy, result: { to: 0 } },
+    ]) {
+      await expect(reply(invalid)).rejects.toMatchObject({ code: "conflict", reason: "rewind_unknown", retry: false });
+    }
+    socket.send = () => { throw new Error("not sent"); };
+    await expect(connection.call("session.rewind", args)).rejects.toMatchObject({ code: "internal", reason: "" });
+    connection.close();
+  });
+
   it("重连退避时关闭清除计时器，不再建连", () => {
     const connection = connect(wsTransport("ws://x/ws"));
     FakeWS.all[0].open();
