@@ -49,8 +49,7 @@ func (s *Store) OpenInteraction(ctx context.Context, p store.Pending, epoch int6
 		data = json.RawMessage(`{}`)
 	}
 	evs := s.interactionEventsLocked(p, store.EventInteractionOpened, data, now)
-	s.mu.Unlock()
-	s.notify(evs)
+	s.unlockAndNotify(evs)
 	return nil
 }
 
@@ -66,16 +65,15 @@ func (s *Store) ResolveInteraction(ctx context.Context, id string, r store.Resol
 	}
 	if p.Outcome != "" {
 		s.mu.Unlock()
-		return p, false, nil
+		return clonePending(p), false, nil
 	}
 	now := s.now()
 	p.Outcome, p.ResolvedAt, p.By, p.ClientID, p.Answer, p.Used = r.Outcome, now, r.By, r.ClientID, r.Answer, true
 	s.pending[corr] = p
 	d, _ := json.Marshal(map[string]any{"id": id, "session": p.SessionID, "outcome": p.Outcome, "by": p.By})
 	evs := s.interactionEventsLocked(p, store.EventInteractionResolved, d, now)
-	s.mu.Unlock()
-	s.notify(evs)
-	return p, true, nil
+	s.unlockAndNotify(evs)
+	return clonePending(p), true, nil
 }
 
 // Interaction 读一次交互。
@@ -88,7 +86,7 @@ func (s *Store) Interaction(ctx context.Context, id string) (store.Pending, erro
 	if !ok {
 		return store.Pending{}, store.ErrNotFound
 	}
-	return p, nil
+	return clonePending(p), nil
 }
 
 // OpenInteractions 未结束的交互（按登记时间）。
@@ -105,7 +103,7 @@ func (s *Store) OpenInteractions(ctx context.Context, session string) ([]store.P
 		if session != "" && p.SessionID != session && p.Root != session {
 			continue
 		}
-		out = append(out, p)
+		out = append(out, clonePending(p))
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].CreatedAt != out[j].CreatedAt {
@@ -136,7 +134,7 @@ func (s *Store) interactionEventsLocked(p store.Pending, kind string, data json.
 	}
 	var evs []bus.Envelope
 	for _, sid := range ids {
-		x := s.sessions[sid]
+		x := s.writable(sid)
 		if x == nil {
 			continue
 		}

@@ -57,6 +57,7 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 		{"TraceEvents", testTraceEvents},
 		{"Tx", testSubStoresAndTx},
 		{"TxRollback", testTxRollback},
+		{"RewindTransaction", testRewindTransaction},
 		{"Concurrency", testConcurrency},
 		{"CheckpointEvents", testCheckpointEvents},
 		{"EventsCursorExpired", testEventsCursorExpired},
@@ -80,6 +81,69 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) { c.f(t, open(t)) })
+	}
+}
+
+func testRewindTransaction(test *testing.T, database store.Store) {
+	ctx := test.Context()
+	const id = "atomic-rewind"
+	core := newCore()
+	create(test, database, store.SessionMeta{ID: id}, core)
+	if err := core.Record(txt("old"), nil); err != nil {
+		test.Fatal(err)
+	}
+	commitAll(test, database, id, core, 0, func(checkpoint *store.Checkpoint) { checkpoint.Preview = "old" })
+	if err := database.IssueCorr(ctx, store.Pending{Corr: "pending", SessionID: id, ReplyTo: "agent:a", IssuedIdx: 1}); err != nil {
+		test.Fatal(err)
+	}
+	before, err := database.Load(ctx, id, nil)
+	if err != nil {
+		test.Fatal(err)
+	}
+	if err := core.Rewind(0); err != nil {
+		test.Fatal(err)
+	}
+	zero := 0
+	checkpoint := store.Checkpoint{SessionID: id, ExpectLogLen: 1, TruncateFrom: &zero, Header: core.Snapshot().Header}
+	notifications := 0
+	database.OnCommit(func(event bus.Envelope) {
+		if event.Kind == store.EventRewind {
+			notifications++
+		}
+	})
+	rewind := func(reject error) error {
+		return database.Tx(ctx, func(view store.Store) error {
+			if err := view.Commit(ctx, checkpoint); err != nil {
+				return err
+			}
+			voided, err := view.VoidCorrAfter(ctx, id, zero)
+			if err != nil || voided != 1 || notifications != 0 {
+				return fmt.Errorf("voided=%d, premature notifications=%d: %v", voided, notifications, err)
+			}
+			return reject
+		})
+	}
+	rejected := errors.New("reject after void")
+	if err := rewind(rejected); !errors.Is(err, rejected) {
+		test.Fatal("rollback", err)
+	}
+	stored, err := database.Load(ctx, id, nil)
+	if err != nil || notifications != 0 || stored.Cursor != before.Cursor || stored.Preview != "old" || stored.Snapshot.Header.LastEntryID != before.Snapshot.Header.LastEntryID {
+		test.Fatalf("rollback changed session: %+v, notifications=%d, err=%v", stored, notifications, err)
+	}
+	if err := rewind(nil); err != nil {
+		test.Fatal(err)
+	}
+	events, _, err := database.Replay(ctx, id, before.Cursor)
+	if err != nil || notifications != 1 || len(events) != 1 || events[0].Kind != store.EventRewind {
+		test.Fatalf("events=%+v, notifications=%d, err=%v", events, notifications, err)
+	}
+	stored, err = database.Load(ctx, id, nil)
+	if err != nil || stored.Snapshot.Header.LogLen != 0 || stored.Snapshot.Header.LastEntryID != "" || stored.Preview != "" {
+		test.Fatalf("rewound session: %+v, err=%v", stored, err)
+	}
+	if list, err := database.ListSessions(ctx, 0, 10); err != nil || len(list) != 1 || list[0].Preview != "" {
+		test.Fatalf("rewound list: %+v, err=%v", list, err)
 	}
 }
 

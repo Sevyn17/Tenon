@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Sevyn17/tenon/runtime/agent"
 	"github.com/Sevyn17/tenon/runtime/component"
 	"github.com/Sevyn17/tenon/runtime/mail"
 	"github.com/Sevyn17/tenon/runtime/session"
@@ -92,6 +91,10 @@ func (h *Host) deliverQueued(ctx context.Context, env mail.Envelope) error {
 }
 
 func (h *Host) deliver(ctx context.Context, env mail.Envelope) error {
+	if !h.enter() {
+		return ErrClosed
+	}
+	defer h.workers.Done()
 	if err := env.Normalize(); err != nil {
 		return err
 	}
@@ -104,6 +107,9 @@ func (h *Host) deliver(ctx context.Context, env mail.Envelope) error {
 			return err
 		}
 		if !resp.Delivered {
+			if h.tracksEnvelope(env) {
+				return fmt.Errorf("%w: 投递中间件未接受本次输入", ErrNotAllowed)
+			}
 			return nil // 被中间件拦下：不算错误
 		}
 		return nil // 内核投递已由链的最内层（deliverCore）完成
@@ -210,7 +216,7 @@ func (h *Host) deliverResolved(ctx context.Context, env mail.Envelope) error {
 			id = "ag-" + NewItemID()
 		}
 		// 确定 id 的会话已建好（发件箱至少一次投递的重投）：直接投，inbox 按信封 id 幂等。
-		if l, err := h.head(ctx, id); err == nil {
+		if l, err := h.deliveryHead(ctx, id); err == nil {
 			if l.Meta.AgentID != def {
 				return fmt.Errorf("host: 会话 %s 已存在且不是 %s 的会话", id, def)
 			}
@@ -254,10 +260,12 @@ func (h *Host) CreateWith(ctx context.Context, o CreateOptions) (Handle, error) 
 	if o.ID == "" {
 		return Handle{}, errors.New("host: CreateWith 缺会话 id")
 	}
-	if ok, err := h.DB.Exists(ctx, o.ID); err != nil {
+	if !h.enter() {
+		return Handle{}, ErrClosed
+	}
+	defer h.workers.Done()
+	if err := h.checkDestination(ctx, o.ID); err != nil {
 		return Handle{}, err
-	} else if ok {
-		return Handle{}, fmt.Errorf("%w: 会话 %s 已存在", store.ErrConflict, o.ID)
 	}
 	meta := store.SessionMeta{ID: o.ID, AgentID: o.Def, Creator: o.Creator, SessionKey: o.Key,
 		Meta: o.BizMeta, Workdir: o.Workdir}
@@ -279,13 +287,7 @@ func (h *Host) CreateWith(ctx context.Context, o CreateOptions) (Handle, error) 
 			return Handle{}, err
 		}
 	}
-	return h.open(ctx, o.ID, o.Def, h.New, func(ag *agent.Agent, cfg *session.Config) error {
-		if ag.Cfg != nil {
-			meta.AgentID, meta.ConfigRef = ag.Cfg.Name, ag.CfgRef
-		}
-		_, err := ag.OpenAs(ctx, cfg, meta)
-		return err
-	})
+	return h.openSession(ctx, openRequest{meta: meta, mode: createOnly, factory: h.New})
 }
 
 // DeliverText 以本机用户身份给会话投一条文本。
@@ -299,11 +301,59 @@ func (h *Host) DeliverText(ctx context.Context, sessionID, from, text string) er
 	})
 }
 
+func (h *Host) deliveryHead(ctx context.Context, id string) (*store.Loaded, error) {
+	_, release, err := h.reserveOpen(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if release != nil {
+		defer release()
+	}
+	return h.head(ctx, id)
+}
+
+func (h *Host) tracksEnvelope(env mail.Envelope) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.inputs[inputKey{env.To.ID, env.ID}] != nil
+}
+
+var errInputSuspended = fmt.Errorf("%w: 会话挂起，恢复后再发送", ErrNotAllowed)
+
+func (a *actor) rejectSuspendedInputs(ctx context.Context) error {
+	a.h.mu.Lock()
+	var ids []string
+	for key, input := range a.h.inputs {
+		if key.sessionID == a.id && !input.ended {
+			ids = append(ids, key.itemID)
+		}
+	}
+	a.h.mu.Unlock()
+	pending := ids[:0]
+	for _, id := range ids {
+		queued, err := a.h.DB.InInbox(ctx, a.id, id)
+		if err != nil {
+			return err
+		}
+		if queued {
+			pending = append(pending, id)
+		}
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	if err := a.ag.CommitRun(ctx, store.StatusSuspended, pending...); err != nil {
+		return err
+	}
+	a.finishPendingInputs(pending, errInputSuspended)
+	return nil
+}
+
 func (h *Host) deliverSession(ctx context.Context, env mail.Envelope) error {
 	id := env.To.ID
 	// 只读会话行一次（审查 P1-34：原先 Exists + SessionStatus + 整份日志 Load 共 3 次往返，投递成本随日志长度增长；
 	// 已删除的会话 Load 本来就查不到，原先的 "deleted" 分支走不到）。
-	l, err := h.head(ctx, id)
+	l, err := h.deliveryHead(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
 		return fmt.Errorf("%w: %s", ErrSessionNotFound, id)
 	}
@@ -321,6 +371,9 @@ func (h *Host) deliverSession(ctx context.Context, env mail.Envelope) error {
 	if err := guardContact(env, l.Meta, verdict == component.Allow); err != nil {
 		h.guardDenied(env, id, err.Error())
 		return err
+	}
+	if l.RunState == store.StatusSuspended && h.tracksEnvelope(env) {
+		return errInputSuspended
 	}
 	// 回信核对（11 回信核对）：存在、未过期、未用过、发送者 = 预期回复方，只收第一条。
 	if env.Kind == mail.KindReply {
@@ -369,7 +422,7 @@ func (h *Host) deliverSession(ctx context.Context, env mail.Envelope) error {
 		if !wakeKind(kind) {
 			return nil
 		}
-		if _, err := h.Open(ctx, id); err != nil {
+		if _, err := h.OpenExisting(ctx, id); err != nil {
 			return err
 		}
 		return nil
@@ -401,7 +454,7 @@ func (h *Host) control(ctx context.Context, id string, env mail.Envelope) error 
 	}
 	hd, open := h.Get(id)
 	if !open {
-		if _, err := h.Open(ctx, id); err != nil {
+		if _, err := h.OpenExisting(ctx, id); err != nil {
 			return err
 		}
 		hd, open = h.Get(id)
@@ -753,8 +806,10 @@ func (h *Host) kickFlush() {
 		return
 	}
 	h.flushing = true
+	h.flushWG.Add(1)
 	h.flushMu.Unlock()
 	go func() {
+		defer h.flushWG.Done()
 		for {
 			if _, err := h.FlushOutbox(context.Background()); err != nil {
 				h.publish("", "mail.failed", map[string]any{"error": err.Error()})
@@ -777,6 +832,10 @@ func (h *Host) kickFlush() {
 // 同一个 Host 内串行执行（并发调用排队），同一条外发不会被两个调用同时读到并重复投递。
 // 不要在 actor 协程里调用：投递 control 会同步等目标 actor 受理命令。
 func (h *Host) FlushOutbox(ctx context.Context) (int, error) {
+	if !h.enter() {
+		return 0, ErrClosed
+	}
+	defer h.workers.Done()
 	h.flushRun.Lock()
 	defer h.flushRun.Unlock()
 	// 原子认领（C6 / A9）：同进程多个派发者、多个进程共用一个库都不会投同一条；
@@ -786,13 +845,24 @@ func (h *Host) FlushOutbox(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	sent := 0
-	for _, it := range items {
+	for index, it := range items {
 		var env mail.Envelope
 		if err := json.Unmarshal(it.Envelope, &env); err != nil {
 			_ = h.DB.DeadOutbox(ctx, it.ID, "信封无法解析："+err.Error())
 			continue
 		}
 		err := h.deliverQueued(ctx, env)
+		if errors.Is(err, ErrClosed) {
+			h.mu.Lock()
+			stopping := h.stopping
+			h.mu.Unlock()
+			if stopping {
+				for _, pending := range items[index:] {
+					_ = h.DB.ReleaseOutbox(context.WithoutCancel(ctx), pending.ID, h.leaseHolder())
+				}
+				return sent, ErrClosed
+			}
+		}
 		switch {
 		case err == nil:
 			sent++

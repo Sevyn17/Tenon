@@ -29,7 +29,7 @@ func (s *Store) SetSessionStatus(ctx context.Context, sessionID, from, to string
 		return err
 	}
 	defer s.mu.Unlock()
-	x := s.live(sessionID)
+	x := s.writableLive(sessionID)
 	if x == nil {
 		return store.ErrNotFound
 	}

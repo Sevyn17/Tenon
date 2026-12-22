@@ -652,10 +652,15 @@ type App struct {
 	scope           *component.Scope
 	builder         *assemble.Builder
 	// kern 内核与宿主参数（WithKernel、WithSleepAfter）；bgStop 后台循环的取消函数。
-	kern    assemble.Kernel
-	bgStop  context.CancelFunc
-	started bool
-	closed  bool
+	kern      assemble.Kernel
+	bgStop    context.CancelFunc
+	started   bool
+	closed    bool
+	closeDone chan struct{}
+	closeErr  error
+	closing   chan struct{}
+	turnGates map[string]*turnGate
+	dbReads   sync.WaitGroup
 }
 
 // —— 存储句柄：外部 store.Store + 内存工件 —— //

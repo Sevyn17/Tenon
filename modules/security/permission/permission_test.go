@@ -3,6 +3,7 @@ package permission
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -326,6 +327,32 @@ func TestProjectModesIgnored(t *testing.T) {
 		t.Fatalf("项目 permissions.toml 的 mode 不应生效，得 %s", m)
 	}
 }
+
+type permissionHeadStore struct {
+	store.Store
+	test *testing.T
+}
+
+func (db permissionHeadStore) Load(ctx context.Context, id string, base *int) (*store.Loaded, error) {
+	if id != "history" || base == nil || *base != math.MaxInt {
+		db.test.Fatal("permission lookup must only load the header")
+	}
+	loaded := &store.Loaded{}
+	loaded.Snapshot.Header.Ext = map[string]any{ExtMode: string(Default), ExtRules: []any{"fs.read"}}
+	return loaded, nil
+}
+
+func TestPermissionLoadsHeaderOnly(t *testing.T) {
+	sessions, err := open(t.TempDir(), Config{}, "", "", func() store.Store { return permissionHeadStore{test: t} }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mode, rules := sessions.Load("history")
+	if mode != Default || len(rules) != 1 || rules[0] != "fs.read" {
+		t.Fatalf("mode=%q rules=%v", mode, rules)
+	}
+}
+
 func TestRegistryCustomModes(t *testing.T) {
 	user, proj := t.TempDir(), t.TempDir()
 	write := func(dir, name, body string) {

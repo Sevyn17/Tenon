@@ -48,6 +48,7 @@ func jobID(t *testing.T, out string) string {
 
 func TestShellJobReportsTasks(t *testing.T) {
 	s := NewShell(t.TempDir())
+	t.Cleanup(s.Close)
 	sink := &recSink{}
 	s.Tasks = sink
 	out, isErr := callT(t, s, "shell", `{"command":`+q("echo hi")+`,"background":true}`)
@@ -55,9 +56,7 @@ func TestShellJobReportsTasks(t *testing.T) {
 		t.Fatalf("启动失败：%q", out)
 	}
 	id := jobID(t, out)
-	if out, _ := callT(t, s, "job_output", `{"id":"`+id+`","wait":true,"timeout":20}`); !strings.Contains(out, "已结束") {
-		t.Fatalf("job 应已结束：%q", out)
-	}
+	waitJobSuccess(t, s, "", id)
 	evs, ts := sink.snap()
 	if strings.Join(evs, ",") != "started,ended" {
 		t.Fatalf("登记序列：%v", evs)

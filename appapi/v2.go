@@ -162,6 +162,8 @@ func AsError(err error) *Error {
 	out := &Error{Code: wire.CodeInternal, Message: err.Error(), err: err}
 	reason := ""
 	switch {
+	case errors.Is(err, host.ErrRewindUnknown):
+		out.Code, reason = wire.CodeConflict, wire.ConflictRewindUnknown
 	case errors.Is(err, host.ErrBusy):
 		out.Code, out.Retry = wire.CodeBusy, true
 	case errors.Is(err, host.ErrStale):
@@ -860,7 +862,7 @@ func (v *App) Create(ctx context.Context, in wire.CreateArgs) (wire.SessionSnaps
 		meta, _ = json.Marshal(bm)
 	}
 	if _, err := v.o.Host.CreateIn(ctx, id, in.Definition, in.Workdir, meta); err != nil {
-		if !errors.Is(err, store.ErrConflict) {
+		if !errors.Is(err, host.ErrSessionExists) {
 			return wire.SessionSnapshot{}, err
 		}
 		if in.ClientID != "" && v.createdBy(ctx, id, in.ClientID) {
@@ -929,6 +931,9 @@ func (v *App) createdBy(ctx context.Context, id, clientID string) bool {
 	if err != nil {
 		return false
 	}
+	if _, forked := store.ForkOf(l.Meta.Meta); forked {
+		return false
+	}
 	var m map[string]any
 	_ = json.Unmarshal(l.Meta.Meta, &m)
 	s, _ := m[metaClientID].(string)
@@ -969,6 +974,10 @@ func (v *App) snapshot(ctx context.Context, id string) (wire.SessionSnapshot, er
 	if err != nil {
 		return wire.SessionSnapshot{}, err
 	}
+	return v.snapshotFrom(ctx, id, l)
+}
+
+func (v *App) snapshotFrom(ctx context.Context, id string, l *store.Loaded) (wire.SessionSnapshot, error) {
 	h := l.Snapshot.Header
 	modeHdr := h // 档位持久化在顶层会话头上（子会话跟随顶层）
 	if top := topOf(id); top != id {
@@ -1315,7 +1324,7 @@ func (v *App) Compact(ctx context.Context, in wire.CompactArgs) (wire.CompactRes
 	for _, p := range view.Summary {
 		sum += p.Text
 	}
-	if err := hd.Do(host.Command{Kind: host.Compact, Text: sum, Upto: view.Upto, IfCursor: in.IfCursor}); err != nil {
+	if err := hd.Do(host.Command{Kind: host.Compact, Text: sum, Upto: view.Upto, IfCursor: &l.Cursor, CompactMeta: meta}); err != nil {
 		return wire.CompactResult{}, err
 	}
 	return wire.CompactResult{Summary: sum, Upto: view.Upto, TokensBefore: intOf(meta["tokens_before"]),
@@ -1356,38 +1365,41 @@ func (v *App) Fork(ctx context.Context, in wire.ForkArgs) (wire.SessionSnapshot,
 	if err := validID(to); err != nil {
 		return wire.SessionSnapshot{}, err
 	}
-	if hd, ok := v.o.Host.Get(in.Session); ok && hd.InTurn() {
-		return wire.SessionSnapshot{}, fmt.Errorf("%w: source session %s has a turn in progress", session.ErrNotIdle, in.Session)
+	if in.Upto != nil && in.UptoTurn != nil {
+		return wire.SessionSnapshot{}, invalid("upto and upto_turn are mutually exclusive")
 	}
-	upto := -1
+	if in.Origin == "" {
+		in.Origin = "fork"
+	}
+	options := host.ForkOptions{Upto: -1, UptoTurn: in.UptoTurn, Origin: in.Origin, IfCursor: in.IfCursor}
 	if in.Upto != nil {
-		if in.UptoTurn != nil {
-			return wire.SessionSnapshot{}, invalid("upto and upto_turn are mutually exclusive")
-		}
-		upto = *in.Upto
+		options.Upto = *in.Upto
 	}
-	if in.UptoTurn != nil { // 客户端改进 M8 协议T15：分叉到第 N 回合起点（不含第 N 回合）
-		u, err := v.uptoTurn(ctx, in.Session, *in.UptoTurn)
+	if in.ClientID != "" {
+		identity, err := json.Marshal([]any{in.Session, to, in.ClientID, in.Origin, options.Upto, in.UptoTurn, in.IfCursor})
 		if err != nil {
 			return wire.SessionSnapshot{}, err
 		}
-		upto = u
+		options.RequestID = derivedID("fork-v1-", string(identity))
 	}
-	if _, err := v.o.Host.ForkIf(ctx, in.Session, to, upto, in.Origin, in.IfCursor); err != nil {
-		if !errors.Is(err, store.ErrConflict) {
+	_, err := v.o.Host.ForkWith(ctx, in.Session, to, options)
+	if err == nil {
+		return v.snapshot(ctx, to)
+	}
+	if !errors.Is(err, host.ErrSessionExists) {
+		return wire.SessionSnapshot{}, err
+	}
+	if options.RequestID != "" {
+		loaded, err := host.LoadHead(ctx, v.o.DB, to)
+		if err != nil {
 			return wire.SessionSnapshot{}, err
 		}
-		if in.ClientID != "" {
-			if l, e := host.LoadHead(ctx, v.o.DB, to); e == nil {
-				if f, ok := store.ForkOf(l.Meta.Meta); !ok || f.From != in.Session {
-					return wire.SessionSnapshot{}, conflict(wire.ConflictExists, "session %s already exists", to)
-				}
-				return v.snapshot(ctx, to)
-			}
+		info, forked := store.ForkOf(loaded.Meta.Meta)
+		if forked && info.From == in.Session && info.Kind == in.Origin && loaded.Snapshot.Header.Ext[host.ExtForkRequest] == options.RequestID {
+			return v.snapshotFrom(ctx, to, loaded)
 		}
-		return wire.SessionSnapshot{}, conflict(wire.ConflictExists, "session %s already exists", to)
 	}
-	return v.snapshot(ctx, to)
+	return wire.SessionSnapshot{}, conflict(wire.ConflictExists, "session %s already exists", to)
 }
 
 // turnRange 回合 turn 的条目区间 [from, to)：存储实现了 store.TurnRangeStore 就走它（sqlite 按索引查），
@@ -1411,39 +1423,6 @@ func (v *App) turnRange(ctx context.Context, id string, turn uint32) (int, int, 
 		to, ok = i+1, true
 	}
 	return from, to, ok, nil
-}
-
-// uptoTurn fork {upto_turn: n} 换算成 upto：第 n 回合首条条目的下标；n = 最后一回合 + 1 时为 -1（整个会话）。
-// n < 1、n > 最后一回合 + 1 或日志里没有第 n 回合返回 invalid。
-func (v *App) uptoTurn(ctx context.Context, id string, n uint32) (int, error) {
-	l, err := host.LoadHead(ctx, v.o.DB, id)
-	if err != nil {
-		return 0, err
-	}
-	var last uint32
-	if ln := l.Snapshot.Header.LogLen; ln > 0 {
-		es, err := v.o.DB.Entries(ctx, id, ln-1, ln)
-		if err != nil {
-			return 0, err
-		}
-		if len(es) > 0 {
-			last = es[0].Turn
-		}
-	}
-	if n < 1 || n > last+1 {
-		return 0, invalid("upto_turn=%d out of range [1, %d]", n, last+1)
-	}
-	if n == last+1 {
-		return -1, nil
-	}
-	from, _, ok, err := v.turnRange(ctx, id, n)
-	if err != nil {
-		return 0, err
-	}
-	if !ok {
-		return 0, invalid("turn %d does not exist", n)
-	}
-	return from, nil
 }
 
 // —— 查询与设置 ——

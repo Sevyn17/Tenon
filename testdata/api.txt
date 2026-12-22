@@ -301,9 +301,10 @@ github.com/Sevyn17/tenon/appapi/wire: type Confirm struct{Text string; Danger bo
 github.com/Sevyn17/tenon/appapi/wire: const ConflictAnswered untyped string
 github.com/Sevyn17/tenon/appapi/wire: const ConflictExists untyped string
 github.com/Sevyn17/tenon/appapi/wire: const ConflictLeased untyped string
+github.com/Sevyn17/tenon/appapi/wire: const ConflictRewindUnknown untyped string
 github.com/Sevyn17/tenon/appapi/wire: const ConflictStale untyped string
 github.com/Sevyn17/tenon/appapi/wire: type CreateArgs struct{Session string; Definition string; ClientID string; Source string; Ref string; Title string; Workdir string}
-github.com/Sevyn17/tenon/appapi/wire: type CursorRef struct{Cursor int64}
+github.com/Sevyn17/tenon/appapi/wire: type CursorRef struct{Cursor int64; SubscriptionID string}
 github.com/Sevyn17/tenon/appapi/wire: type DeclAction struct{Kind string; Cmd string; Args map[string]any; Panel string; Params map[string]any; Text string; Interaction string; Response any}
 github.com/Sevyn17/tenon/appapi/wire: func DeclActionKinds() []string
 github.com/Sevyn17/tenon/appapi/wire: type DeclNode struct{Type string; Children []DeclNode; Gap int; Align string; Text string; Tone string; Size string; Bold bool; Code string; Lang string; Diff string; Items []DeclNode; Ordered bool; Columns []string; Rows [][]any; Value any; Label string; Action *DeclAction; Variant string; Schema map[string]any; Submit string}
@@ -460,7 +461,7 @@ github.com/Sevyn17/tenon/appapi/wire: type StateChanged struct{RunState string; 
 github.com/Sevyn17/tenon/appapi/wire: type Stats struct{Attempts int; Reported int; Missing int; Errors int; Input uint64; Output uint64; CacheRead uint64; CacheWrite uint64; HitRate float64; ToolCalls int; Compacts int; LastRequest string; Composition encoding/json.RawMessage}
 github.com/Sevyn17/tenon/appapi/wire: type SteerArgs struct{Session string; Text string; ClientID string}
 github.com/Sevyn17/tenon/appapi/wire: type StreamRef struct{StreamID string}
-github.com/Sevyn17/tenon/appapi/wire: type SubscribeArgs struct{Session string; After *int64; Children bool}
+github.com/Sevyn17/tenon/appapi/wire: type SubscribeArgs struct{Session string; After *int64; Children bool; SubscriptionID string}
 github.com/Sevyn17/tenon/appapi/wire: type ToolArgsDelta struct{CallID string; Text string}
 github.com/Sevyn17/tenon/appapi/wire: type ToolCall struct{ID string; Name string; Args encoding/json.RawMessage}
 github.com/Sevyn17/tenon/appapi/wire: type ToolEnded struct{CallID string; Status string; Preview string; OutputRef string}

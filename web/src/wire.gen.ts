@@ -29,7 +29,7 @@ export type VolatileEvent = (typeof VolatileEvents)[number];
 export const ErrorCodes = ["bad_request", "invalid", "not_found", "closed", "not_idle", "busy", "conflict", "denied", "need_confirm", "cursor_expired", "unauthorized", "forbidden", "unsupported", "internal"] as const;
 export type ErrorCode = (typeof ErrorCodes)[number];
 
-export const ConflictReasons = ["exists", "answered", "stale", "leased"] as const;
+export const ConflictReasons = ["exists", "answered", "stale", "leased", "rewind_unknown"] as const;
 export type ConflictReason = (typeof ConflictReasons)[number];
 
 export const Risks = ["exec", "network", "write", "config", "prompt", "commands"] as const;
@@ -406,6 +406,7 @@ export interface Notice {
 
 export interface CursorRef {
   cursor: number;
+  subscription_id?: string;
 }
 
 export interface SessionsChanged {
@@ -523,6 +524,7 @@ export interface SubscribeArgs {
   session: string;
   after?: number;
   children?: boolean;
+  subscription_id?: string;
 }
 
 export interface EntriesArgs {

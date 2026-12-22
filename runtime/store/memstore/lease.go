@@ -18,7 +18,7 @@ func (s *Store) AcquireLease(ctx context.Context, sessionID, holder string) (int
 		return 0, err
 	}
 	defer s.mu.Unlock()
-	x := s.live(sessionID)
+	x := s.writableLive(sessionID)
 	if x == nil {
 		return 0, store.ErrNotFound
 	}
@@ -40,7 +40,6 @@ func (s *Store) RenewLease(ctx context.Context, sessionID, holder string, epoch 
 	if x == nil || x.leaseHolder != holder || x.leaseEpoch != epoch {
 		return fmt.Errorf("%w: 会话 %s 纪元 %d 不再由 %s 持有", store.ErrLeaseLost, sessionID, epoch, holder)
 	}
-	x.leaseHolder = holder
 	return nil
 }
 
@@ -57,6 +56,6 @@ func (s *Store) ReleaseLease(ctx context.Context, sessionID, holder string, epoc
 	if x == nil || x.leaseHolder != holder || x.leaseEpoch != epoch {
 		return nil
 	}
-	x.leaseHolder = ""
+	s.writable(sessionID).leaseHolder = ""
 	return nil
 }

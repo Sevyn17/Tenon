@@ -117,7 +117,7 @@ type Compat struct {
 type Request struct {
 	Req        session.Request
 	RequestID  string // need id：回交内核用（R3）
-	AttemptKey string // 发厂商的幂等键 = need id + 计划项序号（R3），调度器填
+	AttemptKey string
 	SessionKey string // 会话缓存亲和 id（D5）
 	// Media 可空：按媒体引用（artifact://<sha256>）取回内容，适配器发图片用（见 SplitContent）。
 	Media func(uri string) ([]byte, error)
