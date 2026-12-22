@@ -8,22 +8,53 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Sevyn17/tenon/runtime/agent"
 	"github.com/Sevyn17/tenon/runtime/mail"
+	"github.com/Sevyn17/tenon/runtime/session"
 	"github.com/Sevyn17/tenon/runtime/store"
 )
+
+func newOutboxSender(test *testing.T, host *Host) *agent.Agent {
+	test.Helper()
+	sender, config, err := host.New("s1", "")
+	if err != nil {
+		test.Fatal(err)
+	}
+	if _, err := sender.Open(test.Context(), config); err != nil {
+		test.Fatal(err)
+	}
+	return sender
+}
+
+func enqueueAfterTurn(test *testing.T, host *Host, source string, envelope mail.Envelope) {
+	test.Helper()
+	if err := envelope.Normalize(); err != nil {
+		test.Fatal(err)
+	}
+	data, err := json.Marshal(envelope)
+	if err != nil {
+		test.Fatal(err)
+	}
+	host.Hooks.AfterTurn = func(id string, _ session.EndReason) {
+		if id == source {
+			handle, ok := host.Get(id)
+			if !ok {
+				test.Errorf("missing outbox sender: %s", id)
+				return
+			}
+			handle.Agent().EnqueueOutbox(envelope.ID, data)
+		}
+	}
+}
 
 // 回合提交后 actor 自己派发发件箱：发给本会话的 control（close / interrupt）不能在 actor 协程里
 // 同步等自己受理命令（旧行为：FlushOutbox → control → hd.Do(Close) 等自己，死锁）。
 func TestOutboxControlToSelfDoesNotDeadlock(t *testing.T) {
 	r := newRig(t, nil, &fakeModel{})
-	hd := mustOpen(t, r.h, "s1")
 	env := mail.Envelope{From: mail.Address{Kind: mail.AddrComponent, ID: "test"},
 		To: mail.Address{Kind: mail.AddrSession, ID: "s1"}, Kind: mail.KindControl, Body: "close"}
-	if err := env.Normalize(); err != nil {
-		t.Fatal(err)
-	}
-	b, _ := json.Marshal(env)
-	hd.Agent().EnqueueOutbox(env.ID, b)
+	enqueueAfterTurn(t, r.h, "s1", env)
+	hd := mustOpen(t, r.h, "s1")
 	if err := hd.Do(Command{Kind: Send, Text: "你好"}); err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +70,7 @@ func TestOutboxControlToSelfDoesNotDeadlock(t *testing.T) {
 func TestOutboxPoisonDeadLettered(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t, nil, &fakeModel{})
-	hd := mustOpen(t, r.h, "s1")
+	sender := newOutboxSender(t, r.h)
 	mustOpen(t, r.h, "s2")
 	put := func(env mail.Envelope) {
 		t.Helper()
@@ -47,14 +78,14 @@ func TestOutboxPoisonDeadLettered(t *testing.T) {
 			t.Fatal(err)
 		}
 		b, _ := json.Marshal(env)
-		hd.Agent().EnqueueOutbox(env.ID, b)
+		sender.EnqueueOutbox(env.ID, b)
 	}
 	for i := 0; i < OutboxBatch+5; i++ { // 一批以上的毒消息：发给还不支持的 component: 地址
 		put(mail.Envelope{From: mail.Address{Kind: mail.AddrComponent, ID: "t"}, To: mail.Address{Kind: mail.AddrComponent, ID: "x"}, Body: "poison"})
 	}
 	put(mail.Envelope{From: mail.Address{Kind: mail.AddrComponent, ID: "t"}, To: mail.Address{Kind: mail.AddrSession, ID: "s2"},
 		Kind: mail.KindNotify, Mode: mail.ModeContext, Body: "正常的信"})
-	if err := hd.Agent().Commit(ctx); err != nil {
+	if err := sender.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 3; i++ {
@@ -98,15 +129,15 @@ func TestOutboxTwoHostsDeliverOnce(t *testing.T) {
 	ctx := context.Background()
 	r1 := newRig(t, nil, &fakeModel{})
 	r2 := newRig(t, r1.db, &fakeModel{})
-	hd := mustOpen(t, r1.h, "s1")
+	sender := newOutboxSender(t, r1.h)
 	env := mail.Envelope{From: mail.Address{Kind: mail.AddrComponent, ID: "test"},
 		To: mail.Address{Kind: "agent", ID: "worker"}, Body: "任务"}
 	if err := env.Normalize(); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := json.Marshal(env)
-	hd.Agent().EnqueueOutbox(env.ID, b)
-	if err := hd.Agent().Commit(ctx); err != nil {
+	sender.EnqueueOutbox(env.ID, b)
+	if err := sender.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	before, _ := r1.db.ListSessions(ctx, 0, 100)
@@ -129,15 +160,15 @@ func TestOutboxTwoHostsDeliverOnce(t *testing.T) {
 func TestOutboxConcurrentFlushDeliversOnce(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t, nil, &fakeModel{})
-	hd := mustOpen(t, r.h, "s1")
+	sender := newOutboxSender(t, r.h)
 	env := mail.Envelope{From: mail.Address{Kind: mail.AddrComponent, ID: "test"},
 		To: mail.Address{Kind: "agent", ID: "worker"}, Body: "任务"}
 	if err := env.Normalize(); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := json.Marshal(env)
-	hd.Agent().EnqueueOutbox(env.ID, b)
-	if err := hd.Agent().Commit(ctx); err != nil { // 只落库、不派发（不走回合）
+	sender.EnqueueOutbox(env.ID, b)
+	if err := sender.Commit(ctx); err != nil { // 只落库、不派发（不走回合）
 		t.Fatal(err)
 	}
 	before, err := r.db.ListSessions(ctx, 0, 100)
@@ -174,15 +205,15 @@ func TestOutboxConcurrentFlushDeliversOnce(t *testing.T) {
 func TestMaintainPrunesOldRows(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t, nil, &fakeModel{})
-	hd := mustOpen(t, r.h, "s1")
+	sender := newOutboxSender(t, r.h)
 	for _, id := range []string{"sent", "open"} {
 		env := mail.Envelope{ID: id, From: mail.Address{Kind: mail.AddrComponent, ID: "t"},
 			To: mail.Address{Kind: mail.AddrSession, ID: "nope"}, Body: id}
 		_ = env.Normalize()
 		b, _ := json.Marshal(env)
-		hd.Agent().EnqueueOutbox(id, b)
+		sender.EnqueueOutbox(id, b)
 	}
-	if err := hd.Agent().Commit(ctx); err != nil {
+	if err := sender.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	_ = r.db.MarkOutbox(ctx, "sent")

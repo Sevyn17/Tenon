@@ -4,12 +4,50 @@ package host
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/Sevyn17/tenon/runtime/component"
 )
+
+func TestRejectedRecoveryAllowsIdleWrites(test *testing.T) {
+	fixture := newRig(test, nil, &fakeModel{})
+	defer fixture.h.Close()
+	original, config, err := fixture.h.New("waiting", "")
+	if err != nil {
+		test.Fatal(err)
+	}
+	if _, err := original.Open(test.Context(), config); err != nil {
+		test.Fatal(err)
+	}
+	if _, err := original.Core.Input(text("previous"), nil); err != nil {
+		test.Fatal(err)
+	}
+	if err := original.Commit(test.Context()); err != nil {
+		test.Fatal(err)
+	}
+	rejected := errors.New("recovery rejected")
+	fixture.h.TurnChain = func(kernel func(context.Context, component.TurnReq) (component.TurnResp, error)) func(context.Context, component.TurnReq) (component.TurnResp, error) {
+		return func(ctx context.Context, request component.TurnReq) (component.TurnResp, error) {
+			if request.Resumed {
+				return component.TurnResp{}, rejected
+			}
+			return kernel(ctx, request)
+		}
+	}
+	handle := mustOpen(test, fixture.h, "waiting")
+	if err := handle.Wait(); !errors.Is(err, rejected) {
+		test.Fatalf("expected recovery rejection, got %v", err)
+	}
+	if err := handle.Do(Command{Kind: SetExt, Key: "theme", Value: "new"}); err != nil {
+		test.Fatalf("idle write after rejected recovery: %v", err)
+	}
+	if err := sendWait(test, handle, "next"); err != nil {
+		test.Fatal(err)
+	}
+}
 
 // 崩溃恢复：换宿主打开同一会话，未完成回合的 Turn 链重跑且 Resumed=true。
 func TestTurnMWRerunOnResume(t *testing.T) {

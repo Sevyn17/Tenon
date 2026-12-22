@@ -11,6 +11,7 @@ import (
 	"github.com/Sevyn17/tenon/appapi"
 	"github.com/Sevyn17/tenon/runtime/assemble"
 	"github.com/Sevyn17/tenon/runtime/component"
+	"github.com/Sevyn17/tenon/runtime/host"
 	"github.com/Sevyn17/tenon/runtime/session"
 )
 
@@ -230,7 +231,8 @@ func (a *App) History(ctx context.Context, id string) ([]*Entry, error) {
 	if err := checkTenant(ctx); err != nil {
 		return nil, err
 	}
-	l, err := handle.DB().Load(ctx, id, nil)
+	start := 0
+	l, err := handle.DB().Load(ctx, id, &start)
 	if err != nil {
 		return nil, wrapErr(err)
 	}
@@ -241,49 +243,71 @@ func (a *App) History(ctx context.Context, id string) ([]*Entry, error) {
 }
 
 func lastAssistant(ctx context.Context, db assemble.DBHandle, id, inputID string) (string, error) {
-	l, err := db.DB().Load(ctx, id, nil)
+	database := db.DB()
+	head, err := host.LoadHead(ctx, database, id)
 	if err != nil {
 		return "", err
 	}
-	if l == nil {
+	if head == nil {
 		return "", fmt.Errorf("%w: 会话 %s", ErrNotFound, id)
 	}
-	entries := l.Snapshot.Entries
-	base := l.Snapshot.Base
+	length, tailID := head.Snapshot.Header.LogLen, head.Snapshot.Header.LastEntryID
+	if length < 0 || (length == 0) != (tailID == "") {
+		return "", fmt.Errorf("%w: 回复日志头部不一致", ErrConflict)
+	}
+	end := length
+	pageSize := 8
 	var latest *Entry
-	for {
+	var answer *session.AssistantItem
+scan:
+	for end > 0 {
+		from := max(0, end-pageSize)
+		entries, err := database.Entries(ctx, id, from, end)
+		if err != nil {
+			return "", err
+		}
+		if len(entries) != end-from {
+			return "", fmt.Errorf("%w: 回复日志区间 [%d,%d) 不完整", ErrConflict, from, end)
+		}
 		for index := len(entries) - 1; index >= 0; index-- {
 			entry := entries[index]
-			if entry == nil {
-				continue
+			if entry == nil || entry.ID == "" || from+index == length-1 && entry.ID != tailID {
+				return "", fmt.Errorf("%w: 回复日志条目不一致", ErrConflict)
 			}
 			if entry.Item.Assistant != nil && (latest == nil || latest.Turn != entry.Turn) {
 				latest = entry
 			}
-			if entry.Item.User == nil || !containsInput(entry.Meta[session.MetaClientIDs], inputID) {
-				continue
-			}
-			if latest == nil || latest.Turn != entry.Turn {
-				return "", nil
-			}
-			var text strings.Builder
-			for _, part := range latest.Item.Assistant.Content {
-				if part.Kind == "text" {
-					text.WriteString(part.Text)
+			if entry.Item.User != nil && containsInput(entry.Meta[session.MetaClientIDs], inputID) {
+				if latest != nil && latest.Turn == entry.Turn {
+					answer = latest.Item.Assistant
 				}
+				break scan
 			}
-			return text.String(), nil
 		}
-		if base == 0 {
-			return "", nil
+		if from == 0 {
+			break
 		}
-		from := max(0, base-128)
-		entries, err = db.DB().Entries(ctx, id, from, base)
+		end, pageSize = from, 128
+	}
+	if end < length {
+		tail, err := database.Entries(ctx, id, length-1, length)
 		if err != nil {
 			return "", err
 		}
-		base = from
+		if len(tail) != 1 || tail[0] == nil || tail[0].ID != tailID {
+			return "", fmt.Errorf("%w: 读取回复期间会话历史已改变", ErrConflict)
+		}
 	}
+	if answer == nil {
+		return "", nil
+	}
+	var text strings.Builder
+	for _, part := range answer.Content {
+		if part.Kind == "text" {
+			text.WriteString(part.Text)
+		}
+	}
+	return text.String(), nil
 }
 
 func containsInput(value any, inputID string) bool {

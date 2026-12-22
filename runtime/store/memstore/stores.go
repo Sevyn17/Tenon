@@ -4,6 +4,7 @@ package memstore
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"time"
 
@@ -21,13 +22,17 @@ func (s *Store) Admit(ctx context.Context, sessionID string, it store.InboxItem)
 	if it.Trust == "" {
 		it.Trust = "trusted"
 	}
-	for _, r := range s.inbox[sessionID] {
-		if r.it.ItemID == it.ItemID {
-			return false, nil
-		}
+	queue := s.inbox[sessionID]
+	if queue == nil {
+		queue = &mailbox{seen: make(map[string]struct{})}
+		s.inbox[sessionID] = queue
+	}
+	if _, exists := queue.seen[it.ItemID]; exists {
+		return false, nil
 	}
 	it.At = time.UnixMilli(s.now())
-	s.inbox[sessionID] = append(s.inbox[sessionID], inboxRow{it: it})
+	queue.seen[it.ItemID] = struct{}{}
+	queue.pending = append(queue.pending, it)
 	return true, nil
 }
 
@@ -37,13 +42,10 @@ func (s *Store) Inbox(ctx context.Context, sessionID string) ([]store.InboxItem,
 		return nil, err
 	}
 	defer s.mu.Unlock()
-	var out []store.InboxItem
-	for _, r := range s.inbox[sessionID] {
-		if !r.consumed {
-			out = append(out, r.it)
-		}
+	if queue := s.inbox[sessionID]; queue != nil && len(queue.pending) != 0 {
+		return slices.Clone(queue.pending), nil
 	}
-	return out, nil
+	return nil, nil
 }
 
 // InInbox 报告某项是否仍待处理（未消费）。
@@ -52,31 +54,29 @@ func (s *Store) InInbox(ctx context.Context, sessionID, itemID string) (bool, er
 		return false, err
 	}
 	defer s.mu.Unlock()
-	for _, r := range s.inbox[sessionID] {
-		if r.it.ItemID == itemID {
-			return !r.consumed, nil
-		}
-	}
-	return false, nil
+	return s.inbox[sessionID].index(itemID) >= 0, nil
 }
 
-// Unqueue 取消一条未消费的排队输入（kind = queued，客户端改进 M12 协议T20）：标记为已消费，行保留。
+func (queue *mailbox) index(itemID string) int {
+	if queue == nil {
+		return -1
+	}
+	return slices.IndexFunc(queue.pending, func(item store.InboxItem) bool { return item.ItemID == itemID })
+}
+
+// Unqueue 取消一条未消费的排队输入（kind = queued，客户端改进 M12 协议T20），保留去重键。
 func (s *Store) Unqueue(ctx context.Context, sessionID, itemID string) (bool, error) {
 	if err := s.lock(); err != nil {
 		return false, err
 	}
 	defer s.mu.Unlock()
-	q := s.inbox[sessionID]
-	for i := range q {
-		if q[i].it.ItemID == itemID {
-			if q[i].consumed || q[i].it.Kind != store.InboxQueued {
-				return false, nil
-			}
-			q[i].consumed = true
-			return true, nil
-		}
+	queue := s.inbox[sessionID]
+	index := queue.index(itemID)
+	if index < 0 || queue.pending[index].Kind != store.InboxQueued {
+		return false, nil
 	}
-	return false, nil
+	queue.pending = slices.Delete(queue.pending, index, index+1)
+	return true, nil
 }
 
 var _ store.QueueStore = (*Store)(nil)

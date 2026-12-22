@@ -416,6 +416,13 @@ func TestCancelSemantics(t *testing.T) {
 
 // —— tool span ——
 
+func TestSpanResultBytes(test *testing.T) {
+	content := session.Content{session.NewTextPart("hello"), {Kind: "media", Text: "ignored"}, session.NewTextPart("世界")}
+	if got := contentLen(content); got != len("hello世界") || got != len(contentText(content)) {
+		test.Fatalf("text bytes: %d", got)
+	}
+}
+
 func TestSpanPerCall(t *testing.T) {
 	var mu sync.Mutex
 	var evs []SpanEvent

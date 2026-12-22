@@ -79,7 +79,11 @@ func (s crashStore) FinishTool(ctx context.Context, sid, cid, from, out string) 
 	if s.at == "tool_ran" {
 		return errCrash
 	}
-	return s.ToolStore.FinishTool(ctx, sid, cid, from, out)
+	err := s.ToolStore.FinishTool(ctx, sid, cid, from, out)
+	if err == nil && s.at == "tool_recorded" {
+		return errCrash
+	}
+	return err
 }
 
 type agentOpts struct {
