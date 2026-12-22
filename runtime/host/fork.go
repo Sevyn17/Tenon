@@ -18,6 +18,85 @@ import (
 	"github.com/Sevyn17/tenon/runtime/store"
 )
 
+const ExtForkRequest = "rt.fork_request"
+
+type ForkOptions struct {
+	Upto      int
+	UptoTurn  *uint32
+	Origin    string
+	IfCursor  *int64
+	RequestID string
+}
+
+type forkSource struct {
+	loaded *store.Loaded
+	core   *session.Core
+	origin string
+}
+
+// prepareFork 对 ForkIf 和 ForkAs 共用来源、游标和分叉边界校验。
+func (h *Host) prepareFork(ctx context.Context, src, dst string, options ForkOptions) (forkSource, error) {
+	upto, origin, ifCursor := options.Upto, options.Origin, options.IfCursor
+	if h.New == nil {
+		return forkSource{}, errors.New("host: 没有会话构造器，不能分叉")
+	}
+	if origin == "" {
+		origin = "fork"
+	}
+	if origin != "fork" && origin != "side" {
+		return forkSource{}, fmt.Errorf("host: fork 的 origin 只能是 fork / side，得到 %q", origin)
+	}
+	if err := h.checkDestination(ctx, dst); err != nil {
+		return forkSource{}, err
+	}
+	if handle, ok := h.Get(src); ok && handle.InTurn() {
+		return forkSource{}, fmt.Errorf("%w: 来源会话 %s 有进行中的回合，不能分叉", session.ErrNotIdle, src)
+	}
+	zero := 0
+	l, err := h.DB.Load(ctx, src, &zero)
+	if err != nil {
+		return forkSource{}, err
+	}
+	if ifCursor != nil && l.Cursor != *ifCursor {
+		return forkSource{}, fmt.Errorf("%w: 期望 %d，当前 %d", ErrStale, *ifCursor, l.Cursor)
+	}
+	core, err := session.Restore(l.Snapshot)
+	if err != nil {
+		return forkSource{}, err
+	}
+	if core.Status() != session.StatusIdle {
+		return forkSource{}, fmt.Errorf("%w: 来源会话 %s 有进行中的回合，不能分叉", session.ErrNotIdle, src)
+	}
+	logLen := l.Snapshot.Header.LogLen
+	if options.UptoTurn != nil {
+		turn := *options.UptoTurn
+		var last uint32
+		upto = logLen
+		for index, entry := range l.Snapshot.Entries {
+			if entry.Turn >= turn {
+				if entry.Turn != turn {
+					return forkSource{}, fmt.Errorf("%w: turn %d does not exist", session.ErrBadRewind, turn)
+				}
+				upto = index
+				break
+			}
+			last = entry.Turn
+		}
+		if turn == 0 || upto == logLen && turn != last+1 {
+			return forkSource{}, fmt.Errorf("%w: upto_turn=%d out of range [1, %d]", session.ErrBadRewind, turn, last+1)
+		}
+	}
+	if upto > logLen {
+		return forkSource{}, fmt.Errorf("%w: 分叉点 %d 超过日志长度 %d", session.ErrBadRewind, upto, logLen)
+	}
+	if upto >= 0 && upto < logLen {
+		if err := core.Rewind(upto); err != nil {
+			return forkSource{}, fmt.Errorf("host: 分叉点 %d 不是回合起点: %w", upto, err)
+		}
+	}
+	return forkSource{loaded: l, core: core, origin: origin}, nil
+}
+
 // Fork 从 src 的 [0, upto) 分出新会话 dst；upto < 0 表示整段日志。返回新会话句柄。
 func (h *Host) Fork(ctx context.Context, src, dst string, upto int, origin string) (Handle, error) {
 	return h.ForkIf(ctx, src, dst, upto, origin, nil)
@@ -26,40 +105,19 @@ func (h *Host) Fork(ctx context.Context, src, dst string, upto int, origin strin
 // ForkIf 同 Fork；ifCursor 非空时来源会话的当前事件游标必须等于它，否则返回 ErrStale（protocol 2 if_cursor）。
 // 目标已存在返回 store.ErrConflict。
 func (h *Host) ForkIf(ctx context.Context, src, dst string, upto int, origin string, ifCursor *int64) (Handle, error) {
-	if origin == "" {
-		origin = "fork"
-	}
-	if origin != "fork" && origin != "side" {
-		return Handle{}, fmt.Errorf("host: fork 的 origin 只能是 fork / side，得到 %q", origin)
-	}
+	return h.ForkWith(ctx, src, dst, ForkOptions{Upto: upto, Origin: origin, IfCursor: ifCursor})
+}
 
-	if ok, err := h.DB.Exists(ctx, dst); err != nil || ok {
-		if err == nil {
-			err = fmt.Errorf("%w: host: 会话 %s 已存在", store.ErrConflict, dst)
-		}
-		return Handle{}, err
+func (h *Host) ForkWith(ctx context.Context, src, dst string, options ForkOptions) (Handle, error) {
+	if !h.enter() {
+		return Handle{}, ErrClosed
 	}
-	zero := 0
-	l, err := h.DB.Load(ctx, src, &zero)
+	defer h.workers.Done()
+	srcState, err := h.prepareFork(ctx, src, dst, options)
 	if err != nil {
 		return Handle{}, err
 	}
-	if ifCursor != nil && l.Cursor != *ifCursor {
-		return Handle{}, fmt.Errorf("%w: 期望 %d，当前 %d", ErrStale, *ifCursor, l.Cursor)
-	}
-	core, err := session.Restore(l.Snapshot)
-	if err != nil {
-		return Handle{}, err
-	}
-	if core.Status() != session.StatusIdle {
-		return Handle{}, fmt.Errorf("%w: 来源会话 %s 有进行中的回合，不能分叉", session.ErrNotIdle, src)
-	}
-	if upto >= 0 && upto < l.Snapshot.Header.LogLen {
-		// 分叉点 = 某回合首条 User 的下标：Rewind(upto) 校验它是回合起点、截到 [0, upto) 并处理压缩边界。
-		if err := core.Rewind(upto); err != nil {
-			return Handle{}, fmt.Errorf("host: 分叉点 %d 不是回合起点: %w", upto, err)
-		}
-	}
+	l, core, origin := srcState.loaded, srcState.core, srcState.origin
 	snap := core.Snapshot()
 	src0 := snap.Entries
 	hdr := snap.Header
@@ -69,27 +127,29 @@ func (h *Host) ForkIf(ctx context.Context, src, dst string, upto int, origin str
 	}
 	hdr.LastEntryID = last
 	hdr.PendingModelRequestID = ""
+	delete(hdr.Ext, ExtForkRequest)
 	// 来源写进业务键 fork {from, upto, kind}（docs/89 §会话关系）：内核不认关系，分叉出的会话与别的会话一样平铺。
 	// 工作目录显式复制来源会话的（create 不继承）。
-	bm, err := store.MergeMeta(l.Meta.Meta, map[string]any{store.MetaFork: store.ForkInfo{From: src, Upto: hdr.LogLen, Kind: origin}})
+	bm, err := store.MergeMeta(l.Meta.Meta, map[string]any{"client_id": nil, store.MetaFork: store.ForkInfo{From: src, Upto: hdr.LogLen, Kind: origin}})
 	if err != nil {
 		return Handle{}, err
 	}
 	m := store.SessionMeta{ID: dst, AgentID: l.Meta.AgentID, Workdir: l.Meta.Workdir,
 		ConfigRef: l.Meta.ConfigRef, Creator: l.Meta.Creator, Title: l.Meta.Title,
 		Meta: bm, UseConfig: l.Meta.UseConfig} // 会话键不复制：分叉是新会话，键唯一
-	if err := h.DB.CreateSession(ctx, m, hdr, entries); err != nil {
-		return Handle{}, err
+	request := openRequest{meta: m, mode: createOnly, factory: h.New,
+		origin: Origin{Kind: origin, From: src, ForkUpto: hdr.LogLen},
+		fork:   func(meta store.SessionMeta) error { return h.DB.CreateSession(ctx, meta, hdr, entries) },
 	}
-	if err := h.created(ctx, dst, Origin{Kind: origin, ForkUpto: hdr.LogLen}); err != nil {
-		return Handle{}, err
+	if options.RequestID != "" {
+		request.pre = func(runtime *agent.Agent, _ *session.Config) error {
+			if err := runtime.Core.SetExt(ExtForkRequest, options.RequestID); err != nil {
+				return err
+			}
+			return runtime.Commit(ctx)
+		}
 	}
-	hd, err := h.open(ctx, dst, l.Meta.AgentID, h.New, nil)
-	if err != nil {
-		return Handle{}, err
-	}
-	// session.forked 已由 CreateSession 在建会话的同一事务里写成持久事件（06 10.5 表一）。
-	return hd, nil
+	return h.openSession(ctx, request)
 }
 
 // ForkAs 从 src 的 [0, upto) 分出新会话 dst，并按另一个智能体定义 def 重建新会话的配置：
@@ -97,41 +157,18 @@ func (h *Host) ForkIf(ctx context.Context, src, dst string, upto int, origin str
 // 历史条目、回合号、fork 元信息与工作目录仍来自 src。约束同 Fork：来源须 Idle、目标已存在返回
 // store.ErrConflict；upto < 0 表示整段日志。origin = fork（分支）/ side（旁支）。
 func (h *Host) ForkAs(ctx context.Context, src, dst, def string, upto int, origin string) (Handle, error) {
-	if origin == "" {
-		origin = "fork"
+	if !h.enter() {
+		return Handle{}, ErrClosed
 	}
-	if origin != "fork" && origin != "side" {
-		return Handle{}, fmt.Errorf("host: fork 的 origin 只能是 fork / side，得到 %q", origin)
-	}
+	defer h.workers.Done()
 	if def == "" {
 		return Handle{}, errors.New("host: ForkAs 缺智能体定义名")
 	}
-	if h.New == nil {
-		return Handle{}, errors.New("host: 没有会话构造器，不能分叉")
-	}
-	if ok, err := h.DB.Exists(ctx, dst); err != nil || ok {
-		if err == nil {
-			err = fmt.Errorf("%w: host: 会话 %s 已存在", store.ErrConflict, dst)
-		}
-		return Handle{}, err
-	}
-	zero := 0
-	l, err := h.DB.Load(ctx, src, &zero)
+	srcState, err := h.prepareFork(ctx, src, dst, ForkOptions{Upto: upto, Origin: origin})
 	if err != nil {
 		return Handle{}, err
 	}
-	core, err := session.Restore(l.Snapshot)
-	if err != nil {
-		return Handle{}, err
-	}
-	if core.Status() != session.StatusIdle {
-		return Handle{}, fmt.Errorf("%w: 来源会话 %s 有进行中的回合，不能分叉", session.ErrNotIdle, src)
-	}
-	if upto >= 0 && upto < l.Snapshot.Header.LogLen {
-		if err := core.Rewind(upto); err != nil {
-			return Handle{}, fmt.Errorf("host: 分叉点 %d 不是回合起点: %w", upto, err)
-		}
-	}
+	l, core, origin := srcState.loaded, srcState.core, srcState.origin
 	snap := core.Snapshot()
 	hdr := snap.Header
 	entries, last, err := remap(snap.Entries)
@@ -146,9 +183,10 @@ func (h *Host) ForkAs(ctx context.Context, src, dst, def string, upto int, origi
 		return Handle{}, err
 	}
 	hdr.Config = cfg
+	delete(hdr.Ext, ExtForkRequest)
 	delete(hdr.Ext, extModeKey)
 	delete(hdr.Ext, extRulesKey)
-	bm, err := store.MergeMeta(l.Meta.Meta, map[string]any{store.MetaFork: store.ForkInfo{From: src, Upto: hdr.LogLen, Kind: origin}})
+	bm, err := store.MergeMeta(l.Meta.Meta, map[string]any{"client_id": nil, store.MetaFork: store.ForkInfo{From: src, Upto: hdr.LogLen, Kind: origin}})
 	if err != nil {
 		return Handle{}, err
 	}
@@ -164,33 +202,24 @@ func (h *Host) ForkAs(ctx context.Context, src, dst, def string, upto int, origi
 			m.UseConfig = raw
 		}
 	}
-	if err := h.DB.CreateSession(ctx, m, hdr, entries); err != nil {
-		return Handle{}, err
-	}
-	if err := h.created(ctx, dst, Origin{Kind: origin, ForkUpto: hdr.LogLen}); err != nil {
-		return Handle{}, err
-	}
-	hd, err := h.open(ctx, dst, def, h.New, func(a *agent.Agent, c *session.Config) error {
-		if _, err := a.OpenAs(ctx, c, store.SessionMeta{ID: dst, Workdir: m.Workdir}); err != nil {
-			return err
-		}
-		if a.RefreshSystem == nil {
+	refresh := func(runtime *agent.Agent, _ *session.Config) error {
+		if runtime.RefreshSystem == nil {
 			return nil
 		}
 		// 系统块按新会话的工作目录重算（构造时 Ctx 还没绑定目录）；此时 actor 还没起，改内核是安全的。
-		sys, err := a.RefreshSystem()
+		sys, err := runtime.RefreshSystem()
 		if err != nil {
 			return err
 		}
-		if _, err := a.Core.SetConfig(session.ConfigPatch{System: &sys}); err != nil {
+		if _, err := runtime.Core.SetConfig(session.ConfigPatch{System: &sys}); err != nil {
 			return err
 		}
-		return a.Commit(ctx)
-	})
-	if err != nil {
-		return Handle{}, err
+		return runtime.Commit(ctx)
 	}
-	return hd, nil
+	return h.openSession(ctx, openRequest{meta: m, mode: createOnly, factory: h.New, pre: refresh,
+		origin: Origin{Kind: origin, From: src, ForkUpto: hdr.LogLen},
+		fork:   func(meta store.SessionMeta) error { return h.DB.CreateSession(ctx, meta, hdr, entries) },
+	})
 }
 
 // 会话头 Ext 里会话级权限档位与允许规则的键（同 permission.ExtMode / ExtRules）：ForkAs 不继承来源的这两个键。

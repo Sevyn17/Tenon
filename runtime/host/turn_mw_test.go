@@ -4,11 +4,43 @@ package host
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"testing"
 
 	"github.com/Sevyn17/tenon/runtime/component"
 )
+
+func TestTurnMWReceivesDetachedInputs(test *testing.T) {
+	fixture := newRig(test, nil, &fakeModel{})
+	defer fixture.h.Close()
+	var inputs [][]string
+	fixture.h.TurnChain = func(kernel func(context.Context, component.TurnReq) (component.TurnResp, error)) func(context.Context, component.TurnReq) (component.TurnResp, error) {
+		return func(ctx context.Context, request component.TurnReq) (component.TurnResp, error) {
+			inputs = append(inputs, slices.Clone(request.Inputs))
+			if len(inputs) == 1 && len(request.Inputs) > 0 {
+				request.Inputs[len(request.Inputs)-1] = "mutated"
+			}
+			return kernel(ctx, request)
+		}
+	}
+	handle := mustOpen(test, fixture.h, "inputs")
+	for _, command := range []Command{
+		{Kind: Note, ItemID: "note", Text: "context"},
+		{Kind: Send, ItemID: "first", Text: "hello"},
+		{Kind: Send, ItemID: "second", Text: "again"},
+	} {
+		if err := handle.Do(command); err != nil {
+			test.Fatal(err)
+		}
+		if err := handle.Wait(); err != nil {
+			test.Fatal(err)
+		}
+	}
+	if len(inputs) != 2 || !slices.Equal(inputs[0], []string{"note", "first"}) || !slices.Equal(inputs[1], []string{"second"}) {
+		test.Fatalf("中间件应拿到本轮输入副本，不得改写消费标识：%v", inputs)
+	}
+}
 
 // 中间件包住每一轮：一次用户消息跑一轮，链跑一次。
 func TestTurnMWWrapsEachTurn(t *testing.T) {

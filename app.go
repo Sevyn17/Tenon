@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/Sevyn17/tenon/adapters"
 	"github.com/Sevyn17/tenon/appapi"
 	"github.com/Sevyn17/tenon/runtime/assemble"
 	"github.com/Sevyn17/tenon/runtime/component"
+	"github.com/Sevyn17/tenon/runtime/session"
 )
 
 // Meta 会话业务 meta（写进会话行，组件经 *Ctx 读）。
@@ -128,25 +130,51 @@ func (a *App) API() *appapi.App {
 // Close 停后台工作、关存储。可重复调用。
 func (a *App) Close(ctx context.Context) error {
 	a.mu.Lock()
-	if a.closed {
-		a.mu.Unlock()
-		return nil
+	if !a.closed {
+		a.closed = true
+		if a.closing != nil {
+			close(a.closing)
+		}
+		a.closeDone = make(chan struct{})
+		go func() {
+			a.closeErr = a.shutdown(context.WithoutCancel(ctx))
+			close(a.closeDone)
+		}()
 	}
-	a.closed = true
-	scope := a.scope
-	stop := a.bgStop
+	done := a.closeDone
 	a.mu.Unlock()
-	var errs []error
-	if stop != nil {
-		stop()
+	select {
+	case <-done:
+		return a.closeErr
+	case <-ctx.Done():
+		select {
+		case <-done:
+			return a.closeErr
+		default:
+			return ctx.Err()
+		}
 	}
-	// 先停 Host 的后台派发（kickFlush 起的协程用 context.Background()，不受调用方 context 约束）。
-	// 它要在关存储之前停下，否则会继续访问数据库（D5）。
+}
+
+func (a *App) shutdown(ctx context.Context) error {
+	var errs []error
+	var backgroundDone chan struct{}
+	if a.bgStop != nil {
+		backgroundDone = make(chan struct{})
+		go func() {
+			a.bgStop()
+			close(backgroundDone)
+		}()
+	}
 	if a.host != nil {
 		a.host.Close()
 	}
-	if scope != nil {
-		if err := scope.Close(ctx); err != nil {
+	if backgroundDone != nil {
+		<-backgroundDone
+	}
+	a.dbReads.Wait()
+	if a.scope != nil {
+		if err := a.scope.Close(ctx); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -157,7 +185,7 @@ func (a *App) Close(ctx context.Context) error {
 	}
 	a.bus.Close()
 	if len(errs) > 0 {
-		return fmt.Errorf("tenon: 关闭: %w", errs[0])
+		return fmt.Errorf("tenon: 关闭: %w", errors.Join(errs...))
 	}
 	return nil
 }
@@ -182,14 +210,23 @@ func (a *App) Ask(ctx context.Context, agentName, text string, meta Meta) (*Repl
 	return s.Send(ctx, text)
 }
 
-// History 读一个会话的条目（断言与回放用）。
-func (a *App) History(ctx context.Context, id string) ([]*Entry, error) {
+func (a *App) beginRead() (assemble.DBHandle, error) {
 	a.mu.Lock()
-	handle, started := a.handle, a.started
-	a.mu.Unlock()
-	if !started || handle == nil {
+	defer a.mu.Unlock()
+	if !a.started || a.closed || a.handle == nil {
 		return nil, ErrNotStarted
 	}
+	a.dbReads.Add(1)
+	return a.handle, nil
+}
+
+// History 读一个会话的条目（断言与回放用）。
+func (a *App) History(ctx context.Context, id string) ([]*Entry, error) {
+	handle, err := a.beginRead()
+	if err != nil {
+		return nil, err
+	}
+	defer a.dbReads.Done()
 	if err := checkTenant(ctx); err != nil {
 		return nil, err
 	}
@@ -203,8 +240,7 @@ func (a *App) History(ctx context.Context, id string) ([]*Entry, error) {
 	return l.Snapshot.Entries, nil
 }
 
-// lastAssistant 读会话条目，取最后一条有文本的助手消息。
-func lastAssistant(ctx context.Context, db assemble.DBHandle, id string) (string, error) {
+func lastAssistant(ctx context.Context, db assemble.DBHandle, id, inputID string) (string, error) {
 	l, err := db.DB().Load(ctx, id, nil)
 	if err != nil {
 		return "", err
@@ -212,20 +248,54 @@ func lastAssistant(ctx context.Context, db assemble.DBHandle, id string) (string
 	if l == nil {
 		return "", fmt.Errorf("%w: 会话 %s", ErrNotFound, id)
 	}
-	for i := len(l.Snapshot.Entries) - 1; i >= 0; i-- {
-		e := l.Snapshot.Entries[i]
-		if e == nil || e.Item.Assistant == nil {
-			continue
+	entries := l.Snapshot.Entries
+	base := l.Snapshot.Base
+	var latest *Entry
+	for {
+		for index := len(entries) - 1; index >= 0; index-- {
+			entry := entries[index]
+			if entry == nil {
+				continue
+			}
+			if entry.Item.Assistant != nil && (latest == nil || latest.Turn != entry.Turn) {
+				latest = entry
+			}
+			if entry.Item.User == nil || !containsInput(entry.Meta[session.MetaClientIDs], inputID) {
+				continue
+			}
+			if latest == nil || latest.Turn != entry.Turn {
+				return "", nil
+			}
+			var text strings.Builder
+			for _, part := range latest.Item.Assistant.Content {
+				if part.Kind == "text" {
+					text.WriteString(part.Text)
+				}
+			}
+			return text.String(), nil
 		}
-		var b strings.Builder
-		for _, p := range e.Item.Assistant.Content {
-			if p.Kind == "text" {
-				b.WriteString(p.Text)
+		if base == 0 {
+			return "", nil
+		}
+		from := max(0, base-128)
+		entries, err = db.DB().Entries(ctx, id, from, base)
+		if err != nil {
+			return "", err
+		}
+		base = from
+	}
+}
+
+func containsInput(value any, inputID string) bool {
+	switch ids := value.(type) {
+	case []string:
+		return slices.Contains(ids, inputID)
+	case []any:
+		for _, id := range ids {
+			if id == inputID {
+				return true
 			}
 		}
-		if b.Len() > 0 {
-			return b.String(), nil
-		}
 	}
-	return "", nil
+	return false
 }

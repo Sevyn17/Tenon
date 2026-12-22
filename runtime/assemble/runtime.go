@@ -10,12 +10,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/Sevyn17/tenon/runtime/agent"
 	"github.com/Sevyn17/tenon/runtime/callctx"
 	"github.com/Sevyn17/tenon/runtime/component"
+	"github.com/Sevyn17/tenon/runtime/host"
 	"github.com/Sevyn17/tenon/runtime/inject"
 	"github.com/Sevyn17/tenon/runtime/modelhub"
 	"github.com/Sevyn17/tenon/runtime/session"
@@ -226,12 +229,20 @@ func (b *Builder) Build(id, defName string) (*agent.Agent, *session.Config, erro
 	cfg.System = sys
 	// 工作目录在会话打开后才知道、回合之间还会换（docs/89 §3.3）：内核按 Ctx 当前目录重算系统块。
 	a.RefreshSystem = func() ([]session.SystemBlock, error) { return b.system(cx) }
+	a.SystemForWorkdir = func(dir string) ([]session.SystemBlock, error) {
+		candidate := *cx
+		candidate.Ctx = cx.Ctx.WithWorkdir(dir)
+		candidate.Values = maps.Clone(cx.Values)
+		candidate.Ctx.SetScope(&sessionScope{cx: &candidate})
+		return b.system(&candidate)
+	}
 	return a, cfg, nil
 }
 
 // system 按登记顺序拼本会话的系统块（组件从 sc.Ctx.Workdir() 取工作目录）。
 func (b *Builder) system(cx *SessionCx) ([]session.SystemBlock, error) {
 	var out []session.SystemBlock
+	position := 0
 	for _, f := range b.Blocks {
 		blk, err := f(cx)
 		if err != nil {
@@ -239,7 +250,13 @@ func (b *Builder) system(cx *SessionCx) ([]session.SystemBlock, error) {
 		}
 		if blk != nil {
 			out = append(out, *blk)
+			if blk.Source == "agent" {
+				position = len(out)
+			}
 		}
+	}
+	if def := cx.Def; def != nil && def.Prompt != "" {
+		out = slices.Insert(out, position, session.SystemBlock{Text: def.Prompt, Source: "agent-def:" + def.Name})
 	}
 	return out, nil
 }
@@ -298,7 +315,7 @@ func (b *Builder) loadDefinition(id, name string) (*sessioncfg.Config, string, e
 		if b.DB == nil {
 			return nil, "", nil
 		}
-		l, err := b.DB.Load(context.Background(), id, nil)
+		l, err := host.LoadHead(context.Background(), b.DB, id)
 		if errors.Is(err, store.ErrNotFound) {
 			return nil, "", nil
 		}

@@ -29,15 +29,44 @@ func shellTool(s *Shell, name string) *toolhub.Tool {
 
 func callT(t *testing.T, s *Shell, name, args string) (string, bool) {
 	t.Helper()
-	out, err := shellTool(s, name).Call(context.Background(), &toolhub.Cx{}, json.RawMessage(args))
+	return callInSession(t, s, "", name, args)
+}
+
+func callInSession(test *testing.T, shell *Shell, sessionID, name, args string) (string, bool) {
+	test.Helper()
+	out, err := shellTool(shell, name).Call(context.Background(), &toolhub.Cx{SessionID: sessionID}, json.RawMessage(args))
 	if err != nil {
-		t.Fatal(err)
+		test.Fatal(err)
 	}
 	var sb strings.Builder
 	for _, p := range out.Content {
 		sb.WriteString(p.Text)
 	}
 	return sb.String(), out.Status == session.ToolError
+}
+
+func waitJobSuccess(test *testing.T, shell *Shell, sessionID, id string) string {
+	test.Helper()
+	var collected strings.Builder
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		output, failed := callInSession(test, shell, sessionID, "job_output", `{"id":"`+id+`","wait":true,"timeout":5}`)
+		if failed {
+			test.Fatalf("读取 job 失败（id=%s）：%q", id, output)
+		}
+		if strings.HasSuffix(output, "["+id+" 已结束，退出码 0]") {
+			collected.WriteString(output)
+			return collected.String()
+		}
+		status := strings.LastIndex(output, "\n["+id+" 运行中")
+		if status < 0 {
+			test.Fatalf("job 应正常结束（id=%s）: %q", id, output)
+		}
+		collected.WriteString(output[:status])
+		if !time.Now().Before(deadline) {
+			test.Fatalf("job 2 分钟内没有结束（id=%s）: %q", id, collected.String())
+		}
+	}
 }
 
 func q(s string) string { b, _ := json.Marshal(s); return string(b) }
@@ -300,26 +329,7 @@ func TestShellBackgroundJob(t *testing.T) {
 	// CPU 100%，-count=20 -cpu 1,4 失败 29/40）启动就要好几秒，等满 10 秒时 job 还在跑，
 	// 返回「运行中」被当成输出不全。现在断言的是真正的性质：结束那次之前的增量拼起来是全部输出，
 	// 各段不重复，结束标记只在 job 结束后出现。
-	var all strings.Builder
-	ended := false
-	for deadline := time.Now().Add(2 * time.Minute); time.Now().Before(deadline); {
-		out, _ = callT(t, s, "job_output", `{"id":"`+id1+`","wait":true,"timeout":5}`)
-		all.WriteString(out)
-		if strings.Contains(out, "已结束") {
-			ended = true
-			if !strings.Contains(out, "已结束，退出码 0") {
-				t.Fatalf("job 应正常结束（id=%s）: %q", id1, out)
-			}
-			break
-		}
-		if !strings.Contains(out, "运行中") {
-			t.Fatalf("没结束时应报运行中（id=%s）: %q", id1, out)
-		}
-	}
-	got := all.String()
-	if !ended {
-		t.Fatalf("job 2 分钟内没有结束（id=%s）: %q", id1, got)
-	}
+	got := waitJobSuccess(t, s, "", id1)
 	if strings.Count(got, "start") != 1 || strings.Count(got, "end") != 1 {
 		t.Fatalf("结束前各次读到的增量拼起来应是全部输出、且不重复（id=%s）: %q", id1, got)
 	}
@@ -490,7 +500,7 @@ func TestShellGBKOutput(t *testing.T) {
 	if j := strings.IndexAny(id, "（ "); j > 0 {
 		id = id[:j]
 	}
-	out, _ = callT(t, s, "job_output", `{"id":"`+id+`","wait":true,"timeout":20}`)
+	out = waitJobSuccess(t, s, "", id)
 	if !strings.Contains(out, want) {
 		t.Fatalf("后台 job：GBK 编码的中文输出应可读（id=%s）: %q", id, out)
 	}
@@ -520,15 +530,8 @@ func TestJobScopedToSession(t *testing.T) {
 	s := NewShell(t.TempDir())
 	defer s.Close()
 	call := func(sid, name, args string) string {
-		out, err := shellTool(s, name).Call(context.Background(), &toolhub.Cx{SessionID: sid}, json.RawMessage(args))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var sb strings.Builder
-		for _, p := range out.Content {
-			sb.WriteString(p.Text)
-		}
-		return sb.String()
+		output, _ := callInSession(t, s, sid, name, args)
+		return output
 	}
 	if out := call("A", "shell", `{"command":`+q("echo hi")+`,"background":true}`); !strings.Contains(out, "job-1") {
 		t.Fatalf("应启动 job-1: %q", out)
@@ -539,7 +542,7 @@ func TestJobScopedToSession(t *testing.T) {
 	if out := call("B", "job_kill", `{"id":"job-1"}`); !strings.Contains(out, "不存在") {
 		t.Fatalf("别的会话不应杀掉: %q", out)
 	}
-	if out := call("A", "job_output", `{"id":"job-1","wait":true,"timeout":20}`); !strings.Contains(out, "hi") || !strings.Contains(out, "已结束") {
+	if out := waitJobSuccess(t, s, "A", "job-1"); !strings.Contains(out, "hi") || !strings.Contains(out, "已结束") {
 		t.Fatalf("本会话应读到输出: %q", out)
 	}
 	s.mu.Lock()

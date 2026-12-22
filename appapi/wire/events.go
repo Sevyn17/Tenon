@@ -262,7 +262,8 @@ const NoticeKeep = 20
 
 // CursorRef 一个游标位置。
 type CursorRef struct {
-	Cursor int64 `json:"cursor"`
+	Cursor         int64  `json:"cursor"`
+	SubscriptionID string `json:"subscription_id,omitempty"`
 }
 
 // SessionsChanged 列表里一行的变化。deleted 为真时这一行已删除，其余字段无意义。

@@ -12,7 +12,7 @@ import { clientID } from "./transport";
 import { ApiError, LOCAL_RECONNECTED } from "./commands";
 import { createStore, type ReadStore } from "./store";
 import { applySnapshot, initialState, mergeEntries, reduce, type SessionState } from "./session-reducer";
-import type { CursorRef, EntryAppended, Envelope, Part, SessionSnapshot } from "./wire.gen";
+import type { CursorRef, Entry, EntryAppended, Envelope, Part, SessionSnapshot, TurnStarted } from "./wire.gen";
 
 /** 首屏与每次向上翻页取多少条。 */
 export const PAGE = 50;
@@ -65,11 +65,36 @@ export interface SessionStoreOptions {
   onClose?: () => void;
 }
 
+interface Subscription {
+  id: string;
+  generation: number;
+  allowUntagged: boolean;
+  confirmed: boolean;
+  synced?: Envelope;
+}
+
+function acknowledge(outbox: Outgoing[], ids: string[]) {
+  if (!outbox.length || !ids.length) return outbox;
+  const confirmed = new Set(ids);
+  return outbox.filter((message) => !confirmed.has(message.client_id));
+}
+
+function acknowledgeEntries(outbox: Outgoing[], entries: Entry[]) {
+  return outbox.length ? acknowledge(outbox, entries.flatMap((item) => item.client_ids ?? [])) : outbox;
+}
+
 export function createSessionStore(conn: Connection, id: string, hooks: SessionStoreOptions = {}): SessionStore {
   const store = createStore<SessionView>({ ...initialState(id), outbox: [], loadingOlder: false });
   let gen = 0; // 加载代次：重新加载或关闭后，旧请求的结果丢弃
   let off: (() => void) | null = null;
   let refs = 0;
+  let pageReady = false;
+  let pageGeneration = 0;
+  let refillTo = 0;
+  let subscription: Subscription | undefined;
+  let replay: Promise<void> | undefined;
+  let finishReplay: (() => void) | undefined;
+  let createIfMissing = false;
   // 正在进行的加载（快照 → 尾部 → 订阅）。send 先等它：订阅建立之前发出的输入，回合很快结束时
   // turn.ended、interaction.opened 会在订阅前发完，本端就收不到（docs/50 M2，协议T3）。
   let loading: Promise<void> | null = null;
@@ -78,81 +103,131 @@ export function createSessionStore(conn: Connection, id: string, hooks: SessionS
   const setState = (f: (s: SessionState) => SessionState) =>
     patch((v) => ({ ...v, ...f(v) }));
 
-  const subscribe = async (after: number, g: number) => {
+  const loadOlder = async () => {
+    const view = store.get();
+    const to = view.entries[0]?.idx ?? refillTo;
+    if (!pageReady || view.loadingOlder || to <= 0) return;
+    const from = Math.max(to - PAGE, 0);
+    const generation = pageGeneration;
+    patch((state) => ({ ...state, loadingOlder: true }));
     try {
-      await conn.call("session.subscribe", { session: id, after });
-      if (g !== gen) return;
-      setState((s) => ({ ...s, status: "ready", error: undefined }));
-    } catch (e) {
-      if (g !== gen) return;
-      if (e instanceof ApiError && e.code === "cursor_expired") {
-        void load(false);
-        return;
-      }
-      setState((s) => ({ ...s, status: "error", error: e instanceof Error ? e.message : String(e) }));
+      const page = await conn.call("session.entries", { session: id, from, to });
+      if (generation !== pageGeneration) return;
+      const before = Math.min(to, store.get().entries[0]?.idx ?? to);
+      const entries = (page.entries ?? []).filter((item) => item.idx >= from && item.idx < before);
+      if (entries.length) refillTo = 0;
+      patch((state) => ({ ...state, ...mergeEntries(state, entries), outbox: acknowledgeEntries(state.outbox, entries) }));
+    } catch (error) {
+      if (generation === pageGeneration) throw error;
+    } finally {
+      if (generation === pageGeneration) patch((state) => ({ ...state, loadingOlder: false }));
     }
   };
 
-  // 易失事件在断线 / 背压期间不会回放：先清掉旧的 live，再用快照覆盖 run_state、queued 和当前 live。
-  // 仍从旧游标续订，以补上快照前已经落库、但本端还没收到的持久条目。
-  const recover = async (after: number, g: number) => {
-    setState((s) => ({ ...s, status: "loading", error: undefined, streams: [], tools: [], retry: null, queued: [] }));
+  const refill = () => {
+    if (refillTo > 0) void loadOlder().catch(() => {});
+  };
+
+  const subscribe = async (after: number, generation: number, retryExpired: boolean) => {
+    if (generation !== gen) return;
+    const attempt: Subscription = {
+      id: clientID(), generation, confirmed: false, allowUntagged: !subscription || !!subscription.synced,
+    };
+    subscription = attempt;
     try {
-      const snap = await conn.call("session.get", { session: id });
-      if (g !== gen) return;
-      hooks.onSnapshot?.(snap);
-      setState((s) => ({ ...applySnapshot(s, snap), status: "loading", error: undefined }));
-      await subscribe(after, g);
-    } catch (e) {
-      if (g !== gen) return;
-      setState((s) => ({ ...s, status: "error", error: e instanceof Error ? e.message : String(e) }));
+      await conn.call("session.subscribe", { session: id, after, subscription_id: attempt.id });
+      if (generation !== gen) return;
+      attempt.confirmed = true;
+      setState((state) => ({ ...(attempt.synced ? reduce(state, attempt.synced) : state), status: "ready", error: undefined }));
+      refill();
+    } catch (error) {
+      if (generation !== gen) return;
+      subscription = undefined;
+      if (retryExpired && error instanceof ApiError && error.code === "cursor_expired") return load(false, undefined, false);
+      setState((state) => ({ ...state, status: "error", error: error instanceof Error ? error.message : String(error) }));
     }
   };
 
   const onEvent = (ev: Envelope) => {
-    const g = gen;
-    if (ev.kind === LOCAL_RECONNECTED) {
-      void recover(store.get().cursor, g);
+    if (ev.kind === LOCAL_RECONNECTED || (ev.session === id && ev.kind === "session.lagged")) {
+      let after = store.get().cursor;
+      if (ev.kind === "session.lagged") {
+        const lagged = ev.data as CursorRef;
+        if (lagged.subscription_id && (subscription?.generation !== gen || lagged.subscription_id !== subscription.id)) return;
+        subscription = undefined;
+        after = Math.min(after, lagged.cursor);
+      }
+      void (pageReady ? load(false, after) : load(createIfMissing));
       return;
     }
     if (ev.session !== id) return;
-    if (ev.kind === "session.lagged") {
-      // 背压断开与传输重连走同一条快照恢复路径。
-      void recover((ev.data as CursorRef).cursor, g);
-      return;
-    }
-    patch((v) => {
-      const next = reduce(v, ev);
-      let outbox = v.outbox;
-      if (ev.kind === "turn.started") {
-        const ins = new Set((ev.data as { inputs?: string[] }).inputs ?? []);
-        outbox = outbox.filter((o) => !ins.has(o.client_id));
-      } else if (ev.kind === "entry.appended") {
-        const ids = new Set((ev.data as EntryAppended).entry.client_ids ?? []);
-        if (ids.size) outbox = outbox.filter((o) => !ids.has(o.client_id));
+    if (ev.kind === "session.synced") {
+      if (subscription?.generation !== gen || subscription.synced) return;
+      const { subscription_id } = ev.data as CursorRef;
+      if (subscription_id ? subscription_id !== subscription.id : !subscription.allowUntagged) {
+        if (!subscription_id) finishReplay?.();
+        return;
       }
-      return { ...v, ...next, outbox };
-    });
+      subscription.synced = ev;
+      if (!subscription.confirmed) return;
+      finishReplay?.();
+    }
+    const view = store.get();
+    const next = reduce(view, ev);
+    if (next === view) return;
+    let { outbox, loadingOlder } = view;
+    if (ev.kind === "turn.started") {
+      outbox = acknowledge(outbox, (ev.data as TurnStarted).inputs ?? []);
+    } else if (ev.kind === "entry.appended") {
+      outbox = acknowledgeEntries(outbox, [(ev.data as EntryAppended).entry]);
+    } else if (ev.kind === "log.rewound") {
+      pageGeneration++;
+      loadingOlder = false;
+      refillTo = next.entries.length ? 0 : next.len;
+    }
+    store.set({ ...view, ...next, outbox, loadingOlder });
+    if (ev.kind === "log.rewound") refill();
   };
 
-  const load = (create: boolean): Promise<void> => {
+  const load = (create: boolean, after?: number, retryExpired = true): Promise<void> => {
     const g = ++gen;
+    finishReplay?.();
+    replay = new Promise<void>((resolve) => { finishReplay = resolve; });
+    pageGeneration++;
+    if (after === undefined) {
+      pageReady = false;
+      refillTo = 0;
+      createIfMissing = create;
+    }
     const p = (async () => {
-      setState((s) => ({ ...s, status: "loading", error: undefined }));
+      patch((state) => ({ ...state, status: "loading", loadingOlder: false, error: undefined, streams: [], tools: [], retry: null, queued: [] }));
       try {
         let snap: SessionSnapshot;
         try {
           snap = await conn.call("session.get", { session: id });
         } catch (e) {
+          if (g !== gen) return;
           if (!(create && e instanceof ApiError && e.code === "not_found")) throw e;
           snap = await conn.call("session.create", { session: id });
         }
         if (g !== gen) return;
+        if (after !== undefined && snap.cursor < store.get().cursor) {
+          await subscribe(after, g, retryExpired);
+          return;
+        }
         hooks.onSnapshot?.(snap);
+        if (after !== undefined) {
+          setState((state) => ({ ...applySnapshot(state, snap), cursor: state.cursor }));
+          await subscribe(after, g, retryExpired);
+          return;
+        }
         const page = await conn.call("session.entries", { session: id, tail: PAGE });
         if (g !== gen) return;
-        setState((s) => ({ ...mergeEntries(applySnapshot({ ...s, entries: [] }, snap), page.entries ?? [], page.base, page.len), status: "ready" }));
-        await subscribe(snap.cursor, g);
+        pageReady = true;
+        const entries = page.entries ?? [];
+        const fresh = mergeEntries(applySnapshot(initialState(id), snap), entries, page.base, page.len);
+        patch((view) => ({ ...view, ...fresh, status: "ready", error: undefined, closed: undefined, outbox: acknowledgeEntries(view.outbox, entries) }));
+        await subscribe(snap.cursor, g, retryExpired);
       } catch (e) {
         if (g !== gen) return;
         setState((s) => ({ ...s, status: "error", error: e instanceof Error ? e.message : String(e) }));
@@ -161,6 +236,7 @@ export function createSessionStore(conn: Connection, id: string, hooks: SessionS
     loading = p;
     void p.finally(() => {
       if (loading === p) loading = null;
+      if (g === gen && (subscription?.generation !== g || subscription.synced)) finishReplay?.();
     });
     return p;
   };
@@ -225,25 +301,16 @@ export function createSessionStore(conn: Connection, id: string, hooks: SessionS
       refs--;
       if (refs > 0) return;
       gen++;
+      finishReplay?.();
+      pageGeneration++;
+      pageReady = false;
+      subscription = undefined;
       off?.();
       off = null;
       hooks.onClose?.();
       void conn.call("session.unsubscribe", { session: id }).catch(() => {});
     },
-    async loadOlder() {
-      const v = store.get();
-      const first = v.entries[0]?.idx ?? 0;
-      if (v.loadingOlder || first <= 0) return;
-      const g = gen;
-      patch((x) => ({ ...x, loadingOlder: true }));
-      try {
-        const r = await conn.call("session.entries", { session: id, from: Math.max(first - PAGE, 0), to: first });
-        if (g !== gen) return;
-        setState((s) => mergeEntries(s, r.entries ?? []));
-      } finally {
-        patch((x) => ({ ...x, loadingOlder: false }));
-      }
-    },
+    loadOlder,
     async send(text, content, opts) {
       const t = text.trim();
       if (!t && !content?.length) return;
@@ -252,11 +319,20 @@ export function createSessionStore(conn: Connection, id: string, hooks: SessionS
       const o: Outgoing = { client_id: clientID(), text: t, content, state: "sending", steer: running && !queue && !content?.length, ...(queue ? { queue } : {}) };
       patch((v) => ({ ...v, outbox: [...v.outbox, o] }));
       // 已有人打开本会话、订阅还没建好：等它建好再发（加载失败也照发，失败原因由加载自己报）。
-      if (refs > 0 && loading) await loading;
+      while (refs > 0 && loading) await loading;
       await deliver(o);
     },
     async retry(cid) {
-      const o = store.get().outbox.find((x) => x.client_id === cid);
+      const failed = () => store.get().outbox.find((item) => item.client_id === cid && item.state === "failed");
+      if (gen > 0) {
+        if (!refs || !failed()) return;
+        const generation = gen;
+        if (loading) await Promise.race([loading, replay]);
+        if (generation !== gen || !failed()) return;
+        await replay;
+        if (generation !== gen || subscription?.generation !== gen || !subscription.confirmed || !subscription.synced) return;
+      }
+      const o = failed();
       if (!o) return;
       const again = { ...o, state: "sending" as const, error: undefined };
       patch((v) => ({ ...v, outbox: v.outbox.map((x) => (x.client_id === cid ? again : x)) }));

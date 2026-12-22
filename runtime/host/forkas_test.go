@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Sevyn17/tenon/runtime/agent"
+	"github.com/Sevyn17/tenon/runtime/callctx"
 	"github.com/Sevyn17/tenon/runtime/session"
 	"github.com/Sevyn17/tenon/runtime/store"
 	"github.com/Sevyn17/tenon/runtime/store/memstore"
@@ -197,4 +198,102 @@ func TestForkAsRebuildsConfigForNewDefinition(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = time.Second
+}
+
+func TestForkRejectsUptoBeyondLogAndDoesNotCreateDestination(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t, nil, &fakeModel{})
+	if _, err := r.h.CreateIn(ctx, "src", "", "wa", nil); err != nil {
+		t.Fatal(err)
+	}
+	l, err := r.db.Load(ctx, "src", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upto := l.Snapshot.Header.LogLen + 1
+	for _, name := range []string{"fork-if", "fork-as"} {
+		var err error
+		if name == "fork-if" {
+			_, err = r.h.ForkIf(ctx, "src", name, upto, "side", nil)
+		} else {
+			_, err = r.h.ForkAs(ctx, "src", name, "reviewer", upto, "side")
+		}
+		if !errors.Is(err, session.ErrBadRewind) {
+			t.Fatalf("%s: 越过日志末尾应返回 ErrBadRewind: %v", name, err)
+		}
+		if ok, checkErr := r.db.Exists(ctx, name); checkErr != nil || ok {
+			t.Fatalf("%s: 边界校验失败不应创建目标: ok=%v err=%v", name, ok, checkErr)
+		}
+	}
+}
+
+func TestForkAsRefreshFailureCanRetryWithCorrectPrompt(test *testing.T) {
+	ctx := test.Context()
+	rig := newDefRig(test, &fakeModel{})
+	defer rig.h.Close()
+	if _, err := rig.h.CreateIn(ctx, "src", "main", "workdir-A", nil); err != nil {
+		test.Fatal(err)
+	}
+	factory := rig.h.New
+	refreshCalls := 0
+	failure := errors.New("temporary prompt error")
+	rig.h.New = func(id, def string) (*agent.Agent, *session.Config, error) {
+		runtime, config, err := factory(id, def)
+		if err != nil {
+			return nil, nil, err
+		}
+		runtime.Ctx = callctx.New(callctx.Options{SessionID: id})
+		runtime.RefreshSystem = func() ([]session.SystemBlock, error) {
+			refreshCalls++
+			if refreshCalls == 1 {
+				return nil, failure
+			}
+			return []session.SystemBlock{{Text: "sys:" + runtime.Ctx.Workdir()}}, nil
+		}
+		return runtime, config, nil
+	}
+	fork := func() (Handle, error) {
+		return rig.h.ForkAs(ctx, "src", "dst", "reviewer", -1, "side")
+	}
+	if _, err := fork(); !errors.Is(err, failure) {
+		test.Fatalf("initial refresh failure: %v", err)
+	}
+	if _, err := rig.h.OpenExisting(ctx, "dst"); !errors.Is(err, ErrSessionNotFound) {
+		test.Fatalf("incomplete fork was not rolled back: %v", err)
+	}
+	handle, err := fork()
+	if err != nil {
+		test.Fatal(err)
+	}
+	if err := handle.Do(Command{Kind: Send, Text: "review"}); err != nil {
+		test.Fatal(err)
+	}
+	if err := handle.Wait(); err != nil {
+		test.Fatal(err)
+	}
+	request := lastRequest(test, rig.m)
+	if refreshCalls != 2 || len(request.System) != 1 || request.System[0].Text != "sys:workdir-A" || handle.Agent().Ctx.Workdir() != "workdir-A" {
+		test.Fatalf("retry: refresh=%d system=%+v workdir=%q", refreshCalls, request.System, handle.Agent().Ctx.Workdir())
+	}
+}
+
+func TestForkOnCreateReceivesSource(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t, nil, &fakeModel{})
+	if _, err := r.h.CreateIn(ctx, "src", "", "wa", nil); err != nil {
+		t.Fatal(err)
+	}
+	var got Origin
+	r.h.Hooks.OnCreate = func(id string, origin Origin) error {
+		if id == "dst" {
+			got = origin
+		}
+		return nil
+	}
+	if _, err := r.h.Fork(ctx, "src", "dst", -1, "side"); err != nil {
+		t.Fatal(err)
+	}
+	if got.Kind != "side" || got.From != "src" {
+		t.Fatalf("OnCreate 应收到分叉来源: %+v", got)
+	}
 }

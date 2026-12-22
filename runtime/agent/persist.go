@@ -31,11 +31,20 @@ func (a *Agent) Open(ctx context.Context, cfg *session.Config) (bool, error) {
 
 // OpenAs 同 Open；新建时用给定的会话行字段（业务键、工作目录、定义名等）。
 func (a *Agent) OpenAs(ctx context.Context, cfg *session.Config, meta store.SessionMeta) (bool, error) {
+	return a.openAs(ctx, cfg, meta, true)
+}
+
+func (a *Agent) OpenExisting(ctx context.Context) error {
+	_, err := a.openAs(ctx, nil, store.SessionMeta{}, false)
+	return err
+}
+
+func (a *Agent) openAs(ctx context.Context, cfg *session.Config, meta store.SessionMeta, allowCreate bool) (bool, error) {
 	if a.Store == nil || a.SessionID == "" {
 		return false, errors.New("agent: 未配置存储或会话 id")
 	}
 	l, err := a.Store.Load(ctx, a.SessionID, nil)
-	if errors.Is(err, store.ErrNotFound) {
+	if allowCreate && errors.Is(err, store.ErrNotFound) {
 		// 新会话：先按会话行的工作目录重算系统块（AGENTS.md、提示里的工作目录随会话目录走，docs/89 §3.3）。
 		if a.Ctx != nil {
 			a.Ctx.SetWorkdir(meta.Workdir)
@@ -81,7 +90,11 @@ func (a *Agent) OpenAs(ctx context.Context, cfg *session.Config, meta store.Sess
 	a.publishSnapshot(c.Snapshot())
 	a.resumed = recovery{need: c.Resumed()}
 	if n := a.resumed.need; n != nil && n.Kind == session.NeedModel {
-		a.resumed.req, a.resumed.view = a.recoverRequest(ctx, n.Model.RequestID)
+		a.resumed.req, a.resumed.record = a.recoverRequest(ctx, n.Model.RequestID)
+		if a.resumed.req == nil {
+			a.startSpan("request_recovery", "rebuild", "").Set("request_id", n.Model.RequestID).
+				Set("reason", "missing_or_mismatched_record").End("degraded")
+		}
 	}
 	return true, nil
 }
@@ -120,17 +133,14 @@ func (a *Agent) Rewindow() error {
 	if a.Core == nil {
 		return errors.New("agent: 会话未打开")
 	}
-	s := a.Core.Snapshot()
-	if s.Base >= s.Header.CompactionBase {
-		return nil
-	}
-	c, err := session.Restore(session.Snapshot{Header: s.Header, Base: s.Header.CompactionBase,
-		Entries: s.Entries[s.Header.CompactionBase:]})
+	c, err := a.Core.CompactWindow()
 	if err != nil {
 		return err
 	}
-	a.Core = c
-	a.publishSnapshot(c.Snapshot())
+	if c != a.Core {
+		a.Core = c
+		a.publishSnapshot(c.Snapshot())
+	}
 	return nil
 }
 
@@ -163,7 +173,7 @@ func (a *Agent) Recover(ctx context.Context) (session.EndReason, error) {
 
 // recoverRequest 按请求记录重组上次发出的请求与它所用的压缩视图（重发时请求记录保持同一视图）；
 // 记录缺失或哈希不符返回 nil（按当前日志重新构造）。
-func (a *Agent) recoverRequest(ctx context.Context, requestID string) (*session.Request, *reqlog.CompactionView) {
+func (a *Agent) recoverRequest(ctx context.Context, requestID string) (*session.Request, *reqlog.Record) {
 	sr, err := a.Store.GetRequest(ctx, a.SessionID, requestID)
 	if err != nil || sr == nil {
 		return nil, nil
@@ -172,11 +182,23 @@ func (a *Agent) recoverRequest(ctx context.Context, requestID string) (*session.
 	if err != nil {
 		return nil, nil
 	}
-	req, err := reqlog.Rebuild(r, a.Core.Context())
+	history := a.Core.Context()
+	if r.PrefixBase < history.Base {
+		if r.PrefixBase < 0 || r.PrefixEnd < history.Base || r.PrefixEnd > history.Base+len(history.Items) {
+			return nil, nil
+		}
+		prefix, err := a.Store.Entries(ctx, a.SessionID, r.PrefixBase, history.Base)
+		if err != nil || len(prefix) != history.Base-r.PrefixBase {
+			return nil, nil
+		}
+		history.Items = append(prefix[:len(prefix):len(prefix)], history.Items...)
+		history.Base = r.PrefixBase
+	}
+	req, err := reqlog.Rebuild(r, history)
 	if err != nil {
 		return nil, nil
 	}
-	return &req, r.View
+	return &req, r
 }
 
 // checkpoint 把内核自上次提交以来的变化写入一个事务。
@@ -184,9 +206,36 @@ func (a *Agent) checkpoint(ctx context.Context, run string, rec *reqlog.Record) 
 	if a.Store == nil {
 		return nil
 	}
+	return a.checkpointWith(ctx, a.Core, run, rec, a.Store.Commit)
+}
+
+func (a *Agent) CommitIdle(ctx context.Context, candidate *session.Core, run string, commit func(context.Context, store.Checkpoint) error) error {
+	if a.Core.Status() != session.StatusIdle || candidate.Status() != session.StatusIdle || a.Pending() {
+		return session.ErrNotIdle
+	}
+	if commit == nil {
+		commit = a.Store.Commit
+	}
+	if run == "" {
+		run = "idle"
+		if a.buf.run == "suspended" {
+			run = a.buf.run
+		}
+	}
+	return a.checkpointWith(ctx, candidate, run, nil, commit)
+}
+
+func (a *Agent) checkpointWith(ctx context.Context, candidate *session.Core, run string, rec *reqlog.Record, commit func(context.Context, store.Checkpoint) error) error {
 	// 持久化不随回合取消中止：取消后的收尾（cancel 条目、回合结束头部）也必须落库。
 	ctx = context.WithoutCancel(ctx)
-	s := a.Core.Snapshot()
+	s := candidate.Snapshot()
+	if candidate.Status() == session.StatusIdle && !a.Pending() && s.Base < s.Header.CompactionBase {
+		window, err := candidate.CompactWindow()
+		if err != nil {
+			return err
+		}
+		candidate = window
+	}
 	cp := store.Checkpoint{SessionID: a.SessionID, Epoch: a.Epoch, ExpectLogLen: a.buf.committed, Header: s.Header, RunState: run}
 	from := a.buf.committed
 	if s.Header.LogLen < a.buf.committed { // rewind 后立即 checkpoint，截断点即新 log_len
@@ -208,7 +257,6 @@ func (a *Agent) checkpoint(ctx context.Context, run string, rec *reqlog.Record) 
 		}
 		cp.Request = sr
 	}
-	// 会话行预览（客户端改进 M7 协议T9）：按内存窗口现算，回退后窗口已截断，自然得到新值；算不出（空串）存储保留原值。
 	cp.Preview = store.Preview(s.Entries)
 	cp.ConsumeInbox = a.buf.consume
 	if len(a.buf.outbox) > 0 {
@@ -219,12 +267,18 @@ func (a *Agent) checkpoint(ctx context.Context, run string, rec *reqlog.Record) 
 	cp.LastEnd = a.buf.lastEnd                   // 回合结束原因与 run_state 同一事务（提交失败时留在缓冲里，下次重试）
 	cp.Events = a.buf.stateEvents(run, s.Header) // 运行状态、设置、Ext 变化随检查点写持久事件（06 10.2.2 规则 2）
 	cp.Events = append(cp.Events, a.buf.events...)
-	if err := a.Store.Commit(ctx, cp); err != nil {
+	if err := commit(ctx, cp); err != nil {
 		return err
+	}
+	if candidate != a.Core {
+		a.Core = candidate
 	}
 	a.tools.drop(hubN)
 	a.buf.reset(s.Header.LogLen)
 	a.buf.remember(run, s.Header)
+	if s.Base < s.Header.CompactionBase && candidate.Status() == session.StatusIdle {
+		s = candidate.Snapshot()
+	}
 	a.publishSnapshot(s)
 	return nil
 }
@@ -245,6 +299,12 @@ func (a *Agent) Committed() session.Snapshot {
 	return s
 }
 
+type requestView struct {
+	*reqlog.CompactionView
+	Render       *reqlog.RenderPatch `json:"render,omitempty"`
+	Recompressed bool                `json:"recompressed,omitempty"`
+}
+
 func toStore(r *reqlog.Record) (*store.RequestRecord, error) {
 	body, err := json.Marshal(r.Shell)
 	if err != nil {
@@ -253,8 +313,8 @@ func toStore(r *reqlog.Record) (*store.RequestRecord, error) {
 	sum := sha256.Sum256(body)
 	sr := &store.RequestRecord{RequestID: r.RequestID, ShellHash: hex.EncodeToString(sum[:]), ShellBody: body,
 		PrefixBase: r.PrefixBase, PrefixEnd: r.PrefixEnd, FinalHash: r.FinalHash}
-	if r.View != nil {
-		if sr.CompactionView, err = json.Marshal(r.View); err != nil {
+	if r.View != nil || r.Render != nil {
+		if sr.CompactionView, err = json.Marshal(requestView{CompactionView: r.View, Render: r.Render, Recompressed: r.Recompressed}); err != nil {
 			return nil, err
 		}
 	}
@@ -270,14 +330,15 @@ func (a *Agent) fromStore(ctx context.Context, sr *store.RequestRecord) (*reqlog
 		return nil, err
 	}
 	r := &reqlog.Record{RequestID: sr.RequestID, PrefixBase: sr.PrefixBase, PrefixEnd: sr.PrefixEnd, FinalHash: sr.FinalHash}
-	if err := json.Unmarshal(body, &r.Shell); err != nil {
+	if err := decodeRequestJSON(body, &r.Shell); err != nil {
 		return nil, err
 	}
 	if len(sr.CompactionView) > 0 {
-		r.View = &reqlog.CompactionView{}
-		if err := json.Unmarshal(sr.CompactionView, r.View); err != nil {
+		var view requestView
+		if err := decodeRequestJSON(sr.CompactionView, &view); err != nil {
 			return nil, err
 		}
+		r.View, r.Render, r.Recompressed = view.CompactionView, view.Render, view.Recompressed
 	}
 	return r, nil
 }

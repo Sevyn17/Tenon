@@ -3,12 +3,14 @@ package assemble
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"strings"
 	"testing"
 
 	"github.com/Sevyn17/tenon/runtime/callctx"
 	"github.com/Sevyn17/tenon/runtime/session"
 	"github.com/Sevyn17/tenon/runtime/sessioncfg"
+	"github.com/Sevyn17/tenon/runtime/store"
 	"github.com/Sevyn17/tenon/runtime/store/memstore"
 	"github.com/Sevyn17/tenon/runtime/toolhub"
 )
@@ -30,6 +32,26 @@ func toolsBuilder(t *testing.T, defs sessioncfg.Resolver, ran *int) *Builder {
 	set := []*toolhub.Tool{mk("read_file"), mk("grep"), mk("shell")}
 	return &Builder{DB: memstore.New(), Inits: []InitFunc{permInit()}, Definitions: defs,
 		Tools: []ToolSet{{Tools: func() []*toolhub.Tool { return set }}}}
+}
+
+type definitionHeadStore struct {
+	store.Store
+	test *testing.T
+}
+
+func (db definitionHeadStore) Load(ctx context.Context, id string, base *int) (*store.Loaded, error) {
+	if id != "history" || base == nil || *base != math.MaxInt {
+		db.test.Fatal("definition lookup must only load the header")
+	}
+	return &store.Loaded{Meta: store.SessionMeta{AgentID: "worker"}}, nil
+}
+
+func TestLoadDefinitionHeaderOnly(t *testing.T) {
+	builder := Builder{DB: definitionHeadStore{test: t}, Definitions: defWithTools(t, "worker", "grep")}
+	definition, _, err := builder.loadDefinition("history", "")
+	if err != nil || definition == nil || definition.Name != "worker" {
+		t.Fatalf("definition=%+v err=%v", definition, err)
+	}
 }
 
 // 08 8.3：定义的 tools 是会话可用工具的白名单（支持通配）；白名单外的工具不显露、不可调用。

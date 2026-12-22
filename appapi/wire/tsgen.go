@@ -56,7 +56,7 @@ var tsConsts = []struct {
 	{"ErrorCodes", []string{CodeBadRequest, CodeInvalid, CodeNotFound, CodeClosed, CodeNotIdle, CodeBusy,
 		CodeConflict, CodeDenied, CodeNeedConfirm, CodeCursorExpired, CodeUnauthorized, CodeForbidden,
 		CodeUnsupported, CodeInternal}},
-	{"ConflictReasons", []string{ConflictExists, ConflictAnswered, ConflictStale, ConflictLeased}},
+	{"ConflictReasons", []string{ConflictExists, ConflictAnswered, ConflictStale, ConflictLeased, ConflictRewindUnknown}},
 	{"Risks", []string{RiskExec, RiskNetwork, RiskWrite, RiskConfig, RiskPrompt, RiskCommands}},
 	{"NoticeLevels", []string{NoticeInfo, NoticeWarn, NoticeError}},
 }

@@ -1,9 +1,13 @@
 package memstore
 
 // Tx 回滚用的状态快照（2026-11-04 审查 P1-55：原先 Tx 只是执行 fn，失败不回滚，一致性套件约束不了事务语义）。
-// 深复制全部可变状态；条目体等 []byte 写入后不再修改，按值共享。
 
-import "github.com/Sevyn17/tenon/runtime/store"
+import (
+	"maps"
+	"slices"
+
+	"github.com/Sevyn17/tenon/runtime/store"
+)
 
 type snapshot struct {
 	clock     int64
@@ -23,36 +27,17 @@ type snapshot struct {
 // snap 复制当前状态；调用方持 s.mu。
 func (s *Store) snap() snapshot {
 	sn := snapshot{clock: s.clock,
-		sessions:  make(map[string]*sess, len(s.sessions)),
-		shells:    make(map[string][]byte, len(s.shells)),
+		sessions:  maps.Clone(s.sessions),
+		shells:    maps.Clone(s.shells),
 		defs:      make(map[string][]def, len(s.defs)),
 		inbox:     make(map[string][]inboxRow, len(s.inbox)),
 		tools:     make(map[string]map[string]*toolRow, len(s.tools)),
-		pending:   make(map[string]store.Pending, len(s.pending)),
+		pending:   maps.Clone(s.pending),
 		outbox:    append([]outboxRow(nil), s.outbox...),
 		traces:    append([]store.TraceEvent(nil), s.traces...),
-		collSpecs: make(map[string]store.CollectionSpec, len(s.collSpecs)),
+		collSpecs: maps.Clone(s.collSpecs),
 		collDocs:  make(map[string]map[string]*collDoc, len(s.collDocs)),
-		collVers:  make(map[string]int, len(s.collVers)),
-	}
-	for k, x := range s.sessions {
-		c := *x
-		c.entries = make(map[int]entry, len(x.entries))
-		for i, e := range x.entries {
-			c.entries[i] = e
-		}
-		c.archive = append([]archived(nil), x.archive...)
-		c.requests = make(map[string]request, len(x.requests))
-		for i, r := range x.requests {
-			c.requests[i] = r
-		}
-		c.reqOrder = append([]string(nil), x.reqOrder...)
-		c.spans = append([]spanRow(nil), x.spans...)
-		c.events = append([]evRow(nil), x.events...)
-		sn.sessions[k] = &c
-	}
-	for k, v := range s.shells {
-		sn.shells[k] = v
+		collVers:  maps.Clone(s.collVers),
 	}
 	for k, v := range s.defs {
 		sn.defs[k] = append([]def(nil), v...)
@@ -68,12 +53,6 @@ func (s *Store) snap() snapshot {
 		}
 		sn.tools[k] = cm
 	}
-	for k, v := range s.pending {
-		sn.pending[k] = v
-	}
-	for k, v := range s.collSpecs {
-		sn.collSpecs[k] = v
-	}
 	for k, m := range s.collDocs {
 		cm := make(map[string]*collDoc, len(m))
 		for id, d := range m {
@@ -82,10 +61,43 @@ func (s *Store) snap() snapshot {
 		}
 		sn.collDocs[k] = cm
 	}
-	for k, v := range s.collVers {
-		sn.collVers[k] = v
-	}
 	return sn
+}
+
+func (s *Store) writable(id string) *sess {
+	current := s.sessions[id]
+	if current == nil || current != s.sharedSessions[id] {
+		return current
+	}
+	own := *current
+	own.usage = maps.Clone(current.usage)
+	own.entries = maps.Clone(current.entries)
+	own.archive = slices.Clone(current.archive)
+	own.requests = maps.Clone(current.requests)
+	own.reqOrder = slices.Clone(current.reqOrder)
+	own.spans = slices.Clone(current.spans)
+	own.events = slices.Clone(current.events)
+	s.sessions[id] = &own
+	return &own
+}
+
+func (s *Store) writableLive(id string) *sess {
+	if s.live(id) == nil {
+		return nil
+	}
+	return s.writable(id)
+}
+
+func (view *Store) finish() snapshot {
+	view.mu.Lock()
+	defer view.mu.Unlock()
+	view.closed = true
+	view.sharedSessions = nil
+	return snapshot{
+		clock: view.clock, sessions: view.sessions, shells: view.shells, defs: view.defs,
+		inbox: view.inbox, tools: view.tools, pending: view.pending, outbox: view.outbox, traces: view.traces,
+		collSpecs: view.collSpecs, collDocs: view.collDocs, collVers: view.collVers,
+	}
 }
 
 // restore 恢复快照；调用方持 s.mu。

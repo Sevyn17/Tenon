@@ -3,6 +3,13 @@
 # 不需要网络与 API key。用法：在仓库根运行 `bash scripts/ci.sh`。
 set -euo pipefail
 cd "$(dirname "$0")/.."
+export GOWORK=off
+export GOFLAGS=-mod=readonly
+echo "== Go 模块校验"
+go mod download
+go mod verify
+go mod tidy -diff
+git diff --exit-code HEAD -- go.mod go.sum
 echo "== gofmt"
 bad=$(gofmt -l .)
 if [ -n "$bad" ]; then echo "未 gofmt：$bad"; exit 1; fi

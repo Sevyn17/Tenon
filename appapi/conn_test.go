@@ -3,6 +3,9 @@ package appapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -11,6 +14,7 @@ import (
 	"github.com/Sevyn17/tenon/runtime/bus"
 	"github.com/Sevyn17/tenon/runtime/host"
 	"github.com/Sevyn17/tenon/runtime/session"
+	"github.com/Sevyn17/tenon/runtime/store"
 	"github.com/Sevyn17/tenon/runtime/store/memstore"
 	"github.com/Sevyn17/tenon/runtime/toolhub"
 )
@@ -141,6 +145,153 @@ func TestConnSubscribeReplayThenLive(t *testing.T) {
 	}
 	if first := re[0]; first.Kind != wire.EvEntryAppended || first.Cursor != last {
 		t.Fatalf("续订的第一条应是游标 %d 的条目：%s %d", last, first.Kind, first.Cursor)
+	}
+}
+
+func TestConnFilteredReplayWatermark(test *testing.T) {
+	app := newApp(test)
+	ctx := test.Context()
+	if _, err := call2(test, app, "session.create", `{"session":"s"}`); err != nil {
+		test.Fatal(err)
+	}
+	sendWait(test, app, "s", "first", "id1")
+	sendWait(test, app, "s", "second", "id2")
+	head, err := host.LoadHead(ctx, app.Host().DB, "s")
+	if err != nil {
+		test.Fatal(err)
+	}
+	handle, ok := app.Host().Get("s")
+	if !ok {
+		test.Fatal("session not found")
+	}
+	if err := handle.Do(host.Command{Kind: host.SetExt, Key: "review.theme", Value: "dark"}); err != nil {
+		test.Fatal(err)
+	}
+	connection := app.NewConn(ctx, LocalPrincipal)
+	defer connection.Close()
+	if err := connection.Subscribe(ctx, wire.SubscribeArgs{Session: "s", After: &head.Cursor, SubscriptionID: "active"}); err != nil {
+		test.Fatal(err)
+	}
+	batch := waitKind(test, connection, wire.EvSynced)
+	synced := batch[len(batch)-1].Data.(wire.CursorRef)
+	if len(batch) != 1 || batch[0].Cursor != 0 || synced.Cursor <= head.Cursor || synced.SubscriptionID != "active" {
+		test.Fatalf("内部扩展只应推进同步水位：%+v", batch)
+	}
+	connection.mu.Lock()
+	connection.lagSessionLocked("s")
+	connection.mu.Unlock()
+	lagged := waitKind(test, connection, wire.EvLagged)
+	if lagged[len(lagged)-1].Data.(wire.CursorRef) != synced {
+		test.Fatalf("背压断点未采用已交付的同步水位：%+v", lagged)
+	}
+	if _, err := app.Rewind(ctx, wire.RewindArgs{Session: "s", ToTurn: 2, IfCursor: &head.Cursor}); !errors.Is(err, host.ErrStale) {
+		test.Fatalf("旧水位应冲突：%v", err)
+	}
+	if result, err := app.Rewind(ctx, wire.RewindArgs{Session: "s", ToTurn: 2, IfCursor: &synced.Cursor}); err != nil || result.To != 2 {
+		test.Fatalf("同步水位应允许回退：%+v %v", result, err)
+	}
+}
+
+func TestConnReplaceQueuedReplay(test *testing.T) {
+	app := newApp(test)
+	if _, err := call2(test, app, "session.create", `{"session":"s"}`); err != nil {
+		test.Fatal(err)
+	}
+	ctx := test.Context()
+	connection := app.NewConn(ctx, LocalPrincipal)
+	defer connection.Close()
+	if err := connection.Subscribe(ctx, wire.SubscribeArgs{Session: "s", SubscriptionID: "old"}); err != nil {
+		test.Fatal(err)
+	}
+	select {
+	case <-connection.wake:
+	case <-time.After(5 * time.Second):
+		test.Fatal("旧订阅没有入队")
+	}
+	connection.push(ctx, []wire.Envelope{
+		{Session: "s", Kind: wire.EvNotice, Data: wire.Notice{Text: "keep"}},
+		{Session: "s", Kind: "acme.progress"},
+		{Session: "other", Kind: wire.EvStateChanged, Cursor: 1},
+	})
+	if _, err := connection.Call(ctx, "session.subscribe", json.RawMessage(`{"session":"s","subscription_id":"new"}`)); err != nil {
+		test.Fatal(err)
+	}
+	batch := waitKind(test, connection, wire.EvSynced)
+	want := []string{wire.EvNotice, "acme.progress", wire.EvStateChanged, wire.EvSynced}
+	if !slices.Equal(kindsOf(batch), want) || batch[len(batch)-1].Data.(wire.CursorRef).SubscriptionID != "new" {
+		test.Fatalf("替换时应只丢弃旧订阅的回放：%+v", batch)
+	}
+	connection.push(ctx, []wire.Envelope{
+		{Session: "s", Kind: wire.EvNotice, Data: wire.Notice{Text: "keep"}},
+		{Session: "s", Kind: "acme.progress"},
+		{Kind: wire.EvSessionsChanged},
+	})
+	connection.Unsubscribe("s")
+	connection.Unsubscribe("")
+	if got := waitKind(test, connection, wire.EvSessionsChanged); !slices.Equal(kindsOf(got), []string{wire.EvNotice, wire.EvSessionsChanged}) {
+		test.Fatalf("退订不应丢弃连接级事件：%+v", got)
+	}
+}
+
+type delayedReplay struct {
+	store.Store
+	started chan struct{}
+	release chan struct{}
+	blocked atomic.Bool
+}
+
+func (db *delayedReplay) Replay(ctx context.Context, id string, after int64) ([]bus.Envelope, int64, error) {
+	events, cursor, err := db.Store.Replay(ctx, id, after)
+	if db.blocked.CompareAndSwap(false, true) {
+		close(db.started)
+		<-db.release
+	}
+	return events, cursor, err
+}
+
+func TestConnSupersededReplay(test *testing.T) {
+	for _, action := range []string{"replace", "unsubscribe"} {
+		test.Run(action, func(test *testing.T) {
+			db := &delayedReplay{started: make(chan struct{}), release: make(chan struct{})}
+			app := newAppOpts(test, func(options *Options) {
+				db.Store = options.DB
+				options.DB = db
+			})
+			if _, err := call2(test, app, "session.create", `{"session":"s"}`); err != nil {
+				test.Fatal(err)
+			}
+			ctx := test.Context()
+			connection := app.NewConn(ctx, LocalPrincipal)
+			defer connection.Close()
+			completed := make(chan error, 1)
+			go func() {
+				completed <- connection.Subscribe(ctx, wire.SubscribeArgs{Session: "s", SubscriptionID: "old"})
+			}()
+			select {
+			case <-db.started:
+			case <-time.After(5 * time.Second):
+				close(db.release)
+				test.Fatal("旧订阅未进入回放")
+			}
+			if action == "replace" {
+				if err := connection.Subscribe(ctx, wire.SubscribeArgs{Session: "s", SubscriptionID: "new"}); err != nil {
+					close(db.release)
+					test.Fatal(err)
+				}
+			} else {
+				connection.Unsubscribe("s")
+			}
+			close(db.release)
+			if err := <-completed; !errors.Is(err, context.Canceled) {
+				test.Fatalf("慢回放应被取消：%v", err)
+			}
+			connection.mu.Lock()
+			defer connection.mu.Unlock()
+			sub := connection.subs["s"]
+			if len(connection.pending) != 0 || (action == "replace" && (sub == nil || sub.id != "new")) || (action == "unsubscribe" && sub != nil) {
+				test.Fatalf("慢回放不应替换或恢复订阅：%+v", sub)
+			}
+		})
 	}
 }
 

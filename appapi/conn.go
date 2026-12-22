@@ -58,6 +58,7 @@ type Conn struct {
 
 	mu         sync.Mutex
 	subs       map[string]*subscription
+	pending    map[string]*subscription
 	queue      []wire.Envelope
 	delivered  map[string]int64 // 会话 → 已交给传输层的最后一个持久游标（lagged 用）
 	wake       chan struct{}    // 队列有新事件（容量 1）
@@ -91,13 +92,14 @@ func (c *Conn) AddCapabilities(caps ...string) {
 }
 
 type subscription struct {
+	id     string
 	cancel context.CancelFunc
 }
 
 // NewConn 为一个连接建订阅状态；p 是传输层鉴权得出的身份。ctx 结束等同 Close。
 func (a *App) NewConn(ctx context.Context, p wire.Principal) *Conn {
 	cctx, cancel := context.WithCancel(ctx)
-	c := &Conn{a: a, p: p, ctx: cctx, cancel: cancel, subs: map[string]*subscription{}, delivered: map[string]int64{},
+	c := &Conn{a: a, p: p, ctx: cctx, cancel: cancel, subs: map[string]*subscription{}, pending: map[string]*subscription{}, delivered: map[string]int64{},
 		wake: make(chan struct{}, 1), space: make(chan struct{})}
 	// 连接级订阅在返回前挂上：连接建好之后的变化一条不漏（原先在协程里订阅，刚建连接时的事件可能丢）。
 	go c.watchSessions(a.o.Bus.Subscribe(cctx, bus.Filter{Kinds: []string{store.EventRunState, store.EventMeta, EventDeleted}}))
@@ -224,54 +226,86 @@ func (c *Conn) Subscribe(ctx context.Context, in wire.SubscribeArgs) error {
 	if err := need(in.Session); err != nil {
 		return err
 	}
+	sctx, cancel := context.WithCancel(c.ctx)
+	sub := &subscription{id: in.SubscriptionID, cancel: cancel}
+	c.mu.Lock()
+	if previous := c.pending[in.Session]; previous != nil {
+		previous.cancel()
+	}
+	c.pending[in.Session] = sub
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		if c.pending[in.Session] == sub {
+			delete(c.pending, in.Session)
+			cancel()
+		}
+		c.mu.Unlock()
+	}()
+	readCtx, stopRead := context.WithCancel(ctx)
+	defer stopRead()
+	stop := context.AfterFunc(sctx, stopRead)
+	defer stop()
 	db := c.a.o.DB
 	var after int64
 	if in.After != nil {
 		after = *in.After
 	} else {
-		l, err := host.LoadHead(ctx, db, in.Session)
+		head, err := host.LoadHead(readCtx, db, in.Session)
 		if err != nil {
 			return err
 		}
-		after = l.Cursor
+		after = head.Cursor
 	}
-	sctx, cancel := context.WithCancel(c.ctx)
 	// 先挂上总线订阅再读事件表：两次之间提交的事件靠游标去重，不会漏。
 	live := c.a.o.Bus.Subscribe(sctx, bus.Filter{Session: in.Session, Tree: in.Children})
-	evs, wm, err := db.Replay(ctx, in.Session, after)
+	evs, wm, err := db.Replay(readCtx, in.Session, after)
 	if err != nil {
-		cancel()
 		return err
 	}
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.closed {
-		c.mu.Unlock()
-		cancel()
 		return fmt.Errorf("%w: connection closed", host.ErrClosed)
 	}
+	if err := sctx.Err(); err != nil {
+		return err
+	}
+	if err := readCtx.Err(); err != nil {
+		return err
+	}
+	delete(c.pending, in.Session)
 	if old := c.subs[in.Session]; old != nil {
 		old.cancel()
 	}
-	c.subs[in.Session] = &subscription{cancel: cancel}
+	c.dropLocked(in.Session, true)
+	c.subs[in.Session] = sub
 	c.delivered[in.Session] = after
-	c.mu.Unlock()
-	go c.run(sctx, in.Session, live, evs, max(wm, after))
+	go c.run(sctx, in, live, evs, max(wm, after))
 	return nil
 }
 
 // Unsubscribe 取消订阅，丢掉队列里这个会话还没发出的事件。
 func (c *Conn) Unsubscribe(id string) {
+	if id == "" {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if pending := c.pending[id]; pending != nil {
+		pending.cancel()
+		delete(c.pending, id)
+	}
 	if s := c.subs[id]; s != nil {
 		s.cancel()
 		delete(c.subs, id)
-		c.dropLocked(id)
 	}
+	c.dropLocked(id, false)
 }
 
 // run 一个订阅的主循环（一个协程：持久与易失按到达顺序处理）。
-func (c *Conn) run(ctx context.Context, id string, live *bus.Sub, replay []bus.Envelope, last int64) {
+func (c *Conn) run(ctx context.Context, in wire.SubscribeArgs, live *bus.Sub, replay []bus.Envelope, last int64) {
+	id := in.Session
 	defer guard.Recover("appapi session events "+id, func() { c.Close() })
 	defer live.Close()
 	for _, e := range replay {
@@ -282,14 +316,15 @@ func (c *Conn) run(ctx context.Context, id string, live *bus.Sub, replay []bus.E
 	if len(replay) > 0 {
 		last = max(last, replay[len(replay)-1].Seq)
 	}
-	if !c.pushWait(ctx, []wire.Envelope{c.envelope(id, wire.EvSynced, 0, 0, wire.CursorRef{Cursor: last})}) {
+	synced := wire.CursorRef{Cursor: last, SubscriptionID: in.SubscriptionID}
+	if !c.pushWait(ctx, []wire.Envelope{c.envelope(id, wire.EvSynced, 0, 0, synced)}) {
 		return
 	}
 	catchUp := func() bool {
 		evs, _, err := c.a.o.DB.Replay(ctx, id, last)
 		if err != nil {
 			if errors.Is(err, store.ErrCursorExpired) || errors.Is(err, store.ErrNotFound) {
-				c.lag(id)
+				c.lag(ctx, id)
 				return false
 			}
 			return ctx.Err() == nil // 暂时读不到：下次轮询再试
@@ -316,7 +351,7 @@ func (c *Conn) run(ctx context.Context, id string, live *bus.Sub, replay []bus.E
 		case e, ok := <-live.C():
 			if !ok {
 				if ctx.Err() == nil { // 总线判定过慢断开（或总线关闭）：按 lagged 交还游标
-					c.lag(id)
+					c.lag(ctx, id)
 				}
 				return
 			}
@@ -324,7 +359,7 @@ func (c *Conn) run(ctx context.Context, id string, live *bus.Sub, replay []bus.E
 			case e.Session == id && e.Kind == EventDeleted: // 会话已删除：发 session.closed 并结束订阅（不再回放、不发 lagged）
 				c.push(ctx, []wire.Envelope{c.envelope(id, wire.EvSessionClosed, 0, 0, wire.SessionClosed{Reason: "deleted"})})
 				c.mu.Lock()
-				if sub := c.subs[id]; sub != nil {
+				if sub := c.subs[id]; sub != nil && ctx.Err() == nil {
 					sub.cancel()
 					delete(c.subs, id)
 				}
@@ -594,9 +629,12 @@ func (c *Conn) signalLocked() {
 }
 
 // lag 断开会话 id 的订阅并发 session.lagged。
-func (c *Conn) lag(id string) {
+func (c *Conn) lag(ctx context.Context, id string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
 	c.lagSessionLocked(id)
 	c.signalLocked()
 }
@@ -624,23 +662,31 @@ func (c *Conn) lagLocked(hard int) bool {
 }
 
 func (c *Conn) lagSessionLocked(id string) {
-	if s := c.subs[id]; s != nil {
-		s.cancel()
-		delete(c.subs, id)
+	sub := c.subs[id]
+	if sub == nil {
+		return
 	}
-	c.dropLocked(id)
-	c.queue = append(c.queue, c.envelope(id, wire.EvLagged, 0, 0, wire.CursorRef{Cursor: c.delivered[id]}))
+	sub.cancel()
+	delete(c.subs, id)
+	c.dropLocked(id, false)
+	lagged := wire.CursorRef{Cursor: c.delivered[id], SubscriptionID: sub.id}
+	c.queue = append(c.queue, c.envelope(id, wire.EvLagged, 0, 0, lagged))
 }
 
 // dropLocked 丢掉队列里会话 id 的事件。
-func (c *Conn) dropLocked(id string) {
-	q := c.queue[:0]
-	for _, e := range c.queue {
-		if e.Session != id {
-			q = append(q, e)
+func (c *Conn) dropLocked(id string, replacing bool) {
+	kept := c.queue[:0]
+	for _, event := range c.queue {
+		if event.Session != id || event.Kind == wire.EvNotice || (replacing && !wire.Public(event.Kind)) {
+			kept = append(kept, event)
 		}
 	}
-	c.queue = q
+	if len(kept) < len(c.queue) {
+		clear(c.queue[len(kept):])
+		c.queue = kept
+		close(c.space)
+		c.space = make(chan struct{})
+	}
 }
 
 // Next 等到有事件后一次取走全部（按序）；连接关闭或 ctx 结束返回错误。
@@ -650,9 +696,13 @@ func (c *Conn) Next(ctx context.Context) ([]wire.Envelope, error) {
 		if len(c.queue) > 0 {
 			out := c.queue
 			c.queue = nil
-			for _, e := range out {
-				if e.Cursor > 0 && e.Cursor > c.delivered[e.Session] {
-					c.delivered[e.Session] = e.Cursor
+			for _, event := range out {
+				cursor := event.Cursor
+				if synced, ok := event.Data.(wire.CursorRef); ok && event.Kind == wire.EvSynced {
+					cursor = synced.Cursor
+				}
+				if cursor > c.delivered[event.Session] {
+					c.delivered[event.Session] = cursor
 				}
 			}
 			close(c.space)
