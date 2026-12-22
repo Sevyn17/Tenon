@@ -1,8 +1,8 @@
 package tenon_test
 
 // 边界守卫（Mortise docs/61 T7、docs/62 §1、§5）：
-//  1. 根包 tenon 不得依赖 modules/（标准模块经 tenon/std 按需导入，K6）；
-//  2. web/src（@tenon/client）非测试源码不得含中文字符串、不得引入 UI 库或其他运行时依赖；
+//  1. 根包 tenon 不引入标准模块、具体存储、应用宿主、传输或客户端；
+//  2. web/src（@tenon/client）只放协议客户端 TypeScript，不含界面文案或运行时依赖；
 //  3. tenon 非测试 Go 代码不得出现产品词（mortise、byok、gateway-adapter、store-sqlite），
 //     字符串里不得出现产品命令根 platform.（appapi/ext.go 的冻结历史根除外）。
 //     注释白名单见 productCommentAllow：只允许「引用 Mortise 设计文档」这一种写法。
@@ -15,63 +15,74 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
-	"unicode"
 )
 
 const tenonModule = "github.com/Sevyn17/tenon"
 
-// TestRootNoModules 根包的依赖闭包里不得有 modules/ 下的包。
+// TestRootNoModules 只检查 SDK 的生产依赖闭包；组件预设由应用显式引入 tenon/std。
 func TestRootNoModules(t *testing.T) {
-	out, err := exec.Command("go", "list", "-deps", tenonModule).Output()
+	command := exec.Command("go", "list", "-deps", tenonModule)
+	command.Stderr = os.Stderr
+	out, err := command.Output()
 	if err != nil {
-		t.Skipf("go list 不可用：%v", err)
+		t.Fatalf("go list -deps 失败：%v", err)
 	}
-	for _, p := range strings.Fields(string(out)) {
-		if strings.HasPrefix(p, tenonModule+"/modules/") {
-			t.Errorf("根包依赖了标准模块 %s（应经 tenon/std 导入）", p)
+	packages := strings.Fields(string(out))
+	if !slices.Contains(packages, tenonModule) {
+		t.Fatalf("go list 未列出根包 %s", tenonModule)
+	}
+	for _, dependency := range packages {
+		if !allowedRootDependency(dependency) {
+			t.Errorf("根包不应依赖 %s，具体实现由应用装配", dependency)
 		}
 	}
 }
 
-// webAllowedImports web/src 允许的非相对导入（仅测试工具）。
-var webAllowedImports = map[string]bool{"vitest": true}
-
-var importRe = regexp.MustCompile(`(?m)(?:^|\s)(?:import|export)\s[^;'"]*?from\s+["']([^"']+)["']|import\(\s*["']([^"']+)["']\s*\)|^\s*import\s+["']([^"']+)["']`)
-
-// TestWebClientBoundary web/src 不含中文字符串、不引入 UI 依赖；package.json 只有开发依赖。
-func TestWebClientBoundary(t *testing.T) {
-	dir := filepath.Join("web", "src")
-	files, err := filepath.Glob(filepath.Join(dir, "*.ts"))
-	if err != nil || len(files) == 0 {
-		t.Fatalf("找不到 %s：%v", dir, err)
+func allowedRootDependency(dependency string) bool {
+	name, local := strings.CutPrefix(dependency, tenonModule+"/")
+	if !local {
+		root, _, _ := strings.Cut(dependency, "/")
+		return root != "client" && root != "mortise.local"
 	}
-	for _, f := range files {
-		b, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
+	return name == "adapters" || name == "appapi" || strings.HasPrefix(name, "appapi/") ||
+		strings.HasPrefix(name, "pkg/") || strings.HasPrefix(name, "runtime/") && !strings.HasPrefix(name, "runtime/store/")
+}
+
+func TestRootRejectsConcreteDependencies(t *testing.T) {
+	for _, name := range []string{
+		"modules/tools/fs", "std", "runtime/store/memstore", "runtime/store/storetest",
+		"adapters/profile", "apphost", "transport/web", "web", "tenontest",
+	} {
+		if allowedRootDependency(tenonModule + "/" + name) {
+			t.Errorf("不应放行 %s", name)
 		}
-		src := string(b)
-		for _, m := range importRe.FindAllStringSubmatch(src, -1) {
-			spec := m[1] + m[2] + m[3]
-			if strings.HasPrefix(spec, ".") || webAllowedImports[spec] {
-				continue
-			}
-			t.Errorf("%s 引入了 %q：@tenon/client 不依赖 UI 库或其他运行时包", f, spec)
+	}
+}
+
+// TestWebClientBoundary 检查协议客户端的目录和依赖声明，源码语义由 web/boundary.test.mjs 检查。
+func TestWebClientBoundary(t *testing.T) {
+	checked := 0
+	err := filepath.WalkDir(filepath.Join("web", "src"), func(file string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
 		}
-		if strings.HasSuffix(f, ".test.ts") {
-			continue
+		if !entry.Type().IsRegular() || !strings.HasSuffix(file, ".ts") {
+			t.Errorf("%s：协议客户端只放 TypeScript 源码，界面与资源由应用提供", file)
+		} else if !strings.HasSuffix(file, ".test.ts") {
+			checked++
 		}
-		for _, lit := range tsStrings(src) {
-			if hasHan(lit) {
-				t.Errorf("%s 含中文字符串 %s：界面文案由产品翻译", f, lit)
-			}
-		}
+		return nil
+	})
+	if err != nil || checked == 0 {
+		t.Fatalf("检查 web/src 失败（已检查 %d 个非测试文件）：%v", checked, err)
 	}
 	var pkg struct {
-		Dependencies     map[string]string `json:"dependencies"`
-		PeerDependencies map[string]string `json:"peerDependencies"`
+		Dependencies         map[string]string `json:"dependencies"`
+		PeerDependencies     map[string]string `json:"peerDependencies"`
+		OptionalDependencies map[string]string `json:"optionalDependencies"`
 	}
 	b, err := os.ReadFile(filepath.Join("web", "package.json"))
 	if err != nil {
@@ -86,52 +97,9 @@ func TestWebClientBoundary(t *testing.T) {
 	for name := range pkg.PeerDependencies {
 		t.Errorf("web/package.json 有 peer 依赖 %s", name)
 	}
-}
-
-func hasHan(s string) bool {
-	for _, r := range s {
-		if unicode.Is(unicode.Han, r) {
-			return true
-		}
+	for name := range pkg.OptionalDependencies {
+		t.Errorf("web/package.json 有可选运行时依赖 %s", name)
 	}
-	return false
-}
-
-// tsStrings TS 源码里的字符串字面量（跳过注释；模板字符串整段算一个）。
-func tsStrings(s string) []string {
-	var out []string
-	for i := 0; i < len(s); {
-		switch {
-		case strings.HasPrefix(s[i:], "//"):
-			j := strings.IndexByte(s[i:], '\n')
-			if j < 0 {
-				return out
-			}
-			i += j
-		case strings.HasPrefix(s[i:], "/*"):
-			j := strings.Index(s[i+2:], "*/")
-			if j < 0 {
-				return out
-			}
-			i += j + 4
-		case s[i] == '"' || s[i] == '\'' || s[i] == '`':
-			q, j := s[i], i+1
-			for j < len(s) && s[j] != q {
-				if s[j] == '\\' {
-					j++
-				}
-				j++
-			}
-			if j >= len(s) {
-				return out
-			}
-			out = append(out, s[i:j+1])
-			i = j + 1
-		default:
-			i++
-		}
-	}
-	return out
 }
 
 // productWords 产品词（不分大小写）。

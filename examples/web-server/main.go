@@ -1,13 +1,10 @@
-// web-server：只用 SDK 起一个带框架工作台的网页服务（计划/07 阶段二的验收示例）。
+// web-server 只启动应用协议服务，不提供网页或工作台。
 //
 //	go run ./examples/web-server -dir <项目目录>
 //
 // 模型端点：缺省用内置目录里的 deepseek-chat（需要 DEEPSEEK_API_KEY）；给了 -base（或 TENON_BASE_URL）时
 // 走 OpenAI 兼容端点，密钥读 TENON_API_KEY。会话存在内存里，进程结束即丢——示例不需要持久化，
-// 存储实现已迁出框架（docs/02 - 开发管理/20）。
-//
-// 整个应用就是：tenon.New 装配 → Start → App.API() 交给 transport/web，静态文件用框架的前端（tenon/web）。
-// 产品级的东西（profile 分层、工作区切换）在 apphost 里，这里都没有用。
+// 持久化实现由应用提供。
 package main
 
 import (
@@ -78,12 +75,10 @@ func run(dir, addr, base, model string) error {
 	if err != nil {
 		return err
 	}
-	// Static 不传：框架不再内嵌前端产物（前端属应用层，见 web/README）。
-	// 应用要提供界面，把自己的 dist 用 os.DirFS 或 embed.FS 传进来。
 	srv := web.New(web.Config{API: app.API(), Token: token, Hosts: web.LoopbackHosts(port)})
 	hs := &http.Server{Handler: srv, BaseContext: func(net.Listener) context.Context { return ctx }}
 	go func() { <-ctx.Done(); _ = hs.Close() }()
-	fmt.Printf("打开：http://127.0.0.1:%d/?token=%s\n  会话存在内存里，进程结束即丢\n  按 Ctrl+C 结束\n", port, token)
+	fmt.Printf("仅提供 WebSocket 协议，不含网页。请使用协议客户端连接：\n  ws://%s/ws?token=%s\n  Origin: http://%s\n  会话存在内存里，进程结束即丢。按 Ctrl+C 结束。\n", ln.Addr(), token, ln.Addr())
 	if err := hs.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

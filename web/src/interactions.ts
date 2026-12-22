@@ -43,31 +43,51 @@ const KEEP_RESOLVED = 20;
 
 export function createInteractionsStore(conn: Connection): InteractionsStore {
   const store = createStore<InteractionsView>({ open: [], resolved: [] });
+  let pending: { ids: Set<string>; roots: Set<string> } | undefined;
+  let closed = false;
 
-  const resolve = (r: Resolved) =>
-    store.update((v) => ({
-      ...v,
-      open: v.open.filter((x) => x.id !== r.id),
-      resolved: [r, ...v.resolved.filter((x) => x.id !== r.id)].slice(0, KEEP_RESOLVED),
+  const resolve = (result: Resolved) => {
+    if (closed) return;
+    pending?.ids.add(result.id);
+    store.update((view) => ({
+      ...view,
+      open: view.open.filter((item) => item.id !== result.id),
+      resolved: [result, ...view.resolved.filter((item) => item.id !== result.id)].slice(0, KEEP_RESOLVED),
     }));
+  };
 
   const refresh = async () => {
+    if (closed) return;
+    const request = { ids: new Set<string>(), roots: new Set<string>() };
+    pending = request;
     try {
-      const r = await conn.call("interactions.list", {});
-      store.update((v) => ({ ...v, error: undefined, open: sortOpened(r.items ?? []) }));
-    } catch (e) {
-      store.update((v) => ({ ...v, error: e instanceof Error ? e.message : String(e) }));
+      const response = await conn.call("interactions.list", {});
+      if (pending !== request) return;
+      const roots = [...request.roots];
+      const changed = (item: Interaction) => request.ids.has(item.id) || roots.some((root) => inTree(item.session, root));
+      const unchanged = (response.items ?? []).filter((item) => !changed(item));
+      store.update((view) => ({ ...view, error: undefined, open: sortOpened([...unchanged, ...view.open.filter(changed)]) }));
+    } catch (error) {
+      if (pending !== request) return;
+      store.update((view) => ({ ...view, error: error instanceof Error ? error.message : String(error) }));
+    } finally {
+      if (pending === request) pending = undefined;
     }
   };
 
   const off = conn.onEvent((ev: Envelope) => {
+    if (closed) return;
     switch (ev.kind) {
       case LOCAL_RECONNECTED:
         void refresh();
         return;
       case "interaction.opened": {
         const it = ev.data as Interaction;
-        store.update((v) => (v.open.some((x) => x.id === it.id) ? v : { ...v, open: sortOpened([...v.open, it]) }));
+        store.update((view) => {
+          if (view.open.some((item) => item.id === it.id) || view.resolved.some((item) => item.id === it.id)) return view;
+          pending?.ids.add(it.id);
+          return { ...view, open: sortOpened([...view.open, it]) };
+        });
         return;
       }
       case "interaction.resolved": {
@@ -101,6 +121,8 @@ export function createInteractionsStore(conn: Connection): InteractionsStore {
       return store.get().open.filter((x) => inTree(x.session, session));
     },
     absorb(session, items) {
+      if (closed) return;
+      pending?.roots.add(session);
       store.update((v) => {
         const done = new Set(v.resolved.map((r) => r.id));
         const keep = v.open.filter((x) => !inTree(x.session, session));
@@ -110,7 +132,11 @@ export function createInteractionsStore(conn: Connection): InteractionsStore {
         return { ...v, open: next };
       });
     },
-    close: off,
+    close() {
+      closed = true;
+      pending = undefined;
+      off();
+    },
   };
 }
 

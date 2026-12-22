@@ -40,7 +40,7 @@ const (
 	// IdleTimeout 连接上多久没收到任何帧就视为断开（穿插项 9）。前端每 HeartbeatInterval 发一次心跳帧 {"ping":n}，
 	// 服务端回 {"pong":n}；电脑休眠、网络断了留下的半开连接在这个时间内被关掉，订阅随之释放。
 	IdleTimeout = 60 * time.Second
-	// HeartbeatInterval 前端发心跳的间隔（web/src/client/transport.ts 同值）。
+	// HeartbeatInterval 客户端发心跳的间隔（web/src/transport.ts 同值）。
 	HeartbeatInterval = 25 * time.Second
 )
 
@@ -65,7 +65,7 @@ type Config struct {
 	Token  string
 	Hosts  []string      // 允许的 Host 头（host:port），大小写不敏感
 	TLS    bool          // 走 HTTPS：Origin 须为 https，cookie 加 Secure
-	Static fs.FS         // 前端构建产物（web.Dist()）
+	Static fs.FS         // 可选，应用提供的静态文件；不提供时只服务协议与上传
 	Idle   time.Duration // 空闲断开时间；0 = IdleTimeout
 }
 

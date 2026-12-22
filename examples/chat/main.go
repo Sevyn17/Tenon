@@ -1,4 +1,4 @@
-// chat：只 import tenon，带一个自定义工具，接真实模型，两轮对话加一次流式（计划/08 阶段 A 的验收示例）。
+// chat：带一个自定义工具，接真实模型，两轮对话加一次流式（计划/08 阶段 A 的验收示例）。
 //
 //	TENON_BASE_URL=https://api.deepseek.com/v1 TENON_MODEL=deepseek-chat TENON_API_KEY=… go run ./examples/chat
 package main

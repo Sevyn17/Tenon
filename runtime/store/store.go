@@ -7,12 +7,15 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -587,6 +590,62 @@ const (
 	// meta 由 SessionMetaStore.UpdateSessionMeta 写：改后的标题与完整业务键。
 	EventMeta = "meta" // data: {title, meta}
 )
+
+func RewindTarget(data any) (int, bool) {
+	var value any
+	switch fields := data.(type) {
+	case map[string]any:
+		value = fields["to"]
+	case json.RawMessage:
+		decoder := json.NewDecoder(bytes.NewReader(fields))
+		start, err := decoder.Token()
+		if err != nil || start != json.Delim('{') {
+			return 0, false
+		}
+		for decoder.More() {
+			key, err := decoder.Token()
+			var raw json.RawMessage
+			if err != nil || decoder.Decode(&raw) != nil {
+				return 0, false
+			}
+			if key == "to" {
+				if value != nil {
+					return 0, false
+				}
+				value = json.Number(raw)
+			}
+		}
+		if end, err := decoder.Token(); err != nil || end != json.Delim('}') || len(bytes.TrimSpace(fields[decoder.InputOffset():])) != 0 {
+			return 0, false
+		}
+	}
+	var index int64
+	switch number := value.(type) {
+	case int:
+		index = int64(number)
+	case int64:
+		index = number
+	case uint32:
+		index = int64(number)
+	case float64:
+		if number < 0 || number >= 1<<53 || number != math.Trunc(number) {
+			return 0, false
+		}
+		index = int64(number)
+	case json.Number:
+		parsed, err := number.Int64()
+		if err != nil || strconv.FormatInt(parsed, 10) != number.String() {
+			return 0, false
+		}
+		index = parsed
+	default:
+		return 0, false
+	}
+	if index < 0 || index > math.MaxInt {
+		return 0, false
+	}
+	return int(index), true
+}
 
 // Event 一条要写进事件表的持久事件。
 type Event struct {

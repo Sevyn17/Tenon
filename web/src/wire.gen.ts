@@ -1,4 +1,4 @@
-// 由 kernel/appapi/wire 生成，不要手改。重新生成：cd kernel && go test ./appapi/wire -run TestTypeScript -update
+// 由 appapi/wire 生成，不要手改。仓库根目录重新生成：go test ./appapi/wire -run ^TestTypeScript$ -update
 
 export const PROTOCOL = 2;
 
@@ -31,6 +31,9 @@ export type ErrorCode = (typeof ErrorCodes)[number];
 
 export const ConflictReasons = ["exists", "answered", "stale", "leased", "rewind_unknown"] as const;
 export type ConflictReason = (typeof ConflictReasons)[number];
+
+export const InvalidReasons = ["no_active_turn"] as const;
+export type InvalidReason = (typeof InvalidReasons)[number];
 
 export const Risks = ["exec", "network", "write", "config", "prompt", "commands"] as const;
 export type Risk = (typeof Risks)[number];

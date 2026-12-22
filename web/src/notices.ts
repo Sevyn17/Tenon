@@ -1,4 +1,4 @@
-// 连接级 notice（Mortise 客户端改进 M10 协议T19，能力 notices）：服务端把 notice 发给每条连接，不需要订阅会话；
+// 连接级 notice（能力 notices）：服务端把 notice 发给每条连接，不需要订阅会话；
 // session 为空表示全局。hello 之后补发最近 20 条（replay=true，at 为原时间），补发可能先于 hello 的应答到达。
 // 本文件把传输层事件里的 notice 挑出来、整理成 NoticeEvent 交给监听方：
 //   - 还没有监听方时收到的先存着（最多 NOTICE_BUFFER 条），第一个监听方挂上时一次交出，这样界面晚于 start() 挂监听也不丢；

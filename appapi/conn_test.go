@@ -148,6 +148,80 @@ func TestConnSubscribeReplayThenLive(t *testing.T) {
 	}
 }
 
+type malformedRewindStore struct {
+	store.Store
+	offset int64
+	first  *atomic.Bool
+}
+
+func (database malformedRewindStore) Replay(_ context.Context, id string, cursor int64) ([]bus.Envelope, int64, error) {
+	if database.first != nil && !database.first.Swap(true) {
+		return nil, cursor, nil
+	}
+	event := bus.Envelope{Session: id, Kind: store.EventRewind, Seq: cursor + database.offset, Data: map[string]any{"to": 0}}
+	if database.offset == 1 {
+		event.Data = map[string]any{"to": 0.8}
+	}
+	return []bus.Envelope{event}, cursor + 1, nil
+}
+
+func TestConnInvalidRewindNeverSyncs(test *testing.T) {
+	for _, offset := range []int64{0, 1, 2} {
+		app := newAppOpts(test, func(options *Options) {
+			options.DB = malformedRewindStore{Store: options.DB, offset: offset}
+		})
+		conn := app.NewConn(test.Context(), LocalPrincipal)
+		cursor := int64(7)
+		if err := conn.Subscribe(test.Context(), wire.SubscribeArgs{Session: "s", After: &cursor}); err == nil {
+			test.Errorf("malformed replay should reject subscription: offset %d", offset)
+		}
+		conn.Close()
+	}
+}
+
+func TestConnInvalidPolledRewindLags(test *testing.T) {
+	app := newAppOpts(test, func(options *Options) {
+		options.DB = malformedRewindStore{Store: options.DB, offset: 1, first: new(atomic.Bool)}
+	})
+	conn := app.NewConn(test.Context(), LocalPrincipal)
+	defer conn.Close()
+	cursor := int64(7)
+	if err := conn.Subscribe(test.Context(), wire.SubscribeArgs{Session: "s", After: &cursor, SubscriptionID: "poll"}); err != nil {
+		test.Fatal(err)
+	}
+	app.o.Bus.Publish(bus.Envelope{Session: "s", Kind: store.EventRunState, Seq: cursor + 2})
+	batch := waitKind(test, conn, wire.EvLagged)
+	if slices.Contains(kindsOf(batch), wire.EvLogRewound) || batch[len(batch)-1].Data != (wire.CursorRef{Cursor: cursor, SubscriptionID: "poll"}) {
+		test.Fatalf("invalid poll advanced cursor: %+v", batch)
+	}
+}
+
+func TestConnInvalidLiveRewindLags(test *testing.T) {
+	app := newApp(test)
+	if _, err := call2(test, app, "session.create", `{"session":"s"}`); err != nil {
+		test.Fatal(err)
+	}
+	conn := app.NewConn(test.Context(), LocalPrincipal)
+	defer conn.Close()
+	for _, event := range []bus.Envelope{
+		{Session: "s", Kind: store.EventRewind, Seq: 1, Data: map[string]any{}},
+		{Session: "s", Kind: store.EventRewind, Seq: 0, Data: map[string]any{"to": 0}},
+	} {
+		if err := conn.Subscribe(test.Context(), wire.SubscribeArgs{Session: "s", SubscriptionID: "sub"}); err != nil {
+			test.Fatal(err)
+		}
+		batch := waitKind(test, conn, wire.EvSynced)
+		start := batch[len(batch)-1].Data.(wire.CursorRef)
+		app.o.Bus.Publish(event)
+		ctx, cancel := context.WithTimeout(test.Context(), 3*time.Second)
+		events, err := conn.Next(ctx)
+		cancel()
+		if err != nil || len(events) != 1 || events[0].Kind != wire.EvLagged || events[0].Data != start {
+			test.Fatalf("must resume from last delivered cursor, not rewind to zero: %+v %v", events, err)
+		}
+	}
+}
+
 func TestConnFilteredReplayWatermark(test *testing.T) {
 	app := newApp(test)
 	ctx := test.Context()

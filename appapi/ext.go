@@ -87,7 +87,7 @@ var reservedRoots = []string{
 
 // legacyRoots 冻结的「历史产品根」：platform.*、models.providers.*、changes.*（Mortise docs/89 K7）、skills.*（K6）、
 // mcp.*、packages.*、mode.* 的管理命令（K8；mode.list / get / set 仍是核心命令，撞名检查照旧拦）迁出后名字不变，由产品扩展注册（docs/61 3.2）。
-// 只有这两个根允许不带命名空间。冻结：不要再加。
+// 只有下列历史根允许不带命名空间。冻结：不要再加。
 var legacyRoots = []string{"platform.", "models.providers.", "changes.", "skills.", "mcp.", "packages.", "mode."}
 
 func hasRoot(name, root string) bool {

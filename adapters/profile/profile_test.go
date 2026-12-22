@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -147,5 +148,115 @@ headroom = 100
 	}
 	if _, err := Edit(np, component.PluginEdit{Name: "web", Enabled: &on}, &empty); !errors.Is(err, component.ErrRevision) {
 		t.Fatalf("文件已存在时 if_revision 为空应冲突：%v", err)
+	}
+}
+
+func TestEditRepeatedPlugin(test *testing.T) {
+	directory := test.TempDir()
+	base := filepath.Join(directory, "base.toml")
+	path := filepath.Join(directory, "profile.toml")
+	parent := `[[plugin]]
+name = "demo"
+config = { inherited = 7, fallback = "base" }
+`
+	source := `include = ["base.toml"]
+mandatory = ["other"]
+[kernel]
+max_steps = 4
+[[plugin]]
+name = "demo"
+enabled = true
+config = { first = 1, replace = 1, remove = 1, fallback = "first", keep = "first" }
+[[plugin]]
+name = "other"
+config = { keep = "yes" }
+[[plugin]]
+name = "demo"
+disabled = true
+config = { replace = 2, remove = 2, fallback = "last", keep = "last" }
+[[plugin]]
+name = "other"
+config = { more = 3 }
+[[plugin]]
+name = "demo"
+config = { last = 3 }
+`
+	if err := os.WriteFile(base, []byte(parent), 0o600); err != nil {
+		test.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
+		test.Fatal(err)
+	}
+	enabled := true
+	edit := component.PluginEdit{Name: "demo", Enabled: &enabled, Config: map[string]any{"replace": 5, "remove": nil, "fallback": nil}}
+	revision := hash([]byte(source))
+	updated, err := Edit(path, edit, &revision)
+	if err != nil {
+		test.Fatal(err)
+	}
+	if _, err := Edit(path, edit, &revision); !errors.Is(err, component.ErrRevision) {
+		test.Fatalf("旧版本应冲突：%v", err)
+	}
+	if current, err := Revision(path); err != nil || current != updated {
+		test.Fatalf("版本不一致：%s / %s，%v", current, updated, err)
+	}
+	if backup, err := os.ReadFile(path + ".bak"); err != nil || string(backup) != source {
+		test.Fatalf("原文件备份异常：%v", err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		test.Fatal(err)
+	}
+	want := []component.Entry{
+		{Name: "demo", Enabled: &enabled, Config: map[string]any{
+			"first": int64(1), "replace": int64(5), "last": int64(3), "keep": "last",
+			"inherited": int64(7), "fallback": "base",
+		}},
+		{Name: "other", Config: map[string]any{"keep": "yes", "more": int64(3)}},
+	}
+	if !reflect.DeepEqual(loaded.Plugins, want) || loaded.Kernel["max_steps"] != int64(4) || strings.Join(loaded.Mandatory, ",") != "other" {
+		test.Fatalf("重载后与编辑不一致：%+v", loaded)
+	}
+	output, err := os.ReadFile(path)
+	if err != nil || strings.Contains(string(output), "inherited") || strings.Count(string(output), `name = "other"`) != 2 {
+		test.Fatalf("不应展开 include 或合并无关插件：%s，%v", output, err)
+	}
+}
+
+func TestEditDisabledPrecedence(test *testing.T) {
+	path := filepath.Join(test.TempDir(), "profile.toml")
+	source := `[[plugin]]
+name = "legacy"
+enabled = true
+disabled = true
+[[plugin]]
+name = "clear"
+config = { old = 1 }
+[[plugin]]
+name = "clear"
+config = { old = 2 }
+`
+	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
+		test.Fatal(err)
+	}
+	enabled := true
+	for _, edit := range []component.PluginEdit{
+		{Name: "clear", Config: map[string]any{"old": nil}},
+		{Name: "legacy", Config: map[string]any{"keep": true}},
+		{Name: "legacy", Enabled: &enabled},
+	} {
+		if _, err := Edit(path, edit, nil); err != nil {
+			test.Fatal(err)
+		}
+		loaded, err := Load(path)
+		if err != nil {
+			test.Fatal(err)
+		}
+		if len(loaded.Plugins) != 1 || loaded.Plugins[0].Name != "legacy" {
+			test.Fatalf("清空后旧值不应复活：%+v", loaded.Plugins)
+		}
+		if state := loaded.Plugins[0].Enabled; state == nil || *state != (edit.Enabled != nil) {
+			test.Fatalf("只有显式启用才能覆盖 disabled：%+v", edit)
+		}
 	}
 }

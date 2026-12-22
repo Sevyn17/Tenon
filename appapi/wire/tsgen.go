@@ -57,6 +57,7 @@ var tsConsts = []struct {
 		CodeConflict, CodeDenied, CodeNeedConfirm, CodeCursorExpired, CodeUnauthorized, CodeForbidden,
 		CodeUnsupported, CodeInternal}},
 	{"ConflictReasons", []string{ConflictExists, ConflictAnswered, ConflictStale, ConflictLeased, ConflictRewindUnknown}},
+	{"InvalidReasons", []string{InvalidNoActiveTurn}},
 	{"Risks", []string{RiskExec, RiskNetwork, RiskWrite, RiskConfig, RiskPrompt, RiskCommands}},
 	{"NoticeLevels", []string{NoticeInfo, NoticeWarn, NoticeError}},
 }
@@ -99,7 +100,7 @@ func TypeScript() string {
 		named[reflect.TypeOf(v)] = true
 	}
 	var b strings.Builder
-	b.WriteString("// 由 kernel/appapi/wire 生成，不要手改。重新生成：cd kernel && go test ./appapi/wire -run TestTypeScript -update\n\n")
+	b.WriteString("// 由 appapi/wire 生成，不要手改。仓库根目录重新生成：go test ./appapi/wire -run ^TestTypeScript$ -update\n\n")
 	fmt.Fprintf(&b, "export const PROTOCOL = %d;\n\n", Version)
 	for _, c := range tsConsts {
 		writeConst(&b, c.Name, c.Values)

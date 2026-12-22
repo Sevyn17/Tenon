@@ -1,6 +1,7 @@
 // M12：真排队（能力 send.queue）在客户端 SDK 里的部分：
 // send {queue} 的参数、回合中缺省仍是插话、unqueue、reducer 记 queued（快照覆盖、queue.changed 全量）。
 import { describe, expect, it } from "vitest";
+import { ApiError, LOCAL_RECONNECTED } from "./commands";
 import { createClient } from "./index";
 import { applySnapshot, initialState, reduce } from "./session-reducer";
 import type { Transport } from "./transport";
@@ -61,6 +62,87 @@ describe("SessionStore 排队发送", () => {
     await st.send("插一句");
     expect(f.calls.find((c) => c.cmd === "session.steer")?.args).toMatchObject({ text: "插一句" });
     expect(f.calls.some((c) => c.cmd === "session.send")).toBe(false);
+  });
+
+  it.each([
+    ["invalid", undefined],
+    ["invalid", "unrelated"],
+    ["not_idle", "no_active_turn"],
+    ["denied", undefined],
+  ])("插话失败 %s / %s 不得代用户开启新回合", async (code, reason) => {
+    const error = new ApiError({ code, message: "no active turn", retry: false, details: { reason } });
+    const transport = fake({ ...running, "session.steer": () => { throw error; } });
+    const session = createClient({ transport: transport.t }).session("s");
+    await session.open();
+    await expect(session.send("插话")).rejects.toBe(error);
+    expect(transport.calls.some((call) => call.cmd === "session.send")).toBe(false);
+    expect(session.get().outbox).toMatchObject([{ steer: true, state: "failed" }]);
+  });
+
+  it("只有明确无活动回合才改为普通发送，丢回执后重试仍沿用相同发送方式和 client_id", async () => {
+    let attempts = 0;
+    const transport = fake({
+      ...running,
+      "session.steer": () => { throw new ApiError({ code: "invalid", message: "idle", retry: false, details: { reason: "no_active_turn" } }); },
+      "session.send": () => { if (++attempts === 1) throw new Error("回执丢失"); },
+    });
+    const session = createClient({ transport: transport.t }).session("s");
+    await session.open();
+    transport.emit({ v: 2, session: "s", kind: "session.synced", at: 0, data: { cursor: 5 } });
+    await expect(session.send("插话")).rejects.toThrow("回执丢失");
+    const message = session.get().outbox[0];
+    expect(message).toMatchObject({ steer: false, state: "failed" });
+    await session.retry(message.client_id);
+    const calls = transport.calls.filter((call) => ["session.send", "session.steer"].includes(call.cmd));
+    expect(calls.map((call) => call.cmd)).toEqual(["session.steer", "session.send", "session.send"]);
+    for (const call of calls) expect(call.args).toEqual({ session: "s", text: "插话", client_id: message.client_id });
+  });
+
+  it.each(["close", "reconnect", "discard", "next-turn", "ended-next-turn", "rewind", "closed-event"])("插话等待期间 %s：迟到的无活动回合错误不触发发送", async (action) => {
+    const rejected = new ApiError({ code: "invalid", message: "idle", retry: false, details: { reason: "no_active_turn" } });
+    let rejectSteer!: (error: Error) => void;
+    const transport = fake({ ...running, "session.steer": () => new Promise((_, reject) => { rejectSteer = reject; }) });
+    const session = createClient({ transport: transport.t }).session("s");
+    await session.open();
+    const send = session.send("插话");
+    if (action === "close") session.close();
+    if (action === "reconnect") transport.emit({ v: 2, session: "", kind: LOCAL_RECONNECTED, at: 0, data: {} });
+    if (action === "discard") session.discard(session.get().outbox[0].client_id);
+    if (action.endsWith("next-turn")) transport.emit({ v: 2, session: "s", kind: "turn.started", at: 1, data: { turn: 2, inputs: [] } });
+    if (action === "ended-next-turn") transport.emit({ v: 2, session: "s", kind: "turn.ended", at: 2, data: { turn: 2, kind: "done" } });
+    if (action === "rewind") transport.emit({ v: 2, session: "s", kind: "log.rewound", at: 1, cursor: 6, data: { to: 0 } });
+    if (action === "closed-event") transport.emit({ v: 2, session: "s", kind: "session.closed", at: 1, data: { reason: "deleted" } });
+    rejectSteer(rejected);
+    await expect(send).rejects.toBe(rejected);
+    expect(transport.calls.some((call) => call.cmd === "session.send")).toBe(false);
+  });
+
+  it.each(["same-turn", "next-turn", "idle", "rewind", "reconnect"])("丢回执后重试插话必须仍在原回合，不能转换为普通发送：%s", async (action) => {
+    const failure = new ApiError({ code: "invalid", message: "idle", retry: false, details: { reason: "no_active_turn" } });
+    let attempts = 0;
+    const transport = fake({
+      ...running,
+      "session.steer": () => { if (++attempts === 1) throw new Error("回执丢失"); throw failure; },
+    });
+    const session = createClient({ transport: transport.t }).session("s");
+    await session.open();
+    const synced = { v: 2, session: "s", kind: "session.synced", at: 0, data: { cursor: 5 } };
+    transport.emit(synced);
+    await expect(session.send("插话")).rejects.toThrow("回执丢失");
+    const message = session.get().outbox[0];
+    if (action === "next-turn") transport.emit({ v: 2, session: "s", kind: "turn.started", at: 1, data: { turn: 2, inputs: [] } });
+    if (action === "idle") transport.emit({ v: 2, session: "s", kind: "turn.ended", at: 1, data: { turn: 1, kind: "done" } });
+    if (action === "rewind") transport.emit({ v: 2, session: "s", kind: "log.rewound", at: 1, cursor: 6, data: { to: 0 } });
+    if (action === "reconnect") {
+      transport.emit({ v: 2, session: "", kind: LOCAL_RECONNECTED, at: 0, data: {} });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      transport.emit(synced);
+    }
+    if (action === "same-turn") await expect(session.retry(message.client_id)).rejects.toBe(failure);
+    else await session.retry(message.client_id);
+    expect(attempts).toBe(action === "same-turn" ? 2 : 1);
+    expect(transport.calls.some((call) => call.cmd === "session.send")).toBe(false);
+    expect(session.get().outbox).toMatchObject([{ steer: true, state: "failed" }]);
   });
 
   it("空闲时带 queue：普通发送，不带 queue 字段", async () => {

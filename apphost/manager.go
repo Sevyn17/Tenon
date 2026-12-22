@@ -239,8 +239,6 @@ func RecentWorkspaces(path string) []string {
 	return out
 }
 
-func (m *RuntimeManager) recent() []recentEntry { return readRecent(m.recentPath()) }
-
 func readRecent(p string) []recentEntry {
 	if p == "" {
 		return nil
@@ -265,9 +263,9 @@ func (m *RuntimeManager) remember(root string) {
 	}
 	key := NormPath(root)
 	list := []recentEntry{{Path: root, At: time.Now().UnixMilli()}}
-	for _, r := range m.recent() {
-		if NormPath(r.Path) != key {
-			list = append(list, r)
+	for _, entry := range readRecent(p) {
+		if NormPath(entry.Path) != key {
+			list = append(list, entry)
 		}
 	}
 	if len(list) > MaxRecentWorkspaces {

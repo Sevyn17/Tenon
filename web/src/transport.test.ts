@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "./commands";
+import { createSessionStore } from "./session";
 import { connect, wsTransport, type Transport } from "./transport";
 import type { Envelope } from "./wire.gen";
 
@@ -97,6 +98,119 @@ describe("wsTransport 心跳", () => {
     vi.advanceTimersByTime(5000);
     expect(s.pings()).toBe(0);
     expect(FakeWS.all.length).toBe(1);
+  });
+});
+
+describe("wsTransport 建连与关闭", () => {
+  it.each(["首次连接", "重新连接"])("%s尚未打开就关闭：中止等待，不接受迟到的 open", async (phase) => {
+    const transport = wsTransport("ws://x/ws", { heartbeatMs: 1000 });
+    const events = vi.fn();
+    const states: string[] = [];
+    transport.start(events, (state) => states.push(state));
+    if (phase === "重新连接") {
+      FakeWS.all[0].open();
+      FakeWS.all[0].close();
+      vi.advanceTimersByTime(1000);
+    }
+    const socket = FakeWS.all.at(-1)!;
+    const rejected = vi.fn();
+    void transport.call("hello", {}).catch(rejected);
+    const delayedClose = socket.onclose;
+    socket.onclose = null;
+    transport.close();
+    expect(socket.readyState).toBe(3);
+    socket.open();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(rejected).toHaveBeenCalledWith(expect.objectContaining({ message: "connection closed", retry: false }));
+    delayedClose?.();
+    expect(states.at(-1)).toBe("closed");
+    expect(socket.sent).toEqual([]);
+    expect(events).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    await expect(transport.call("hello", {})).rejects.toMatchObject({ retry: false });
+  });
+
+  it("打开后在等待方恢复前关闭，不补发请求", async () => {
+    const connection = connect(wsTransport("ws://x/ws"));
+    const rejected = vi.fn();
+    void connection.call("session.get", { session: "s" }).catch(rejected);
+    const socket = FakeWS.all[0];
+    socket.open();
+    connection.close();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(socket.sent).toEqual([]);
+    expect(rejected).toHaveBeenCalledWith(expect.objectContaining({ retry: false }));
+  });
+
+  it("未打开就断线且没有 error 事件，等待方收到可重试错误", async () => {
+    const connection = connect(wsTransport("ws://x/ws"));
+    const rejected = vi.fn();
+    void connection.call("session.get", { session: "s" }).catch(rejected);
+    FakeWS.all[0].close();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rejected).toHaveBeenCalledWith(expect.objectContaining({ retry: true }));
+    connection.close();
+  });
+
+  it.each(["session.steer", "session.send"])("%s 丢回执后在重连退避期点重试，不把旧订阅的输入带到新连接", async (command) => {
+    const connection = connect(wsTransport("ws://x/ws"));
+    const socket = FakeWS.all[0];
+    socket.open();
+    const session = createSessionStore(connection, "s");
+    const opening = session.open();
+    const reply = async (cmd: string, result: unknown) => {
+      const frame = JSON.parse(socket.sent.at(-1)!);
+      expect(frame.cmd).toBe(cmd);
+      socket.recv({ id: frame.id, ok: true, result });
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    await reply("session.get", {
+      id: "s", title: "", run_state: command === "session.steer" ? "running" : "idle",
+      settings: { max_steps: 0 }, log: { base: 0, len: 0 }, interactions: [], cursor: 5,
+    });
+    await reply("session.entries", { entries: [], base: 0, len: 0 });
+    await reply("session.subscribe", {});
+    socket.recv({ event: { v: 2, session: "s", kind: "session.synced", at: 0, data: { cursor: 5 } } });
+    await opening;
+    const sending = session.send("输入");
+    expect(JSON.parse(socket.sent.at(-1)!).cmd).toBe(command);
+    socket.close();
+    await expect(sending).rejects.toThrow("connection lost");
+    const failed = session.get().outbox[0];
+    const retried = session.retry(failed.client_id);
+    await vi.advanceTimersByTimeAsync(1000);
+    const next = FakeWS.all[1];
+    next.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(next.sent.map((frame) => JSON.parse(frame).cmd)).toEqual(["session.get"]);
+    await retried;
+    expect(session.get().outbox).toEqual([failed]);
+    connection.close();
+    session.close();
+  });
+
+  it("重连退避时关闭清除计时器，不再建连", () => {
+    const connection = connect(wsTransport("ws://x/ws"));
+    FakeWS.all[0].open();
+    FakeWS.all[0].close();
+    expect(connection.state.get()).toBe("reconnecting");
+    connection.close();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(10000);
+    expect(FakeWS.all).toHaveLength(1);
+    expect(connection.state.get()).toBe("closed");
+  });
+
+  it("已经发出的请求仍按连接丢失处理，关闭后不接受新请求", async () => {
+    const connection = connect(wsTransport("ws://x/ws"));
+    const socket = FakeWS.all[0];
+    socket.open();
+    const request = connection.call("session.get", { session: "s" });
+    expect(socket.sent).toHaveLength(1);
+    connection.close();
+    await expect(request).rejects.toMatchObject({ message: "connection lost", retry: true });
+    await expect(connection.call("session.get", { session: "s" })).rejects.toMatchObject({ retry: false });
+    expect(socket.sent).toHaveLength(1);
   });
 });
 

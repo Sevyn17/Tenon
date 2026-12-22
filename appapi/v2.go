@@ -180,7 +180,9 @@ func AsError(err error) *Error {
 		out.Code = wire.CodeDenied
 	case errors.Is(err, session.ErrNotIdle):
 		out.Code = wire.CodeNotIdle
-	case errors.Is(err, session.ErrNotWaiting): // steer 时没有进行中的回合：提示用户直接发送，不是"等一会再试"
+	case errors.Is(err, errSteerIdle):
+		out.Code, reason = wire.CodeInvalid, wire.InvalidNoActiveTurn
+	case errors.Is(err, session.ErrNotWaiting):
 		out.Code = wire.CodeInvalid
 	case errors.Is(err, session.ErrBadRewind), errors.Is(err, session.ErrReadOnly),
 		errors.Is(err, session.ErrExtTooLarge), errors.Is(err, session.ErrToolsOpen):
@@ -1192,6 +1194,8 @@ func artifactHash(ref string) (string, bool) {
 	return strings.ToLower(h), true
 }
 
+var errSteerIdle = fmt.Errorf("%w: no active turn", session.ErrNotWaiting)
+
 // Steer 回合中插话（下一步生效）。client_id 是幂等键：同一回合重发只插一次。没有进行中的回合返回 invalid。
 func (v *App) Steer(ctx context.Context, in wire.SteerArgs) (wire.Empty, error) {
 	if err := need(in.Session); err != nil {
@@ -1204,10 +1208,16 @@ func (v *App) Steer(ctx context.Context, in wire.SteerArgs) (wire.Empty, error) 
 		return wire.Empty{}, Errorf(wire.CodeBadRequest, "missing text")
 	}
 	hd, err := v.running(ctx, in.Session)
-	if err != nil {
-		return wire.Empty{}, err
+	if err == nil {
+		err = hd.Do(host.Command{Kind: host.Steer, Text: in.Text, ItemID: in.ClientID})
 	}
-	return wire.Empty{}, hd.Do(host.Command{Kind: host.Steer, Text: in.Text, ItemID: in.ClientID})
+	if errors.Is(err, session.ErrNotWaiting) {
+		head, readErr := host.LoadHead(ctx, v.o.DB, in.Session)
+		if readErr == nil && head != nil && head.RunState == wire.RunIdle && head.Snapshot.Header.Status == session.StatusIdle {
+			err = errSteerIdle
+		}
+	}
+	return wire.Empty{}, err
 }
 
 // Cancel 取消进行中的回合；没有回合时什么都不做（本身幂等）。

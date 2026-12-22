@@ -90,7 +90,7 @@ func (a *App) Start(ctx context.Context) (err error) {
 		return fmt.Errorf("tenon: 接线: %w", err)
 	}
 	// 应用协议层：插件能力（模型列表、档位、追问、标题、压缩、工件、删除清理）经 adapters 接上，
-	// 与应用宿主（apphost）同一套；App.API() 交给 transport/web 或 transport/bind 就能接框架的前端。
+	// 与应用宿主（apphost）同一套；应用自行选择是否通过传输层接入客户端。
 	ao := appapi.Options{Host: a.host, Bus: a.bus, DB: db, Builder: w.Builder,
 		Model: a.models.Model, Workdir: a.workdir, UI: a.pui}
 	for _, f := range a.protocol {
@@ -117,7 +117,7 @@ func (a *App) Start(ctx context.Context) (err error) {
 }
 
 // API 应用协议层（protocol 2，docs/01 - 设计文档/06）：交给 transport/web（网页）或 transport/bind（桌面等绑定式宿主），
-// 框架的前端或任何协议客户端就能连上来列会话、发消息、看流式输出、回答确认。Start 之前、Close 之后返回 nil。
+// 协议客户端就能列会话、发消息、看流式输出、回答确认。Start 之前、Close 之后返回 nil。
 func (a *App) API() *appapi.App {
 	a.mu.Lock()
 	defer a.mu.Unlock()

@@ -1,10 +1,10 @@
-// component：一个应用自己的组件（docs/00 - 上手指南/03）。只 import tenon，演示：
+// component：一个应用自己的组件（docs/00 - 上手指南/03），演示：
 //
 //   - Info 声明配置（WithConfig 给值，Setup 里 cx.Config() 取）和提供的服务；
 //
 //   - 另一个组件按服务键取用它，在 PointTools 登记工具、在 PointSystemBlock 加系统提示；
 //
-//   - GuardToolCall 守卫拦下黑名单里的订单；PointAfterTurn 记每轮结束。
+//   - component.WrapGuard 在 ToolCall 判定区拦下黑名单里的订单；PointAfterTurn 记每轮结束。
 //
 //     TENON_BASE_URL=https://api.deepseek.com/v1 TENON_MODEL=deepseek-chat TENON_API_KEY=… go run ./examples/component
 //

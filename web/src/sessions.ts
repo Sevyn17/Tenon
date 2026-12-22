@@ -2,35 +2,25 @@
 // sessions.list 是分页查询；置顶的会话另查一次（sessions.list {pinned}，不分页），排在最前。
 // 连接级的 sessions.changed（易失）刷新列表里的一行（含删除）；重连后重新查第一页。
 //
-// Mortise 客户端改进 M7（spike-protocol 第 3、4 节，协议T11、T14）：
-// - 服务端报 sessions.changed.full 时每条 sessions.changed 都带全套字段（preview、last_end、meta、
-//   workdir、archived），列表里没有的会话按规则插入（mergeChanged）；旧服务端退回一次防抖 refresh()。
-// - 已归档的会话不在缺省列表里，左栏「已归档」打开后单独查（sessions.list {archived:"only"}）。
+// - sessions.changed.full 的全量事件覆盖可选字段；旧端增量只更新基础字段，未知会话按需防抖重查。
+// - 已归档的会话不在缺省列表里，按需单独查（sessions.list {archived:"only"}）。
 // - 搜索、子会话走服务端（能力 sessions.query）；没有能力时由调用方本地过滤。
-// 列表不按目录过滤（Mortise docs/89 K2）：任何目录的会话都列、都插入。
+// 列表不按目录过滤。
 
 import type { Connection } from "./transport";
 import { LOCAL_RECONNECTED } from "./commands";
 import { createStore, type ReadStore } from "./store";
 import type { Envelope, ListArgs, SessionInfo, SessionsChanged, TurnEnded, UpdateArgs } from "./wire.gen";
 
-/** 能力：每条 sessions.changed 都带全套字段（M7）。 */
+/** 能力：非删除的 sessions.changed 都带全套字段。 */
 export const CAP_CHANGED_FULL = "sessions.changed.full";
-/** 能力：sessions.list 支持 query / meta / archived，session.update 支持 archived（M7）。 */
+/** 能力：sessions.list 支持 query / meta / archived，session.update 支持 archived。 */
 export const CAP_QUERY = "sessions.query";
 
-/** M7 加在会话行与 sessions.changed 上的字段（都可缺：旧服务端没有）。 */
-export interface SessionExtra {
-  preview?: string;
-  last_end?: TurnEnded;
-  /** 业务键（产品写的 JSON 对象；内核不认识任何键，关系如父子由产品写在这里，docs/89 §会话关系）。 */
-  meta?: unknown;
-  /** 会话工作目录（原始路径，保留大小写）；空 = 没有工作目录。 */
-  workdir?: string;
-  archived?: boolean;
-}
+/** 保留原有可选字段接口，类型来自协议。 */
+export interface SessionExtra extends Pick<SessionsChanged, "preview" | "last_end" | "meta" | "workdir" | "archived"> {}
 
-/** 列表里的一行：协议的 SessionInfo 加上 M7 的字段。 */
+/** 会话列表行。 */
 export type SessionRow = SessionInfo & SessionExtra;
 
 function isTurnEnded(v: unknown): v is TurnEnded {
@@ -75,7 +65,7 @@ function str(v: unknown): string | undefined {
   return typeof v === "string" ? v : undefined;
 }
 
-/** 已归档的会话（左栏「已归档」打开后才查；undefined = 没打开）。 */
+/** 已归档的会话，按需查询。 */
 export interface ArchivedView {
   items: SessionRow[];
   next: number;
@@ -92,7 +82,7 @@ export interface SessionsView {
   loading: boolean;
   error?: string;
   all: boolean; // 含子会话
-  /** 已归档的会话（M7）；不在 listed() 里。 */
+  /** 已归档的会话；不在 listed() 里。 */
   archived?: ArchivedView;
 }
 
@@ -103,7 +93,7 @@ export interface SessionsStoreOptions {
   query?: () => boolean;
   /** 旧服务端收到未知会话后补一次 refresh() 的防抖（毫秒，缺省 1000）。 */
   refreshDelay?: number;
-  /** 业务键里标记子会话的路径（如产品的 collab.parent，值为主会话 id）：缺省列表不列、children() 按它查。不给 = 没有子会话概念。 */
+  /** 业务键里指向主会话 id 的路径：缺省列表不列子会话，children() 按它查。不给 = 没有子会话概念。 */
   childMeta?: string;
   /** 列表、置顶、已归档、搜索都不列这些业务键路径有值的会话（sessions.list exclude_meta），sessions.changed 里的也不插入。 */
   excludeMeta?: string[];
@@ -256,7 +246,7 @@ export function createSessionsStore(conn: Connection, limit = 50, opts: Sessions
       const known = findIn(store.get(), id);
       store.update((v) => {
         const rest = without(v, id);
-        // 恢复：从已归档里拿掉，回到哪一组（工作区 / 置顶）由下面的重查决定。
+        // 恢复：从已归档里拿掉，重新查询确定是否置顶。
         if (!archived) return rest;
         const row: SessionRow = {
           ...(known ?? { id, preview: "", run_state: snap.run_state, updated_at: 0 }),
@@ -315,7 +305,7 @@ export function mergeChanged(v: SessionsView, d: SessionsChanged, ctx: ChangedCo
   const archived = ctx.full && archivedOf(d);
 
   if (known) {
-    const row = patch(known, d, ctx.full);
+    const row = changedRow(d, ctx.full, known);
     // 已归档：从缺省列表挪进「已归档」。
     if (archived) {
       const rest = without(v, d.id);
@@ -332,11 +322,11 @@ export function mergeChanged(v: SessionsView, d: SessionsChanged, ctx: ChangedCo
 
   if (!ctx.full) {
     // 旧服务端：只知道标题、状态与置顶。置顶的补进置顶区（置顶区不分页）；其余重查第一页。
-    if (d.pinned) return keep(place(v, newRow(d, false)));
+    if (d.pinned) return keep(place(v, changedRow(d, false)));
     return { view: v, refresh: true };
   }
 
-  const row = newRow(d, true);
+  const row = changedRow(d, true);
   if (archived) {
     if (!v.archived) return keep(v);
     return keep(fits(v.archived.items, v.archived.next, row) ? { ...v, archived: { ...v.archived, items: sortByUpdated([row, ...v.archived.items]) } } : v);
@@ -366,46 +356,28 @@ function fits(xs: SessionRow[], next: number, row: SessionRow): boolean {
   return row.updated_at >= xs[xs.length - 1]!.updated_at;
 }
 
-/** 从一条 sessions.changed 造一行（列表里原来没有）。 */
-function newRow(d: SessionsChanged, full: boolean): SessionRow {
+/** 全量事件缺省的可选字段要清掉，增量事件保留原值。 */
+function changedRow(change: SessionsChanged, full: boolean, known?: SessionRow): SessionRow {
   const row: SessionRow = {
-    id: d.id,
-    title: d.title,
-    preview: (full && str(d.preview)) || "",
-    run_state: d.run_state,
-    updated_at: d.updated_at || 0,
-    pinned: d.pinned || undefined,
+    ...(known ?? { id: change.id, preview: "" }),
+    title: change.title,
+    run_state: change.run_state,
+    pinned: change.pinned || undefined,
+    updated_at: change.updated_at || known?.updated_at || 0, // 改标题、置顶、归档时 updated_at = 0：不动原值
   };
   if (!full) return row;
-  // 全套字段：没出现 = 空串 / false / 没有（m7-framework 约定）。
-  const end = lastEndOf(d);
-  if (d.meta !== undefined && d.meta !== null) row.meta = d.meta;
-  row.workdir = str(d.workdir) ?? "";
-  if (end) row.last_end = end;
-  if (archivedOf(d)) row.archived = true;
-  return row;
-}
-
-/** 已有的一行按 sessions.changed 更新。全套字段时 preview、last_end、archived 以事件为准（缺 = 清掉）。 */
-function patch(known: SessionRow, d: SessionsChanged, full: boolean): SessionRow {
-  const row: SessionRow = {
-    ...known,
-    title: d.title,
-    run_state: d.run_state,
-    pinned: d.pinned || undefined,
-    updated_at: d.updated_at || known.updated_at, // 改标题、置顶、归档时 updated_at = 0：不动原值
-  };
-  if (!full) return row;
-  // 全套字段：以事件为准，没出现 = 空串 / false / 没有。
-  row.preview = str(d.preview) ?? "";
-  const end = lastEndOf(d);
+  row.preview = str(change.preview) ?? "";
+  row.workdir = str(change.workdir) ?? "";
+  const agent = str(change.agent);
+  if (agent !== undefined) row.agent = agent;
+  else delete row.agent;
+  const end = lastEndOf(change);
   if (end) row.last_end = end;
   else delete row.last_end;
-  if (archivedOf(d)) row.archived = true;
+  if (archivedOf(change)) row.archived = true;
   else delete row.archived;
-  if (d.meta !== undefined && d.meta !== null) row.meta = d.meta;
+  if (change.meta !== undefined && change.meta !== null) row.meta = change.meta;
   else delete row.meta;
-  row.workdir = str(d.workdir) ?? "";
   return row;
 }
 
@@ -438,7 +410,7 @@ function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-/** 当前工作区的左栏顺序：置顶在前，其余按更新时间。 */
+/** 会话列表顺序：置顶在前，其余按更新时间。 */
 export function listed(v: SessionsView): SessionRow[] {
   return [...v.pinned, ...v.items];
 }

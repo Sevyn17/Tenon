@@ -1,5 +1,4 @@
-// 极小的可订阅 store：get / set / subscribe。React 端用 useSyncExternalStore 接上（client/react），
-// 其他框架（Vue、原生 JS）直接 subscribe。值约定不可变：set 传新对象，订阅方按引用比较。
+// 可订阅 store。值约定不可变：set 传新对象，订阅方按引用比较。
 
 export interface ReadStore<T> {
   get(): T;
