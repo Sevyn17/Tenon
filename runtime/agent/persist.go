@@ -229,7 +229,7 @@ func (a *Agent) checkpointWith(ctx context.Context, candidate *session.Core, run
 	// 持久化不随回合取消中止：取消后的收尾（cancel 条目、回合结束头部）也必须落库。
 	ctx = context.WithoutCancel(ctx)
 	s := candidate.Snapshot()
-	if candidate.Status() == session.StatusIdle && !a.Pending() && s.Base < s.Header.CompactionBase {
+	if candidate.Status() == session.StatusIdle && s.Base < s.Header.CompactionBase {
 		window, err := candidate.CompactWindow()
 		if err != nil {
 			return err
@@ -269,6 +269,9 @@ func (a *Agent) checkpointWith(ctx context.Context, candidate *session.Core, run
 	cp.Events = append(cp.Events, a.buf.events...)
 	if err := commit(ctx, cp); err != nil {
 		return err
+	}
+	if candidate.Status() == session.StatusIdle && a.resumed != (recovery{}) {
+		a.resumed = recovery{}
 	}
 	if candidate != a.Core {
 		a.Core = candidate

@@ -14,7 +14,7 @@ type snapshot struct {
 	sessions  map[string]*sess
 	shells    map[string][]byte
 	defs      map[string][]def
-	inbox     map[string][]inboxRow
+	inbox     map[string]*mailbox
 	tools     map[string]map[string]*toolRow
 	pending   map[string]store.Pending
 	outbox    []outboxRow
@@ -30,7 +30,7 @@ func (s *Store) snap() snapshot {
 		sessions:  maps.Clone(s.sessions),
 		shells:    maps.Clone(s.shells),
 		defs:      make(map[string][]def, len(s.defs)),
-		inbox:     make(map[string][]inboxRow, len(s.inbox)),
+		inbox:     make(map[string]*mailbox, len(s.inbox)),
 		tools:     make(map[string]map[string]*toolRow, len(s.tools)),
 		pending:   maps.Clone(s.pending),
 		outbox:    append([]outboxRow(nil), s.outbox...),
@@ -42,8 +42,8 @@ func (s *Store) snap() snapshot {
 	for k, v := range s.defs {
 		sn.defs[k] = append([]def(nil), v...)
 	}
-	for k, v := range s.inbox {
-		sn.inbox[k] = append([]inboxRow(nil), v...)
+	for id, queue := range s.inbox {
+		sn.inbox[id] = &mailbox{seen: maps.Clone(queue.seen), pending: slices.Clone(queue.pending)}
 	}
 	for k, m := range s.tools {
 		cm := make(map[string]*toolRow, len(m))
@@ -76,6 +76,7 @@ func (s *Store) writable(id string) *sess {
 	own.requests = maps.Clone(current.requests)
 	own.reqOrder = slices.Clone(current.reqOrder)
 	own.spans = slices.Clone(current.spans)
+	own.spanByID = maps.Clone(current.spanByID)
 	own.events = slices.Clone(current.events)
 	s.sessions[id] = &own
 	return &own

@@ -65,52 +65,33 @@ func (s *Store) SessionsWithStatus(ctx context.Context, status string, limit int
 
 // SleepingWithMail 有可唤醒信件（kind 属于 kinds）的休眠会话 id，按 id 升序，最多 limit 个（与 sqlite 一致）。
 func (s *Store) SleepingWithMail(ctx context.Context, kinds []string, limit int) ([]string, error) {
-	if err := s.lock(); err != nil {
-		return nil, err
-	}
-	defer s.mu.Unlock()
-	want := map[string]bool{}
-	for _, k := range kinds {
-		want[k] = true
-	}
-	out := []string{}
-	for id, x := range s.sessions {
-		if x.status != store.StatusSleeping {
-			continue
-		}
-		for _, r := range s.inbox[id] {
-			if !r.consumed && want[r.it.Kind] {
-				out = append(out, id)
-				break
-			}
-		}
-	}
-	sort.Strings(out)
-	if limit > 0 && len(out) > limit {
-		out = out[:limit]
-	}
-	return out, nil
+	return s.sessionsWithMail(kinds, limit, true)
 }
 
 var _ store.SleepScanner = (*Store)(nil)
 
 // SessionsWithMail 有可唤醒信件、未删除的会话 id（不看 active / sleeping），按 id 升序，最多 limit 个（与 sqlite 一致）。
 func (s *Store) SessionsWithMail(ctx context.Context, kinds []string, limit int) ([]string, error) {
+	return s.sessionsWithMail(kinds, limit, false)
+}
+
+func (s *Store) sessionsWithMail(kinds []string, limit int, sleepingOnly bool) ([]string, error) {
 	if err := s.lock(); err != nil {
 		return nil, err
 	}
 	defer s.mu.Unlock()
 	want := map[string]bool{}
-	for _, k := range kinds {
-		want[k] = true
+	for _, kind := range kinds {
+		want[kind] = true
 	}
 	out := []string{}
-	for id, x := range s.sessions {
-		if x.status == "deleted" {
+	for id, queue := range s.inbox {
+		current := s.live(id)
+		if current == nil || sleepingOnly && current.status != store.StatusSleeping {
 			continue
 		}
-		for _, r := range s.inbox[id] {
-			if !r.consumed && want[r.it.Kind] {
+		for _, item := range queue.pending {
+			if want[item.Kind] {
 				out = append(out, id)
 				break
 			}

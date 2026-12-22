@@ -276,6 +276,15 @@ func TestK9TwoSessionsDifferentDirs(t *testing.T) {
 	}
 	wg.Wait()
 	for _, x := range []struct{ id, dir, other string }{{"a", da, "b"}, {"b", db, "a"}} {
+		var recent wire.EntriesResult
+		if err := json.Unmarshal(r.call("session.entries", map[string]any{"session": x.id, "tail": 4}), &recent); err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range recent.Entries {
+			if entry.Item.Kind == wire.KindToolResult && entry.Item.Status != "ok" {
+				t.Fatalf("%s 的 shell 未成功：%s %.512v", x.id, entry.Item.Status, entry.Item.Output)
+			}
+		}
 		if got := mustRead(t, filepath.Join(x.dir, "who.txt")); got != x.id {
 			t.Fatalf("%s 的 who.txt = %q", x.id, got)
 		}

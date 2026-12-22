@@ -431,15 +431,11 @@ func TestGuardContactAndHop(t *testing.T) {
 func TestOutboxDispatchedAfterCommit(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t, nil, &fakeModel{})
-	h1 := mustOpen(t, r.h, "s1")
-	h2 := mustOpen(t, r.h, "s2")
 	env := mail.Envelope{From: mail.Address{Kind: mail.AddrComponent, ID: "test"},
 		To: mail.Address{Kind: mail.AddrSession, ID: "s2"}, Body: "外发消息"}
-	if err := env.Normalize(); err != nil {
-		t.Fatal(err)
-	}
-	b, _ := json.Marshal(env)
-	h1.Agent().EnqueueOutbox(env.ID, b)
+	enqueueAfterTurn(t, r.h, "s1", env)
+	h1 := mustOpen(t, r.h, "s1")
+	h2 := mustOpen(t, r.h, "s2")
 	if err := h1.Do(Command{Kind: Send, Text: "你好"}); err != nil {
 		t.Fatal(err)
 	}

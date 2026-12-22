@@ -13,6 +13,38 @@ import (
 	"github.com/Sevyn17/tenon/tenontest"
 )
 
+func TestHistoryKeepsEntriesBeforeCompaction(test *testing.T) {
+	ctx := test.Context()
+	app := tenontest.New(test, tenontest.Model(tenontest.Reply(strings.Repeat("first", 500)), tenontest.Reply("second"), tenontest.Reply("summary")))
+	conversation, err := app.NewSession(ctx, "", nil)
+	if err != nil {
+		test.Fatal(err)
+	}
+	for _, input := range []string{"one", "two"} {
+		if _, err := conversation.Send(ctx, input); err != nil {
+			test.Fatal(err)
+		}
+	}
+	before, err := conversation.History(ctx)
+	if err != nil || len(before) != 4 {
+		test.Fatalf("before: %d entries, %v", len(before), err)
+	}
+	cut := 2
+	result, err := app.API().Compact(ctx, wire.CompactArgs{Session: conversation.ID(), Upto: &cut})
+	if err != nil || result.Upto != cut {
+		test.Fatalf("compaction: %+v, %v", result, err)
+	}
+	after, err := conversation.History(ctx)
+	if err != nil || len(after) != len(before)+1 || after[len(before)].Item.Compaction == nil {
+		test.Fatalf("after: %d entries, %v", len(after), err)
+	}
+	for index, entry := range before {
+		if after[index].ID != entry.ID {
+			test.Fatalf("history changed at %d", index)
+		}
+	}
+}
+
 func TestDeleteResetsCompactionForReusedSessionID(test *testing.T) {
 	ctx := test.Context()
 	app := tenontest.New(test)

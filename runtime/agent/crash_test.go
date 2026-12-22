@@ -25,6 +25,7 @@ func TestCrashRecovery(t *testing.T) {
 		{point: "before_tool", wantRuns: 1, wantPend: true, wantText: "工具说：pong"},
 		{point: "tool_started", wantRuns: 0, wantPend: true, wantText: "结果未知"},
 		{point: "tool_ran", wantRuns: 1, wantPend: true, wantText: "结果未知"},
+		{point: "tool_recorded", wantRuns: 1, wantPend: true, wantText: "工具说：pong"},
 		{point: "turn_end", wantRuns: 1, wantPend: false},
 	}
 	for _, tc := range cases {

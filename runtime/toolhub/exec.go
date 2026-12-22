@@ -114,8 +114,8 @@ func (h *Hub) one(ctx context.Context, ts *Toolset, k *callctx.Ctx, call session
 		if ev.Status == "" {
 			ev.Status = statusName(res.Output.Status)
 		}
-		ev.ResultBytes = contentLen(res.Output.Content)
 		if h.onSpan != nil {
+			ev.ResultBytes = contentLen(res.Output.Content)
 			h.onSpan(ev)
 		}
 	}()
@@ -767,4 +767,12 @@ func contentText(c session.Content) string {
 	return b.String()
 }
 
-func contentLen(c session.Content) int { return len(contentText(c)) }
+func contentLen(content session.Content) int {
+	bytes := 0
+	for _, part := range content {
+		if part.Kind == "text" {
+			bytes += len(part.Text)
+		}
+	}
+	return bytes
+}

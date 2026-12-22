@@ -21,7 +21,7 @@ import (
 
 // 流式事件种类。
 const (
-	StreamStep      = "step"      // 一步开始：Turn、EntryID、Attempt = 1
+	StreamStep      = "step"      // 一步开始：Turn、EntryID、Attempt
 	StreamText      = "text"      // 正文增量：Text
 	StreamReasoning = "reasoning" // 推理增量：Text
 	StreamTool      = "tool"      // 工具调用片段：CallID，Name（调用开始的片段），Args（参数增量）
@@ -68,11 +68,10 @@ func (a *Agent) newStepStream(need *session.Need, retried bool) *stepStream {
 	if s.entry == "" {
 		s.entry = need.Model.RequestID
 	}
-	if retried { // 上下文超限压缩后重发：同一步、同一个条目，按重试处理
-		s.reset()
-		return s
+	if retried {
+		s.attempt++
 	}
-	s.emit(StreamEvent{Kind: StreamStep, Turn: s.turn, EntryID: s.entry, Attempt: 1})
+	s.send(StreamEvent{Kind: StreamStep})
 	return s
 }
 

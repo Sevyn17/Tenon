@@ -232,7 +232,7 @@ func (a *Agent) callModel(ctx context.Context, need *session.Need) (*session.Nee
 		}
 		return a.Core.ModelFailed(need.Model.RequestID, need.ID, ErrorReason(err, ""))
 	}
-	return a.sendModel(ctx, need, prepared, retried)
+	return a.sendModel(ctx, need, prepared, retried, a.newStepStream(need, retried))
 }
 
 func (a *Agent) planCompaction(ctx context.Context, force bool) (*reqlog.CompactionView, error) {
@@ -263,7 +263,7 @@ func (a *Agent) planCompaction(ctx context.Context, force bool) (*reqlog.Compact
 	return nil, nil
 }
 
-func (a *Agent) sendModel(ctx context.Context, need *session.Need, prepared *preparedRequest, retried bool) (*session.Need, error) {
+func (a *Agent) sendModel(ctx context.Context, need *session.Need, prepared *preparedRequest, retried bool, stream *stepStream) (*session.Need, error) {
 	sp := a.startSpan("attempt", prepared.base.Model, a.curStep()).Set("request_id", need.Model.RequestID).
 		Set("turn", need.Model.Turn).Set("step", need.Model.Step).Set("recompressed", retried)
 	if prepared.view != nil && a.compactSpan != "" {
@@ -273,7 +273,6 @@ func (a *Agent) sendModel(ctx context.Context, need *session.Need, prepared *pre
 		a.compactSpan = ""
 	}
 	first := time.Time{}
-	ss := a.newStepStream(need, retried) // protocol 2 分段流式（stream.go）
 	onText := func(d string) {
 		if first.IsZero() {
 			first = a.clock()
@@ -281,13 +280,13 @@ func (a *Agent) sendModel(ctx context.Context, need *session.Need, prepared *pre
 		if a.Hooks.OnText != nil {
 			a.Hooks.OnText(d)
 		}
-		ss.text(d)
+		stream.text(d)
 	}
 	onReset := func() {
 		if a.Hooks.OnReset != nil {
 			a.Hooks.OnReset()
 		}
-		ss.reset()
+		stream.reset()
 	}
 	var (
 		reply                       session.AssistantItem
@@ -335,9 +334,9 @@ func (a *Agent) sendModel(ctx context.Context, need *session.Need, prepared *pre
 					if first.IsZero() {
 						first = a.clock()
 					}
-					ss.reasoning(d)
+					stream.reasoning(d)
 				},
-				Tool: ss.tool, Reset: onReset, Retry: ss.retrying})
+				Tool: stream.tool, Reset: onReset, Retry: stream.retrying})
 		}
 		if rm, ok := a.Model.(RequestModel); ok { // 带 need id（R3）与 Reset
 			return rm.StreamRequest(ctx, need.Model.RequestID, *r, onText, onReset)
@@ -359,7 +358,7 @@ func (a *Agent) sendModel(ctx context.Context, need *session.Need, prepared *pre
 	if invalid != nil {
 		err = invalid
 	}
-	ss.assign(&reply) // 预分配的调用 id 写回回复：tool 事件的 call_id 与条目、工具结果一致
+	stream.assign(&reply) // 预分配的调用 id 写回回复：tool 事件的 call_id 与条目、工具结果一致
 	if !first.IsZero() {
 		sp.Set("ttft_ms", first.Sub(sp.s.Start).Milliseconds())
 	}
@@ -378,10 +377,11 @@ func (a *Agent) sendModel(ctx context.Context, need *session.Need, prepared *pre
 			err = buildErr
 		} else if retry != nil {
 			retry.rejectedHash = attemptHash
-			return a.sendModel(ctx, need, retry, true)
+			onReset()
+			return a.sendModel(ctx, need, retry, true, stream)
 		}
 	}
-	ss.end()
+	stream.end()
 	id, nid := need.Model.RequestID, need.ID
 	switch {
 	case err == nil:

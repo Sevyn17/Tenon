@@ -196,6 +196,38 @@ func TestRenderedRequestRecovery(test *testing.T) {
 	}
 }
 
+func TestCancelledRecoveryDiscardsPendingRequest(test *testing.T) {
+	for _, scenario := range []string{"plain", "rendered"} {
+		test.Run(scenario, func(test *testing.T) {
+			database := tempStore(test)
+			original := newAgent(test, database, agentOpts{crash: "before_model"})
+			if scenario == "rendered" {
+				original.ContextMW = renderFunc(func(request *session.Request) {
+					request.Messages[0].Content[0].Text = "previous rendering"
+				})
+			}
+			if _, err := original.Send(test.Context(), "interrupted"); !errors.Is(err, errCrash) {
+				test.Fatal(err)
+			}
+			model := &recordModel{}
+			restored := newAgent(test, database, agentOpts{model: model})
+			if !restored.Pending() || restored.resumed.req == nil {
+				test.Fatal("expected a recoverable request")
+			}
+			cancelled, cancel := context.WithCancel(test.Context())
+			cancel()
+			end, err := restored.Recover(cancelled)
+			if err != nil || end.Kind != session.EndCancelled || restored.Pending() || len(model.reqs) != 0 {
+				test.Fatalf("cancel: end=%v err=%v requests=%d", end, err, len(model.reqs))
+			}
+			end, err = restored.Send(test.Context(), "next input")
+			if err != nil || end.Kind != session.EndDone || len(model.reqs) != 1 || !strings.Contains(requestText(model.last()), "next input") {
+				test.Fatalf("next turn: end=%v err=%v requests=%+v", end, err, model.reqs)
+			}
+		})
+	}
+}
+
 func TestModelRecoveryRejectsDifferentTransform(test *testing.T) {
 	database := tempStore(test)
 	original := newAgent(test, database, agentOpts{model: &recordModel{}, crash: "before_model"})

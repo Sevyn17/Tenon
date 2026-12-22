@@ -3,11 +3,70 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/Sevyn17/tenon/runtime/modelhub"
 	"github.com/Sevyn17/tenon/runtime/session"
 )
+
+type streamingOverflow struct{ recordModel }
+
+func (model *streamingOverflow) StreamSink(ctx context.Context, _ string, request session.Request, sink modelhub.Sink) (session.AssistantItem, session.StopReason, error) {
+	if len(model.reqs) == 0 {
+		model.reqs = append(model.reqs, request)
+		sink.Text("interrupted")
+		sink.Reset()
+		sink.Text("overflow")
+		return session.AssistantItem{}, session.StopReason{}, &modelhub.Failure{Code: modelhub.CodeContextOverflow}
+	}
+	return model.Stream(ctx, request, sink.Text)
+}
+
+func TestRecompressionContinuesStreamAttempts(test *testing.T) {
+	model := &streamingOverflow{recordModel{reply: "final"}}
+	current := newAgent(test, tempStore(test), agentOpts{model: model})
+	current.Compactor = retryCompactor{}
+	var text strings.Builder
+	current.Hooks.OnText = func(delta string) { text.WriteString(delta) }
+	current.Hooks.OnReset = text.Reset
+	var final StreamEvent
+	current.Hooks.OnStream = func(event StreamEvent) { final = event }
+	end, err := current.Send(test.Context(), "question")
+	if err != nil || end.Kind != session.EndDone || len(model.reqs) != 2 || text.String() != "final" || final.Kind != StreamEnd || final.Attempt != 3 {
+		test.Fatalf("end=%v err=%v sends=%d text=%q stream=%+v", end, err, len(model.reqs), text.String(), final)
+	}
+}
+
+func TestRecompressedRecoveryStartsStream(test *testing.T) {
+	database := tempStore(test)
+	original := newAgent(test, database, agentOpts{model: &overflowOnce{}})
+	original.ModelMW = &retryCrashMiddleware{agent: original}
+	original.Compactor = retryCompactor{}
+	if _, err := original.Send(test.Context(), "question"); !errors.Is(err, errCrash) {
+		test.Fatal(err)
+	}
+	restored := newAgent(test, database, agentOpts{model: &recordModel{}})
+	restored.ModelMW = &retryCrashMiddleware{}
+	var events []StreamEvent
+	restored.Hooks.OnStream = func(event StreamEvent) { events = append(events, event) }
+	end, err := restored.Recover(test.Context())
+	if err != nil || end.Kind != session.EndDone || len(events) != 3 || events[0].Kind != StreamStep || events[1].Kind != StreamText || events[2].Kind != StreamEnd {
+		test.Fatalf("end=%v err=%v stream=%+v", end, err, events)
+	}
+	var assistantID string
+	for _, entry := range restored.Committed().Entries {
+		if entry.Item.Kind == session.KindAssistant {
+			assistantID = entry.ID
+		}
+	}
+	for _, event := range events {
+		if event.EntryID == "" || event.EntryID != assistantID || event.Turn != 1 || event.Attempt != 2 {
+			test.Fatalf("recovered stream lost its step: %+v", event)
+		}
+	}
+}
 
 // sinkModel：第一步先流推理、一个工具调用的片段，再回这个调用；第二步（工具结果之后）流正文。
 // retryOnce 为真时第一步先发一次 Reset（模拟调度器重试）。

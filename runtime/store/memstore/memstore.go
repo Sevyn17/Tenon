@@ -39,7 +39,7 @@ type Store struct {
 	shells   map[string][]byte
 	defs     map[string][]def // kind + "\x00" + id → 版本列表（下标 = 版本 - 1）
 	// inbox 与工具记录按会话 id 存，不要求会话行存在（与 sqlite 无外键一致）。
-	inbox   map[string][]inboxRow          // 会话 → 准入顺序
+	inbox   map[string]*mailbox
 	tools   map[string]map[string]*toolRow // 会话 → call_id → 记录
 	pending map[string]store.Pending
 	outbox  []outboxRow        // 发件箱（08 9.6）：派发后保留行（sent），与 sqlite 一致
@@ -76,7 +76,8 @@ type sess struct {
 	archive  []archived
 	requests map[string]request
 	reqOrder []string
-	spans    []spanRow
+	spans    []store.Span
+	spanByID map[string]int
 	// usage 按本地日期累加的用量（store.UsageSummarizer）：新 span 第一次提交时计入。
 	usage map[string]store.UsageRow
 
@@ -126,19 +127,14 @@ type outboxRow struct {
 	deadReason string
 }
 
-type inboxRow struct {
-	it       store.InboxItem
-	consumed bool
+type mailbox struct {
+	seen    map[string]struct{}
+	pending []store.InboxItem
 }
 
 type toolRow struct {
 	r       store.ToolRecord
 	created int64
-}
-
-type spanRow struct {
-	s   store.Span
-	sid string
 }
 
 type def struct {
@@ -155,7 +151,7 @@ func MemoryStore() *Store { return New() }
 // New 创建空存储。
 func New() *Store {
 	return &Store{sessions: map[string]*sess{}, shells: map[string][]byte{}, defs: map[string][]def{},
-		inbox: map[string][]inboxRow{}, tools: map[string]map[string]*toolRow{}, pending: map[string]store.Pending{},
+		inbox: map[string]*mailbox{}, tools: map[string]map[string]*toolRow{}, pending: map[string]store.Pending{},
 		collSpecs: map[string]store.CollectionSpec{}, collDocs: map[string]map[string]*collDoc{}, collVers: map[string]int{}}
 }
 
@@ -386,13 +382,10 @@ func (s *Store) Commit(ctx context.Context, cp store.Checkpoint) error {
 		}
 		x.requests[r.RequestID] = request{r: rr, createdAt: old.createdAt} // 覆盖更新保留 created_at
 	}
-	for _, id := range cp.ConsumeInbox {
-		q := s.inbox[cp.SessionID]
-		for i := range q {
-			if q[i].it.ItemID == id {
-				q[i].consumed = true
-			}
-		}
+	if queue := s.inbox[cp.SessionID]; queue != nil && len(cp.ConsumeInbox) > 0 {
+		queue.pending = slices.DeleteFunc(queue.pending, func(item store.InboxItem) bool {
+			return slices.Contains(cp.ConsumeInbox, item.ItemID)
+		})
 	}
 	for _, sp := range cp.Spans {
 		s.putSpan(cp.SessionID, sp)
@@ -454,17 +447,19 @@ func copyLastEnd(le *store.LastEnd) *store.LastEnd {
 // putSpan span_id 全局唯一（与 sqlite 主键一致）：已存在只更新 End / Status / Attrs。
 func (s *Store) putSpan(sid string, sp store.Span) {
 	sp.Attrs = cloneRaw(sp.Attrs)
-	for id, x := range s.sessions {
-		for i := range x.spans {
-			if x.spans[i].s.ID == sp.ID {
-				updated := &s.writable(id).spans[i].s
-				updated.End, updated.Status, updated.Attrs = sp.End, sp.Status, sp.Attrs
-				return
-			}
+	for owner, current := range s.sessions {
+		if index, found := current.spanByID[sp.ID]; found {
+			updated := &s.writable(owner).spans[index]
+			updated.End, updated.Status, updated.Attrs = sp.End, sp.Status, sp.Attrs
+			return
 		}
 	}
 	x := s.writable(sid)
-	x.spans = append(x.spans, spanRow{s: sp, sid: sid})
+	if x.spanByID == nil {
+		x.spanByID = make(map[string]int)
+	}
+	x.spanByID[sp.ID] = len(x.spans)
+	x.spans = append(x.spans, sp)
 	if d, ok := store.UsageDelta(sp); ok {
 		if x.usage == nil {
 			x.usage = map[string]store.UsageRow{}
@@ -564,20 +559,23 @@ func objOr(b json.RawMessage) json.RawMessage {
 }
 
 func (x *sess) read(from, to int) ([]*session.Entry, error) {
-	idxs := make([]int, 0, len(x.entries))
-	for idx := range x.entries {
-		if idx >= from && (to < 0 || idx < to) {
-			idxs = append(idxs, idx)
-		}
+	from = max(0, from)
+	if to < 0 || to > x.logLen {
+		to = x.logLen
 	}
-	sort.Ints(idxs)
-	var out []*session.Entry
-	for _, idx := range idxs {
-		var e session.Entry
-		if err := json.Unmarshal(x.entries[idx].body, &e); err != nil {
+	if from >= to {
+		return nil, nil
+	}
+	if to-from > len(x.entries) {
+		return nil, fmt.Errorf("memstore: invalid entry range [%d, %d)", from, to)
+	}
+	out := make([]*session.Entry, 0, to-from)
+	for index := from; index < to; index++ {
+		var decoded session.Entry
+		if err := json.Unmarshal(x.entries[index].body, &decoded); err != nil {
 			return nil, err
 		}
-		out = append(out, &e)
+		out = append(out, &decoded)
 	}
 	return out, nil
 }
@@ -966,8 +964,7 @@ func (s *Store) Spans(ctx context.Context, q store.SpanQuery) ([]store.Span, err
 	if x == nil || x.status == "deleted" {
 		return out, nil
 	}
-	for _, r := range x.spans {
-		sp := r.s
+	for _, sp := range x.spans {
 		if q.Turn != 0 && sp.Turn != q.Turn {
 			continue
 		}
@@ -1002,8 +999,8 @@ func (s *Store) SpansForTest(sessionID string) []store.Span {
 	}
 	out := make([]store.Span, len(x.spans))
 	for i, sp := range x.spans {
-		out[i] = sp.s
-		out[i].Attrs = cloneRaw(sp.s.Attrs)
+		out[i] = sp
+		out[i].Attrs = cloneRaw(sp.Attrs)
 	}
 	return out
 }
@@ -1020,7 +1017,7 @@ func (s *Store) SessionStats(ctx context.Context, sessionID string) (store.Stats
 		return st, nil
 	}
 	for _, sp := range x.spans {
-		st.AddSpan(sp.s.Kind, sp.s.Status, string(sp.s.Attrs))
+		st.AddSpan(sp.Kind, sp.Status, string(sp.Attrs))
 	}
 	var last *request
 	for _, id := range x.reqOrder {
@@ -1166,15 +1163,15 @@ func (s *Store) Export(ctx context.Context, sessionID string, w io.Writer) error
 			return err
 		}
 	}
-	spans := append([]spanRow(nil), x.spans...)
-	sort.SliceStable(spans, func(i, j int) bool { return spans[i].s.Start.Before(spans[j].s.Start) })
+	spans := slices.Clone(x.spans)
+	sort.SliceStable(spans, func(i, j int) bool { return spans[i].Start.Before(spans[j].Start) })
 	for _, sp := range spans {
 		var end int64
-		if !sp.s.End.IsZero() {
-			end = sp.s.End.UnixMilli()
+		if !sp.End.IsZero() {
+			end = sp.End.UnixMilli()
 		}
-		if err := emit("span", map[string]any{"span_id": sp.s.ID, "parent": sp.s.Parent, "kind": sp.s.Kind, "name": sp.s.Name,
-			"started_at": sp.s.Start.UnixMilli(), "ended_at": end, "status": sp.s.Status, "attrs": rawOrNil(sp.s.Attrs)}); err != nil {
+		if err := emit("span", map[string]any{"span_id": sp.ID, "parent": sp.Parent, "kind": sp.Kind, "name": sp.Name,
+			"started_at": sp.Start.UnixMilli(), "ended_at": end, "status": sp.Status, "attrs": rawOrNil(sp.Attrs)}); err != nil {
 			return err
 		}
 	}

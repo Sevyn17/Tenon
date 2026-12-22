@@ -611,30 +611,36 @@ func (v *App) Update(ctx context.Context, in wire.UpdateArgs) (wire.SessionSnaps
 	return v.snapshot(ctx, in.Session)
 }
 
-// followupCache 建议追问的缓存：（会话, 回合, 日志长度）→ 结果（同一回合多端、刷新都不重复调模型）。只留最近一批。
+// followupCache 建议追问的缓存（同一回合多端、刷新都不重复调模型）。只留最近一批。
 type followupCache struct {
 	mu sync.Mutex
-	m  map[string][]string
+	m  map[[sha256.Size]byte][]string
 }
 
-func (c *followupCache) get(k string) ([]string, bool) {
+func (c *followupCache) get(key [sha256.Size]byte) []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	v, ok := c.m[k]
-	return v, ok
+	return slices.Clone(c.m[key])
 }
 
-func (c *followupCache) put(k string, v []string) {
+func (c *followupCache) put(key [sha256.Size]byte, items []string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.m == nil || len(c.m) > 256 {
-		c.m = map[string][]string{}
+	if c.m == nil || len(c.m) >= 256 {
+		c.m = map[[sha256.Size]byte][]string{}
 	}
-	c.m[k] = v
+	c.m[key] = slices.Clone(items)
+}
+
+func followupModel(config *session.Config) string {
+	if config == nil {
+		return ""
+	}
+	return config.Model
 }
 
 // SessionFollowups 某回合之后的建议追问：取这一回合的用户输入与最后一条助手正文，交给模型侧调用生成；
-// 回合还没结束或没有正文时返回空。结果按（会话, 回合, 日志长度）缓存。
+// 回合还没结束或没有正文时返回空。结果按会话、回合、日志尾与模型实际入参缓存。
 func (v *App) SessionFollowups(ctx context.Context, in wire.FollowupsArgs) (wire.FollowupsResult, error) {
 	if v.o.Followups == nil {
 		return wire.FollowupsResult{}, Errorf(wire.CodeUnsupported, "follow-up suggestions not available")
@@ -653,7 +659,7 @@ func (v *App) SessionFollowups(ctx context.Context, in wire.FollowupsArgs) (wire
 		return wire.FollowupsResult{}, err
 	}
 	out := wire.FollowupsResult{Turn: in.Turn, Items: []string{}}
-	if len(es) == 0 {
+	if len(es) == 0 || h.LastEntryID != "" && es[len(es)-1].ID != h.LastEntryID {
 		return out, nil
 	}
 	last := es[len(es)-1].Turn
@@ -662,11 +668,6 @@ func (v *App) SessionFollowups(ctx context.Context, in wire.FollowupsArgs) (wire
 	}
 	if h.Status != session.StatusIdle && out.Turn == last {
 		return out, nil // 回合还在进行
-	}
-	key := fmt.Sprintf("%s|%d|%d", in.Session, out.Turn, h.LogLen)
-	if got, ok := v.followups.get(key); ok {
-		out.Items = got
-		return out, nil
 	}
 	var input, answer string
 	for _, e := range es {
@@ -685,20 +686,33 @@ func (v *App) SessionFollowups(ctx context.Context, in wire.FollowupsArgs) (wire
 	if strings.TrimSpace(answer) == "" {
 		return out, nil
 	}
-	model := ""
-	if h.Config != nil {
-		model = h.Config.Model
+	model := followupModel(h.Config)
+	input, answer = clip(input, 4000), clip(answer, 8000)
+	key := sha256.Sum256(fmt.Appendf(nil, "%q|%d|%q|%q|%q|%q", in.Session, out.Turn, h.LastEntryID, model, input, answer))
+	if got := v.followups.get(key); len(got) > 0 {
+		out.Items = got
+		return out, nil
 	}
-	items, err := v.o.Followups(ctx, model, clip(input, 4000), clip(answer, 8000))
+	items, err := v.o.Followups(ctx, model, input, answer)
 	if err != nil {
 		return wire.FollowupsResult{}, err
 	}
-	if items == nil {
-		items = []string{}
+	if len(items) == 0 { // 空结果不缓存（侧调用失败也是空），下次再试
+		return out, nil
 	}
-	if len(items) > 0 { // 空结果不缓存（侧调用失败也是空），下次再试
-		v.followups.put(key, items)
+	latest, err := host.LoadHead(ctx, v.o.DB, in.Session)
+	if errors.Is(err, store.ErrNotFound) {
+		return out, nil
 	}
+	if err != nil {
+		return wire.FollowupsResult{}, err
+	}
+	current := latest.Snapshot.Header
+	if current.LastEntryID != h.LastEntryID || current.LogLen != h.LogLen ||
+		current.CompactionBase != h.CompactionBase || followupModel(current.Config) != model {
+		return out, nil
+	}
+	v.followups.put(key, items)
 	out.Items = items
 	return out, nil
 }

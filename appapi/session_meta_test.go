@@ -305,6 +305,91 @@ func TestV2Followups(t *testing.T) {
 	}
 }
 
+func TestV2FollowupsCacheIdentity(test *testing.T) {
+	for _, change := range []string{"rewind", "recreate", "sameContent", "model"} {
+		test.Run(change, func(test *testing.T) {
+			app := newApp(test)
+			app.o.Models = fakeModels{}
+			calls := 0
+			app.o.Followups = func(_ context.Context, model, input, answer string) ([]string, error) {
+				calls++
+				return []string{model + ":" + input + ":" + answer}, nil
+			}
+			run := func(method, args string) {
+				test.Helper()
+				if _, err := call2(test, app, method, args); err != nil {
+					test.Fatal(err)
+				}
+			}
+			check := func(want string, wantCalls int) []string {
+				test.Helper()
+				got, err := app.SessionFollowups(test.Context(), wire.FollowupsArgs{Session: "fu"})
+				if err != nil || got.Turn != 1 || len(got.Items) != 1 || got.Items[0] != want || calls != wantCalls {
+					test.Fatalf("got %+v calls=%d err=%v; want %q calls=%d", got, calls, err, want, wantCalls)
+				}
+				return got.Items
+			}
+			run("session.create", `{"session":"fu"}`)
+			sendWait(test, app, "fu", "old", "c1")
+			check("m:old:re:old", 1)
+			want := "m:new:re:new"
+			switch change {
+			case "rewind":
+				run("session.rewind", `{"session":"fu","to_turn":1}`)
+				sendWait(test, app, "fu", "new", "c2")
+			case "recreate", "sameContent":
+				run("session.delete", `{"session":"fu"}`)
+				run("session.create", `{"session":"fu"}`)
+				if change == "sameContent" {
+					want = "m:old:re:old"
+					sendWait(test, app, "fu", "old", "c2")
+				} else {
+					sendWait(test, app, "fu", "new", "c2")
+				}
+			case "model":
+				run("session.settings", `{"session":"fu","model":"p/big"}`)
+				want = "p/big:old:re:old"
+			}
+			check(want, 2)[0] = "changed after miss"
+			check(want, 2)[0] = "changed after hit"
+			check(want, 2)
+		})
+	}
+}
+
+func TestV2FollowupsDiscardLateResponse(test *testing.T) {
+	app := newApp(test)
+	if _, err := call2(test, app, "session.create", `{"session":"fu"}`); err != nil {
+		test.Fatal(err)
+	}
+	sendWait(test, app, "fu", "old", "c1")
+	args := wire.FollowupsArgs{Session: "fu"}
+	calls := 0
+	checkNew := func() {
+		test.Helper()
+		got, err := app.SessionFollowups(test.Context(), args)
+		if err != nil || len(got.Items) != 1 || got.Items[0] != "new" || calls != 2 {
+			test.Fatalf("new result: %+v calls=%d err=%v", got, calls, err)
+		}
+	}
+	app.o.Followups = func(_ context.Context, _, input, _ string) ([]string, error) {
+		calls++
+		if calls == 1 {
+			if _, err := call2(test, app, "session.rewind", `{"session":"fu","to_turn":1}`); err != nil {
+				test.Fatal(err)
+			}
+			sendWait(test, app, "fu", "new", "c2")
+			checkNew()
+		}
+		return []string{input}, nil
+	}
+	got, err := app.SessionFollowups(test.Context(), args)
+	if err != nil || len(got.Items) != 0 {
+		test.Errorf("late result: %+v err=%v", got, err)
+	}
+	checkNew()
+}
+
 // session.update {meta}：只能写 ui.*（存进 bizMeta.ui），null 删键；非 ui. 键、超限被拒；sessions.list 与快照带上。
 func TestV2UpdateUIMeta(t *testing.T) {
 	app := newApp(t)
