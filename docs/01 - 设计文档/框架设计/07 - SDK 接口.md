@@ -10,19 +10,20 @@
 
 | 包 | 给谁用 | 内容 |
 |---|---|---|
-| `tenon`（根包） | 应用 | `New` 与选项、`App`、`Session`、工具外观、写组件用的点位 / 服务键 / 守卫、错误值 |
+| `tenon`（根包） | 应用 | `New` 与选项、`App`、`Session`、工具、组件点位与服务键、错误值 |
+| `tenon/std` | 选用标准组件的应用 | `Default`、`Minimal` 预设和 `Adapters`、`PermModes` 协议适配 |
 | `tenon/tenontest` | 应用的测试 | 脚本模型（`Model`、`Reply`、`CallTool`）、`New` / `NewOn` / `Stores`、`AssertToolCalled` |
 | `tenon/transport/web` | 接前端 | HTTP + WebSocket 服务（`Config`、`New`、`NewToken`、`LoopbackHosts`、`WriteTokenFile`） |
 | `tenon/transport/bind` | 接桌面壳 | 把应用协议绑到进程内调用（`NewService`） |
 | `tenon/appapi/wire` | 前端与协议客户端 | 应用协议的帧、命令参数与事件结构（契约见 [06 - 应用协议契约](<../06 - 应用协议契约.md>)） |
-| `tenon/apphost` | 建在 SDK 上的应用宿主 | 读 profile、项目信任、工作区切换、`Start` |
-| `tenon/adapters` | 应用宿主 | 把内核对象接到应用协议的适配（`Fill`、`Parts`、模式批准） |
+| `tenon/apphost` | 应用宿主 | 加载 profile、`Start`、`OpenRuntimeManager`、运行时重载 |
+| `tenon/adapters` | 应用宿主 | 用 `Fill`、`Parts`、`Register` 把运行时服务接到应用协议 |
 
-`tenontest` 之外的四个包给"应用宿主"用（像产品客户端那样自己管 profile、工作区和前端的程序）；只写应用不需要它们。
+以上八个包与 [`api_snapshot_test.go`](<../../../api_snapshot_test.go>) 的 `promised` 一致。根包不引入标准模块。`std.Default()` 包含模型、上下文、工具、权限与沙箱；`std.Minimal()` 只选模型和上下文组件。两者都不含存储，示例用 `tenon.WithStore(memstore.MemoryStore())` 注入内存实现。
 
 ### 不在承诺里
 
-- `tenon/runtime/*`：内核。可能改名、拆分、换签名。
+- `tenon/runtime/*`：包括示例用的 `runtime/store/memstore` 和 `runtime/component`，可能改名、拆分、换签名。
 - `tenon/modules/*`：内置组件的实现。组件名和配置键见 [04 - 核心与扩展模块清单](<../04 - 核心与扩展模块清单.md>)，Go 代码可能变。
 - `tenon/appapi`：应用协议的服务端实现。前端只依赖 `appapi/wire` 与协议契约；`App.API()` 返回的 `*appapi.App` 只拿来交给 `transport/*`。
 - `App.Internals()` 返回的内核对象（Host、Bus、Assembly、Models、Definitions、DB、Blobs、Builder）：给应用宿主用，字段和类型跟着内核变。
@@ -34,13 +35,13 @@
 
 | 组 | 名字 |
 |---|---|
-| 建应用 | `New`、`App.Start` / `Open` / `Close`、`Default`、`Minimal`、`With`、`Without` |
-| 应用选项 | 存储 `WithStore`（框架只带 `runtime/store/memstore` 的 `MemoryStore`，SQLite 等持久化实现由产品提供，见 `docs/02 - 开发管理/20`）；模型 `WithOpenAI`、`WithOpenAIResponses`、`WithAnthropic`、`WithModel`、`WithModels`、`WithModelCatalog`、`WithSecrets`、`Env`；智能体 `WithAgent`、`WithAgents`、`Dir`、`WithDefaultAgent`；工具 `WithTools`；其余 `WithWorkdir`、`WithUI`、`WithConfig`、`WithProtocolUI`、`WithSleepAfter`、`WithProjectTrust`、`WithKernel` |
-| 应用宿主选项 | `WithProfile`、`WithService`、`WithWorkspace`、`WithSessionHooks`、`WithModeApprovals`、`WithProtocolOptions`、`WithReadyErrors`；`App.Internals()`（不在承诺里，见上） |
+| 建应用 | `New`、`App.Start` / `Open` / `Close`；`WithComponents` 按名选已注册组件，`With` 加应用组件，`Without` 从预设移除组件 |
+| 应用选项 | 存储 `WithStore`；模型 `WithOpenAI`、`WithOpenAIResponses`、`WithAnthropic`、`WithModel`、`WithModels`、`WithModelCatalog`、`WithSecrets`、`Env`；智能体 `WithAgent`、`WithAgents`、`WithDefaultAgent`；工具 `WithTools`；其余 `WithWorkdir`、`WithUI`、`WithConfig`、`WithUserConfig`、`WithProtocolUI`、`WithSleepAfter`、`WithKernel` |
+| 应用宿主选项 | `SetAppID`、`CurrentAppID`、`WithProfile`、`WithService`、`WithSessionHooks`、`WithProtocolOptions`、`WithReadyErrors`；`WithProfile` 与预设、`WithComponents`、`Without` 互斥 |
 | 会话 | `App.Ask` / `NewSession` / `Session` / `History`、`Session.Send` / `Stream` / `History` / `Cancel`、`Event` 与 `Event*`、`Reply`、`Meta`、`WithTenant`、`WithUser` |
 | 工具 | `Func`、`Raw`、`SchemaOf`、`Tool` 的修饰方法、`CallInfoFrom` |
-| 写组件 | `Component`、`ComponentInfo`、`Registrar`、`Scope`；点位 `Point`、`RegisterAt`、`PointTools` / `ToolsOf`、`PointSystemBlock`、`PointSessionInit`、`PointAfterTurn`；服务 `Key`、`NewKey`、`Provide`、`Get`、`GetOptional`；结论 `Verdict` / `Allow` / `Deny` / `Abstain`、点位 `GuardDeliver` / `GuardSessionOpen`、请求 `GuardRequest`。**注意：登记判定区用的 `WrapGuard` 与登记中间件用的 `Wrap` 目前没有在根包导出**（见 7.6 的现状差距），写组件要登记它们得 import `runtime/component`，而那个包不在承诺里 |
-| 前端 | `App.API()`，交给 `transport/web` 或 `transport/bind` |
+| 写组件 | `Component`、`ComponentInfo`、`Registrar`、`Scope`；`RegisterAt` 配合 `PointTools` / `ToolsOf`、`PointSystemBlock`、`PointSessionInit`、`PointAfterTurn`；服务 `Key`、`NewKey`、`Provide`、`Get`、`GetOptional`；判定类型见 7.5 |
+| 前端 | `App.API()` 交给 `transport/web` 或 `transport/bind`；可用同一 tag 的 `@tenon/client` 连接，界面由应用提供 |
 | 错误 | `ErrNotStarted`、`ErrInvalid`、`ErrNotFound`、`ErrConflict`、`ErrDenied`，用 `errors.Is` 判断 |
 
 ## 7.3 快照
@@ -127,20 +128,17 @@ github.com/Sevyn17/tenon v0.1.0 v0.1.1 v0.1.2   # 加 -retracted 才看得到
 
 ## 7.5 守卫执行的位置
 
-判定区（`WrapGuard`）登记在点位上，由内核在对应时机跑。**2026-11-12 的 H4 治理之后**
-只剩两个点位由内核执行，且走的是 `WrapGuard` 判定区（不是旧的 `GuardRule`）：
+根包导出 `GuardPoint`、`GuardRequest`、`Verdict` 和相关常量。登记判定规则要使用 `runtime/component` 的 `component.WrapGuard`，不是 `tenon.RegisterAt`。标准装配的三处判定如下：
 
-| 位置 | 时机 | 被拒时 |
+| 登记点位 | 判定函数的请求类型 | 被拒时 |
 |---|---|---|
-| `GuardDeliver` | 信封投递前 | 投递失败，记 `guard.denied` |
-| `GuardSessionOpen` | 新建会话前 | `NewSession` 只准备句柄，首次 `Send` / `Stream` 或 `Ask` 才建会话，被拒时报告 `ErrDenied` |
+| `component.Deliver` | `tenon.GuardRequest`，`Point` 为 `tenon.GuardDeliver` | 投递失败，记 `guard.denied` |
+| `component.SessionOpen` | `tenon.GuardRequest`，`Point` 为 `tenon.GuardSessionOpen` | 带信封新建会话时拒绝；`NewSession` 只准备句柄，首次 `Send` / `Stream` 或 `Ask` 才报告 `ErrDenied` |
+| `component.ToolCall` | `component.ToolCallReq` | 不执行工具，失败结果交给模型。见[订单示例](<../../../examples/component/main.go>) |
 
 同步 SDK 等待本次输入的结果。会话挂起时不把新输入留到恢复后执行，投递中间件未接收或 `BeforeTurn` 拒绝时也不返回空成功；调用方可用 `errors.Is(err, tenon.ErrDenied)` 判断。主动 `RecordOnly` 仍可返回空文本。宿主普通异步信件继续按挂起保留、恢复处理。已被执行者认领但仍在开轮钩子中的输入，可以通过 `Session.Cancel` 取消；取消不撤销已完成的外部操作。
 
-工具调用与其余点位走 `component.WrapGuard(cx, component.ToolCall, ...)` 等判定区，
-由 `Assembly.EvalPoint` 合并结论；`GuardTurn` / `GuardModelCall` 已随 H4 删除（零调用点）。
-
-合并规则：任一条 Deny 即拒绝；全部 Abstain 走内核缺省；Allow 只放开"往 `session:` 投递"的缺省限制。
+`component.EvalPoint` 合并结论：任一 `Deny` 即拒绝，否则有 `Allow` 则允许，全为 `Abstain` 时按默认规则处理。`Allow` 不代替工具授权。判定函数的请求类型必须与上表匹配；类型不匹配时该规则按 `Abstain` 处理。中间件 `component.Wrap` 使用自己的请求和响应类型，不要与判定函数混用。
 
 > **历史说明**：本节原写「`Registrar.Guard` 登记的规则在三处执行」并列出 `GuardToolCall`。
 > 那套 `GuardRule` / `Registrar.Guard` 机制在 2026-11-12 的 H4 治理中**整套删除**——
@@ -150,11 +148,11 @@ github.com/Sevyn17/tenon v0.1.0 v0.1.1 v0.1.2   # 加 -retracted 才看得到
 
 | 现状 | 目标 | 处理 |
 |---|---|---|
-| **`WrapGuard` / `Wrap` 未在根包导出**（2026-11-13 发现）。登记判定区与中间件必须 import `runtime/component`，而该包不在承诺里；框架自己的 `examples/component` 就是这么写的（注释里也注明了） | 写组件只 import `tenon` 一个包 | **待做**。H4/L1 重构把 `Registrar.Guard` 换成 `WrapGuard` 时，只在 `runtime/component` 落地、没在根包补导出与别名。补法：根包加 `WrapGuard` / `Wrap` 的薄包装 + 六个 `MwPoint` 别名 + 对应 `*Req` / `*Resp` 别名，然后重录快照 |
+| `WrapGuard` / `Wrap` 未在根包导出（2026-11-13 发现） | 仅靠稳定接口登记判定与中间件 | 当前需引入 `runtime/component`，升级时复验点位和请求类型；不把内部接口当作根包承诺 |
 | `Send(to, body)` 发信封、`Events(after)` 订阅、`Respond(corr)` 回答 | 应用用信封与地址和其他会话通信 | 未做。现在由 `Session.Send` / `Stream` 和应用协议覆盖；有外部需求再加到根包 |
-| `Fork` / `Rewind` / `Migrate` / `SetMeta` | 会话操作 | 应用协议里有对应命令，根包未暴露 |
+| `Fork` / `Rewind` / `Migrate` / `SetMeta` | 会话操作 | 根包未暴露这些方法。协议提供 `session.fork`、`session.rewind`；`session.update` 的 `meta` 只允许写 `ui.*`，没有通用迁移命令 |
 | 多租户鉴权（`WithAuthenticator`） | 服务按请求取租户和用户 | v1 后（T4）；现在 `transport/web` 只有令牌 + Host / Origin 检查 |
-| 守卫只在投递、建会话、工具调用三处执行 | 回合与模型调用也能拦 | `GuardTurn` / `GuardModelCall` 已在 2026-11-12 的 H4 治理中删除（零调用点）。有需要时再在 agent 里加执行点 |
+| 判定区只接入投递、带信封建会话、工具调用 | 回合与模型调用扩展 | `GuardTurn` / `GuardModelCall` 已在 2026-11-12 的 H4 治理中删除（零调用点）。现有 `component.Turn`、`component.ModelCall` 是中间件点位 |
 
 ## 7.7 框架负责什么、应用负责什么
 
@@ -169,11 +167,10 @@ github.com/Sevyn17/tenon v0.1.0 v0.1.1 v0.1.2   # 加 -retracted 才看得到
 |---|---|
 | SSRF 拦截：`web` 工具在**实际连接的 IP** 上校验，不在 URL 上校验（DNS 重绑定绕不过） | `modules/tools/web/web.go` 的 `publicAddr` + `Dialer.Control` |
 | 路径穿越防护：`fs` 工具按字面路径与**真实路径**双重检查（防 junction / symlink 逃逸） | `modules/tools/fs/tools.go` 的 `resolve` |
-| 命令执行不经 shell 拼接：`exec.CommandContext` 传参，`-Command` 由 argv 传 | `runtime/host` 与 `modules/internal/proc` |
-| SQL 全参数化；动态标识符经 `quote()` 转义 | 存储实现（已迁出框架，见 20 篇）；框架的 `store.SQL` 只给组件自有表用 |
+| 命令执行和进程管理由标准模块提供，不由会话内核直接执行 | `modules/tools/shell`、`pkg/proc` |
 | 沙箱 **fail-closed**：无法强制执行时返回 `ErrUnavailable`，调用方必须拒绝，不降级 | `modules/security/sandbox` |
 | 权限默认 `AskUser`，不是默认放行 | `modules/security/permission` |
-| 不可信输入不跨会话「洗白」：父回合不可信则子会话按不可信投递 | `Host.SpawnAs` 的 `untrusted` |
+| 标记当前回合是否包含不可信输入，供宿主与组件查询 | `runtime/host` 的 `Host.Untrusted` |
 
 **应用负责**（框架不做）：
 
@@ -181,6 +178,7 @@ github.com/Sevyn17/tenon v0.1.0 v0.1.1 v0.1.2   # 加 -retracted 才看得到
 |---|---|
 | 传输加密（TLS）、证书管理 | 部署层决定，框架不持有证书 |
 | 存储加密 | 库文件由应用保管，密钥管理方案属应用 |
+| 持久化实现的 SQL 参数化与标识符处理 | 具体存储实现已迁出框架；`store.SQL` 只定义接口 |
 | PII 清单、数据分级、留存期限、跨境评估 | 框架不知道业务数据含义与合规要求 |
 | 身份认证与会话鉴权（多租户） | v1 后（T4）；现在 `transport/web` 只有令牌与 Host / Origin 检查 |
 | 审计留存的期限与导出 | 框架记录事件，怎么留、留多久由应用定 |

@@ -5,6 +5,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -70,16 +71,16 @@ func newTestApp(t *testing.T, opts ...func(*appapi.Options)) *appapi.App {
 const testToken = "test-token-0123456789abcdefghijklmnopqrstuv"
 
 // newTestServer 起 httptest 服务；返回 http 基址（http://127.0.0.1:port）。
-func newTestServer(t *testing.T) (string, *httptest.Server) {
+func newTestServer(t *testing.T, static fs.FS) string {
 	t.Helper()
 	app := newTestApp(t)
 	ts := httptest.NewUnstartedServer(nil)
 	port := ts.Listener.Addr().(*net.TCPAddr).Port
 	ts.Config.Handler = New(Config{API: app, Token: testToken, Hosts: LoopbackHosts(port),
-		Static: fstest.MapFS{"index.html": {Data: []byte("<html>ok</html>")}}})
+		Static: static})
 	ts.Start()
 	t.Cleanup(ts.Close)
-	return ts.URL, ts
+	return ts.URL
 }
 
 func get(t *testing.T, u string, hdr map[string]string) *http.Response {
@@ -102,7 +103,7 @@ func get(t *testing.T, u string, hdr map[string]string) *http.Response {
 }
 
 func TestStaticToken(t *testing.T) {
-	base, _ := newTestServer(t)
+	base := newTestServer(t, fstest.MapFS{"index.html": {Data: []byte("<html>ok</html>")}})
 	if r := get(t, base+"/", nil); r.StatusCode != 401 {
 		t.Fatalf("无令牌：%d", r.StatusCode)
 	}
@@ -139,7 +140,7 @@ func TestStaticToken(t *testing.T) {
 }
 
 func TestHostRejected(t *testing.T) {
-	base, _ := newTestServer(t)
+	base := newTestServer(t, nil)
 	u, _ := url.Parse(base)
 	r := get(t, base+"/?token="+testToken, map[string]string{"Host": "evil.example:" + u.Port()})
 	if r.StatusCode != 403 {
@@ -158,7 +159,7 @@ func wsConfig(t *testing.T, base, token, origin string) *websocket.Config {
 }
 
 func TestWSRejected(t *testing.T) {
-	base, _ := newTestServer(t)
+	base := newTestServer(t, nil)
 	if _, err := websocket.DialConfig(wsConfig(t, base, "wrong", base)); err == nil {
 		t.Fatal("错令牌应拒绝")
 	}
@@ -281,7 +282,11 @@ func (c *client) waitEvent(kind string) wire.Envelope {
 }
 
 func TestHelloRoundtrip(t *testing.T) {
-	base, _ := newTestServer(t)
+	base := newTestServer(t, nil)
+	response := get(t, base+"/", map[string]string{"Authorization": "Bearer " + testToken})
+	if response.StatusCode != http.StatusNotFound {
+		t.Fatalf("未配置静态文件时根路径应返回 404，实际 %d", response.StatusCode)
+	}
 	c := dial(t, base)
 	m := c.call(1, "hello", map[string]any{"client": "test", "protocol": map[string]int{"min": 2, "max": 2}})
 	if string(m["ok"]) != "true" {
@@ -319,7 +324,7 @@ func TestHelloRoundtrip(t *testing.T) {
 // 事件只推连接订阅了的会话（10.5 事件过滤）：两个订阅了的连接都收到持久事件（带 cursor）与 turn.ended，
 // 没订阅的连接收不到这个会话的事件。
 func TestEventPush(t *testing.T) {
-	base, _ := newTestServer(t)
+	base := newTestServer(t, nil)
 	a, b, idle := dial(t, base), dial(t, base), dial(t, base)
 	if m := a.call(1, "session.create", map[string]any{"session": "s1"}); string(m["ok"]) != "true" {
 		t.Fatalf("create：%s", m["error"])

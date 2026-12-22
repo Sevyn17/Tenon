@@ -25,7 +25,7 @@ func newIdleServer(t *testing.T, idle time.Duration) string {
 
 // 穿插项 9：心跳帧 {"ping":n} 原样回 {"pong":n}，不当成命令（不回 bad_request）。
 func TestHeartbeatPong(t *testing.T) {
-	base, _ := newTestServer(t)
+	base := newTestServer(t, nil)
 	c := dial(t, base)
 	if err := websocket.Message.Send(c.ws, `{"ping":7}`); err != nil {
 		t.Fatal(err)

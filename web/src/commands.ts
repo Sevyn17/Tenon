@@ -46,8 +46,8 @@ export const COMMANDS = [
 export type Command = (typeof COMMANDS)[number];
 
 /**
- * 命令名 → [参数, 结果]（可声明合并，docs/61 3.3）。产品扩展命令这样加：
- * `declare module "@tenon/client" { interface CommandMap { "mortise.system.storage": [Empty, StorageResult] } }`
+ * 命令名 → [参数, 结果]。应用可以通过声明合并扩展命令：
+ * `declare module "@tenon/client" { interface CommandMap { "x.demo.echo": [{ text: string }, { text: string }] } }`
  * 合并后 `call<K extends keyof CommandMap>` 直接认新命令。COMMANDS 只列核心命令。
  */
 export interface CommandMap extends CoreCommandMap {}

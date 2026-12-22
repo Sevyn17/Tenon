@@ -1,6 +1,8 @@
 # Tenon
 
-Go 智能体框架。运行时（`runtime/`）只提供机制：会话、信封、检查点、崩溃恢复、守卫；工具、权限、沙箱、提示词等能力由标准模块（`modules/`）的组件提供，应用经 SDK（根包 `tenon`）装配。
+Go 智能体框架。运行时负责会话、信封、检查点、崩溃恢复和守卫。应用经根包 `tenon` 装配，按需引入 `std` 标准组件、存储与传输。
+
+**不含产品界面。** 只用 Go SDK 不需要 Node。根目录 [web/](web/README.md) 是 TypeScript 协议 SDK；[transport/web](transport/web/) 是 Go 服务；[modules/tools/web](modules/tools/web/) 是模型工具。选型和依赖边界见[核心与扩展模块清单](<docs/01 - 设计文档/04 - 核心与扩展模块清单.md>)。
 
 ```bash
 go get github.com/Sevyn17/tenon@v0.8.0
@@ -46,7 +48,7 @@ app, err := tenon.New(std.Default(),
 | [runtime/](runtime/) | 内核机制：会话、宿主与回合循环、信封投递、注入、工具/模型枢纽、存储接口、装配 |
 | [modules/](modules/) | 可选组件：文件、命令、Web、MCP、权限、沙箱、提示词、压缩与模型适配等。持久化存储由产品提供，框架提供内存实现和契约测试 |
 | [appapi/](appapi/) | 应用协议：命令、事件与线上类型（`wire`，前端 TS 类型由它生成） |
-| 根包（`*.go`） | SDK：应用只 import 这一个包，[doc.go](doc.go) 是目录页 |
+| 根包（`*.go`） | SDK 装配入口，见 [doc.go](doc.go)；可选预设见 [std/](std/presets.go) |
 | [apphost/](apphost/) | 应用宿主装配：读 profile、装内置插件（命令行 / 桌面端 / 网页服务共用） |
 | [adapters/](adapters/) | 插件能力 → 协议接口的适配器（模型列表、权限档位、建议追问、自动标题） |
 | [transport/](transport/) | 协议载体：`web`（HTTP + WebSocket 服务）、`bind`（桌面壳进程内绑定） |
@@ -69,12 +71,16 @@ app, err := tenon.New(std.Default(),
 | [计划](<docs/02 - 开发管理/01 - 开发计划.md>) | 开发计划、进度与决策日志 |
 | [03 - 约束清单](<docs/01 - 设计文档/03 - 约束清单.md>) | 内核与插件的分界原则、所有限制和可调参数 |
 | [06 - 应用协议契约](<docs/01 - 设计文档/06 - 应用协议契约.md>) | 前端与服务端之间的协议 |
-| [web/](web/) | 前端协议客户端 |
+| [web/](web/README.md) | TypeScript 协议 SDK（不含 UI） |
 
 ## 检查
 
 ```bash
-bash scripts/ci.sh   # gofmt、vet、全部测试（含示例与公开面快照）、-race
+bash scripts/ci.sh   # Go 模块、格式、文档、vet、测试与 -race
+cd web               # 维护客户端时另跑，使用 pnpm 9.15.9
+pnpm install --frozen-lockfile
+pnpm run typecheck
+pnpm test
 ```
 
-不需要网络与 API 密钥。
+测试不调用真实模型。首次准备依赖需要可用的模块源或完整缓存。

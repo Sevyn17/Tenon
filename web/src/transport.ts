@@ -143,6 +143,8 @@ export function wsTransport(url: string, opts: { heartbeatMs?: number; heartbeat
   const beatTimeoutMs = opts.heartbeatTimeoutMs ?? HEARTBEAT_TIMEOUT_MS;
   let ws: WebSocket | null = null;
   let open: Promise<WebSocket> | null = null;
+  let rejectOpen: ((error: ApiError) => void) | undefined;
+  let reconnect: ReturnType<typeof setTimeout> | undefined;
   let seq = 0;
   let everOpen = false;
   let closed = false;
@@ -171,40 +173,52 @@ export function wsTransport(url: string, opts: { heartbeatMs?: number; heartbeat
     }, beatMs);
   };
 
+  const disconnected = () => new ApiError({ code: "internal", message: closed ? "connection closed" : "connection lost", retry: !closed });
+  const reset = () => {
+    stopBeat();
+    ws = null;
+    open = null;
+    rejectOpen?.(disconnected());
+    rejectOpen = undefined;
+    for (const request of pending.values()) request.reject(new ApiError({ code: "internal", message: "connection lost", retry: true }));
+    pending.clear();
+  };
+
   const connect = (): Promise<WebSocket> => {
-    if (closed) return Promise.reject(new ApiError({ code: "internal", message: "connection closed", retry: false }));
+    if (closed) return Promise.reject(disconnected());
     if (open) return open;
+    clearTimeout(reconnect);
     open = new Promise((resolve, reject) => {
-      const s = new WebSocket(url);
-      s.onopen = () => {
-        ws = s;
-        delay = 1000;
-        startBeat(s);
-        resolve(s);
-        setState("open");
-        if (everOpen) emit(local(LOCAL_RECONNECTED)); // 新连接上没有订阅：通知订阅方重新订阅
-        everOpen = true;
-      };
-      s.onerror = () => reject(new ApiError({ code: "internal", message: "websocket connect failed", retry: true }));
-      s.onclose = () => {
-        stopBeat();
-        ws = null;
-        open = null;
-        for (const p of pending.values()) p.reject(new ApiError({ code: "internal", message: "connection lost", retry: true }));
-        pending.clear();
-        if (closed) {
-          setState("closed");
+      const socket = new WebSocket(url);
+      ws = socket;
+      rejectOpen = reject;
+      socket.onopen = () => {
+        if (socket !== ws) {
+          socket.close();
           return;
         }
-        setState(everOpen ? "reconnecting" : "connecting");
-        setTimeout(() => void connect().catch(() => {}), delay * (0.8 +0.4 * Math.random()));
-        delay = Math.min(delay * 2, 10000);
+        rejectOpen = undefined;
+        delay = 1000;
+        startBeat(socket);
+        resolve(socket);
+        setState("open");
+        if (everOpen && !closed) emit(local(LOCAL_RECONNECTED)); // 新连接上没有订阅：通知订阅方重新订阅
+        everOpen = true;
       };
-      s.onmessage = (m) => {
+      socket.onerror = () => reject(new ApiError({ code: "internal", message: "websocket connect failed", retry: true }));
+      socket.onclose = () => {
+        if (socket !== ws) return;
+        reset();
+        reconnect = setTimeout(() => void connect().catch(() => {}), delay * (0.8 + 0.4 * Math.random()));
+        delay = Math.min(delay * 2, 10000);
+        setState(everOpen ? "reconnecting" : "connecting");
+      };
+      socket.onmessage = (message) => {
+        if (socket !== ws) return;
         alive();
         let f: { id?: string; ok?: boolean; result?: unknown; error?: ProtocolError; event?: Envelope };
         try {
-          f = JSON.parse(String(m.data));
+          f = JSON.parse(String(message.data));
         } catch {
           return;
         }
@@ -225,12 +239,13 @@ export function wsTransport(url: string, opts: { heartbeatMs?: number; heartbeat
 
   return {
     async call(cmd, args) {
-      const s = ws ?? (await connect());
+      const socket = ws?.readyState === WebSocket.OPEN ? ws : await connect();
+      if (socket !== ws || socket.readyState !== WebSocket.OPEN) throw disconnected();
       const id = String(++seq);
       return new Promise((resolve, reject) => {
         pending.set(id, { resolve, reject });
         try {
-          s.send(JSON.stringify({ id, cmd, args: args ?? {} }));
+          socket.send(JSON.stringify({ id, cmd, args: args ?? {} }));
         } catch (e) {
           pending.delete(id);
           reject(toApiError(e));
@@ -244,8 +259,13 @@ export function wsTransport(url: string, opts: { heartbeatMs?: number; heartbeat
       void connect().catch(() => {});
     },
     close() {
+      if (closed) return;
       closed = true;
-      ws?.close();
+      clearTimeout(reconnect);
+      const socket = ws;
+      reset();
+      socket?.close();
+      setState("closed");
     },
   };
 }

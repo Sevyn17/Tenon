@@ -1,4 +1,4 @@
-// 由 kernel/appapi/wire 生成，不要手改。重新生成：cd kernel && go test ./appapi/wire -run TestTypeScript -update
+// 由 appapi/wire 生成，不要手改。仓库根目录重新生成：go test ./appapi/wire -run ^TestTypeScript$ -update
 
 export const PROTOCOL = 2;
 

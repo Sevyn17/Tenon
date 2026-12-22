@@ -2,7 +2,7 @@
 //
 // 只放线上类型：命令参数、结果、事件载荷、数据类型。全部带 json 标签，键名小写下划线。
 // 不 import 任何内核包：内核类型由 appapi 的翻译函数转成这里的类型，内核字段改名不影响协议（10.3）。
-// 这里的类型是唯一来源：TS 类型（web/src/wire.ts）由 cmd/wirets 生成。
+// 这里的类型是唯一来源：web/src/wire.gen.ts 由本包的 TypeScript 生成器导出。
 package wire
 
 import "encoding/json"

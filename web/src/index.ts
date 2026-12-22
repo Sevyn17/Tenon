@@ -1,5 +1,4 @@
-// @tenon/client：Tenon 应用协议（protocol 2）的客户端。不依赖 React 与任何 UI 框架，
-// 用它可以按契约另写一套界面（Vue、原生 JS、移动端……），见 client/README.md。
+// @tenon/client：Tenon 应用协议（protocol 2）的 TypeScript SDK，不依赖 UI 框架。
 
 import { autoTransport, connect, type Connection, type Transport } from "./transport";
 import { createSessionStore, type SessionStore } from "./session";
@@ -28,9 +27,9 @@ export interface ClientOptions {
   transport?: Transport;
   /** hello 里上报的客户端名。 */
   client?: string;
-  /** 业务键里标记子会话的路径（如 collab.parent）：缺省列表不列子会话、sessions.children 按它查。 */
+  /** 应用指定的父会话 ID 路径：缺省列表不列子会话、sessions.children 按它查。 */
   childMeta?: string;
-  /** 会话列表（client.sessions）不列这些业务键路径有值的会话（sessions.list exclude_meta），如产品侧栏排除复盘会话。 */
+  /** 会话列表不列这些业务键路径有值的会话（sessions.list exclude_meta）。 */
   excludeMeta?: string[];
 }
 
@@ -95,7 +94,6 @@ export function createClient(opts: ClientOptions = {}): Client {
   const hello = createStore<HelloResult | null>(null);
   let handshake = 0;
   const has = (cap: string) => hello.get()?.capabilities.includes(cap) ?? false;
-  // M7：sessions.changed 带全套字段时按工作区插入未知会话；搜索、归档、子会话走 sessions.query。
   const sessions = createSessionsStore(conn, 50, {
     full: () => has(CAP_CHANGED_FULL),
     query: () => has(CAP_QUERY),

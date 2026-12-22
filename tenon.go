@@ -202,8 +202,8 @@ func WithConfig(component string, kv map[string]any) Option {
 	}
 }
 
-// WithProtocolUI 界面经应用协议：插件输出发成 notice、向人提问登记成交互，由连在 App.API() 上的客户端
-// （框架的前端或别的协议客户端）回答。和 WithUI 二选一；都不给时输出丢弃、提问直接报错。
+// WithProtocolUI 将插件输出发成 notice，向人提问登记成交互，由连在 App.API() 上的客户端回答。
+// 和 WithUI 二选一；都不给时输出丢弃、提问直接报错。
 func WithProtocolUI() Option {
 	return func(c *config) error {
 		c.protocolUI = true
