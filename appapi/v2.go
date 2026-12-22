@@ -146,14 +146,14 @@ func (a *App) Call(ctx context.Context, cmd string, args json.RawMessage) (any, 
 	return h(ctx, a, args)
 }
 
-// AsError 按错误码表（10.7）归类。已是 *Error 的：带原错误的按原错误重新归类（结果不变，多包几层也一样），
-// 不带的原样返回。
+// AsError 按错误码表（10.7）归类。已有 *Error 时按原错误重新归类，无原错误则沿用。
+// 外层的回退结果未知优先于内层已归类的错误，不能丢掉它而允许重试。
 func AsError(err error) *Error {
 	if err == nil {
 		return nil
 	}
 	var e *Error
-	if errors.As(err, &e) {
+	if errors.As(err, &e) && (err == e || !errors.Is(err, host.ErrRewindUnknown)) {
 		if e.err == nil {
 			return e
 		}

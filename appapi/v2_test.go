@@ -95,13 +95,32 @@ func TestV2ErrorCodes(t *testing.T) {
 	wantCode(t, AsError(host.ErrClosed), wire.CodeClosed, "")
 	wantCode(t, AsError(fmt.Errorf("x: %w", host.ErrStale)), wire.CodeConflict, wire.ConflictStale)
 	wantCode(t, AsError(host.ErrBusy), wire.CodeBusy, "")
-	unknown := AsError(fmt.Errorf("%w: %w", host.ErrRewindUnknown, host.ErrBusy))
-	wantCode(t, unknown, wire.CodeConflict, wire.ConflictRewindUnknown)
-	if unknown.Retry {
-		t.Fatal("回退结果待核对时不能自动重试")
-	}
 	// 已归类过的错误再归类结果不变（传输层、bind 各包一层）。
 	wantCode(t, AsError(AsError(host.ErrClosed)), wire.CodeClosed, "")
+}
+
+func TestRewindUnknownTakesPrecedence(test *testing.T) {
+	for _, scenario := range []struct {
+		name  string
+		cause error
+	}{
+		{"busy", host.ErrBusy},
+		{"leaseLost", store.ErrLeaseLost},
+		{"classifiedBusy", AsError(host.ErrBusy)},
+		{"classifiedConflict", AsError(store.ErrConflict)},
+		{"explicitCode", Errorf(wire.CodeClosed, "closed")},
+	} {
+		test.Run(scenario.name, func(test *testing.T) {
+			failure := fmt.Errorf("%w: %w", host.ErrRewindUnknown, scenario.cause)
+			classified := AsError(failure)
+			for _, result := range []*Error{classified, AsError(classified)} {
+				wantCode(test, result, wire.CodeConflict, wire.ConflictRewindUnknown)
+				if result.Retry || errors.Unwrap(result) != failure || !errors.Is(result, host.ErrRewindUnknown) || !errors.Is(result, scenario.cause) {
+					test.Fatalf("回退结果待核对时不能重试或丢失原因：%+v", result)
+				}
+			}
+		})
+	}
 }
 
 func TestV2CreateIdempotent(t *testing.T) {

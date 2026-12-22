@@ -15,7 +15,7 @@ import (
 const PreviewMax = 120
 
 // Preview 算会话列表一行的预览：从末尾往前找最后一条有正文的 assistant 条目（只有工具调用的跳过），
-// 没有就取最后一条有正文的 user 条目；折叠空白，截到 PreviewMax。都没有返回空串（存储把空串当「不变」）。
+// 没有就取最后一条有正文的 user 条目；折叠空白，截到 PreviewMax。都没有返回空串（普通更新保留旧值，截断时清空）。
 // 运行时每次检查点用它算 Checkpoint.Preview；sqlite 升级时用它给旧会话回填，两边结果一致。
 func Preview(entries []*session.Entry) string {
 	user := ""
