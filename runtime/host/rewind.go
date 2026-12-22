@@ -69,24 +69,37 @@ func (owner *actor) confirmRewind(ctx context.Context, cursor int64, checkpoint 
 	cut := checkpoint.ExpectLogLen
 	if len(events) > 0 {
 		first := events[0]
-		data, ok := first.Data.(map[string]any)
+		target, ok := store.RewindTarget(first.Data)
 		cut = *checkpoint.TruncateFrom
-		if len(events) != 1+len(checkpoint.Events) || !ok || first.Kind != store.EventRewind || first.Seq != cursor+1 || data["to"] != cut {
+		if !ok || target != cut || first.Kind != store.EventRewind || len(events) != 1+len(checkpoint.Events) {
 			return false, false
+		}
+		for offset, event := range events {
+			if event.Session != owner.id || event.Seq != cursor+1+int64(offset) || offset > 0 && event.Kind != checkpoint.Events[offset-1].Kind {
+				return false, false
+			}
 		}
 	}
 	base := max(0, cut-1)
 	loaded, err := database.Load(ctx, owner.id, &base)
-	if err != nil || loaded.Cursor != watermark || loaded.Snapshot.Header.LogLen != cut {
+	if err != nil || loaded == nil || loaded.Cursor != watermark || loaded.Snapshot.Header.LogLen != cut {
 		return false, false
 	}
+	lastID := ""
 	if cut > 0 {
 		retained := loaded.Snapshot.Entries
-		if base < before.Base || base-before.Base >= len(before.Entries) || len(retained) != 1 || retained[0].ID != before.Entries[base-before.Base].ID {
+		if base < before.Base || base-before.Base >= len(before.Entries) || len(retained) != 1 || retained[0] == nil {
 			return false, false
 		}
+		lastID = retained[0].ID
+		expected := before.Entries[base-before.Base]
+		if lastID == "" || expected == nil || lastID != expected.ID {
+			return false, false
+		}
+	} else if len(loaded.Snapshot.Entries) != 0 {
+		return false, false
 	}
-	if database.RenewLease(ctx, owner.id, owner.holder, owner.epoch) != nil {
+	if loaded.Snapshot.Header.LastEntryID != lastID || database.RenewLease(ctx, owner.id, owner.holder, owner.epoch) != nil {
 		return false, false
 	}
 	return len(events) > 0, true

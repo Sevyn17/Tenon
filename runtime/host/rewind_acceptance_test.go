@@ -37,6 +37,15 @@ type rewindFaultStore struct {
 	fault      string
 	seen       atomic.Bool
 	afterWrite func()
+	replay     func(*bus.Envelope)
+}
+
+func (database *rewindFaultStore) Replay(ctx context.Context, id string, cursor int64) ([]bus.Envelope, int64, error) {
+	events, watermark, err := database.Store.Replay(ctx, id, cursor)
+	if database.replay != nil && len(events) > 0 && events[0].Kind == store.EventRewind {
+		database.replay(&events[0])
+	}
+	return events, watermark, err
 }
 
 func (database *rewindFaultStore) Tx(ctx context.Context, action func(store.Store) error) error {
@@ -219,6 +228,56 @@ func TestRewindAcceptance(test *testing.T) {
 			handle = reopen(test, hostRig, handle, "s")
 			if history(read()) != original || handle.Agent().Committed().Header.Ext[theme.Key] != theme.Value {
 				test.Fatal("reopened session lost the original history or theme")
+			}
+		})
+	}
+}
+
+func TestRewindReceiptEvidence(test *testing.T) {
+	for _, sample := range []struct {
+		name     string
+		target   any
+		toTurn   uint32
+		accepted bool
+	}{
+		{"int64", int64(2), 2, true},
+		{"json-number", json.Number("2"), 2, true},
+		{"json-float", float64(2), 2, true},
+		{"json-zero", float64(0), 1, true},
+		{"different-session", 2, 2, false},
+		{"fraction", 2.5, 2, false},
+		{"wrong-index", 3, 2, false},
+		{"string", "2", 2, false},
+		{"missing", nil, 1, false},
+		{"overflow", json.Number("18446744073709551616"), 1, false},
+	} {
+		test.Run(sample.name, func(test *testing.T) {
+			database := &rewindFaultStore{Store: memstore.New(), fault: "lost"}
+			database.replay = func(event *bus.Envelope) {
+				if sample.name == "different-session" {
+					event.Session = "other"
+				}
+				data := map[string]any{}
+				if sample.target != nil {
+					data["to"] = sample.target
+				}
+				event.Data = data
+			}
+			rig := newRig(test, database, &fakeModel{})
+			handle := mustOpen(test, rig.h, "s")
+			defer func() { _ = handle.Post(Command{Kind: Close}) }()
+			ask(test, handle, "one")
+			ask(test, handle, "two")
+			err := handle.Do(Command{Kind: Rewind, ToTurn: sample.toTurn})
+			if !database.seen.Load() || head(test, rig, "s").LogLen != int(sample.toTurn-1)*2 {
+				test.Fatal("expected a committed rewind with a lost receipt")
+			}
+			if sample.accepted {
+				if err != nil {
+					test.Fatalf("valid receipt: %v", err)
+				}
+			} else if !errors.Is(err, ErrRewindUnknown) || !errors.Is(err, errRewindFault) {
+				test.Fatalf("invalid evidence must remain unknown: %v", err)
 			}
 		})
 	}

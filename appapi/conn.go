@@ -220,6 +220,21 @@ func (c *Conn) Call(ctx context.Context, cmd string, args json.RawMessage) (resu
 	return out, err
 }
 
+func validateReplay(events []bus.Envelope, id string, after, watermark int64) error {
+	for _, event := range events {
+		if event.Session != id || event.Seq <= 0 || event.Seq <= after || event.Seq > watermark {
+			return fmt.Errorf("invalid replay cursor %d for session %s", event.Seq, id)
+		}
+		if event.Kind == store.EventRewind {
+			if _, ok := store.RewindTarget(event.Data); !ok {
+				return fmt.Errorf("invalid rewind at cursor %d", event.Seq)
+			}
+		}
+		after = event.Seq
+	}
+	return nil
+}
+
 // Subscribe 订阅会话：回放 cursor > after 的持久事件 → session.synced {cursor} → 实时（持久 + 易失）。
 // after 缺省为当前游标（只收新事件）。同一会话重复订阅以新的为准。游标早于保留期返回 cursor_expired。
 func (c *Conn) Subscribe(ctx context.Context, in wire.SubscribeArgs) error {
@@ -261,6 +276,9 @@ func (c *Conn) Subscribe(ctx context.Context, in wire.SubscribeArgs) error {
 	live := c.a.o.Bus.Subscribe(sctx, bus.Filter{Session: in.Session, Tree: in.Children})
 	evs, wm, err := db.Replay(readCtx, in.Session, after)
 	if err != nil {
+		return err
+	}
+	if err := validateReplay(evs, in.Session, after, wm); err != nil {
 		return err
 	}
 	c.mu.Lock()
@@ -321,7 +339,7 @@ func (c *Conn) run(ctx context.Context, in wire.SubscribeArgs, live *bus.Sub, re
 		return
 	}
 	catchUp := func() bool {
-		evs, _, err := c.a.o.DB.Replay(ctx, id, last)
+		evs, watermark, err := c.a.o.DB.Replay(ctx, id, last)
 		if err != nil {
 			if errors.Is(err, store.ErrCursorExpired) || errors.Is(err, store.ErrNotFound) {
 				c.lag(ctx, id)
@@ -329,12 +347,13 @@ func (c *Conn) run(ctx context.Context, in wire.SubscribeArgs, live *bus.Sub, re
 			}
 			return ctx.Err() == nil // 暂时读不到：下次轮询再试
 		}
-		for _, e := range evs {
-			if e.Seq <= last {
-				continue
-			}
-			last = e.Seq
-			c.push(ctx, c.translate(e))
+		if validateReplay(evs, id, last, watermark) != nil {
+			c.lag(ctx, id)
+			return false
+		}
+		for _, event := range evs {
+			last = event.Seq
+			c.push(ctx, c.translate(event))
 		}
 		return true
 	}
@@ -365,13 +384,21 @@ func (c *Conn) run(ctx context.Context, in wire.SubscribeArgs, live *bus.Sub, re
 				}
 				c.mu.Unlock()
 				return
+			case e.Session == id && e.Kind == store.EventRewind && e.Seq <= 0:
+				c.lag(ctx, id)
+				return
 			case e.Session == id && e.Seq > 0: // 本会话的提交通知
 				if e.Seq <= last {
 					continue
 				}
 				if e.Seq == last+1 {
+					frames := c.translate(e)
+					if e.Kind == store.EventRewind && len(frames) == 0 {
+						c.lag(ctx, id)
+						return
+					}
 					last = e.Seq
-					c.push(ctx, c.translate(e))
+					c.push(ctx, frames)
 				} else if !catchUp() {
 					return
 				}
@@ -415,8 +442,12 @@ func (c *Conn) translate(e bus.Envelope) []wire.Envelope {
 		}
 		return out
 	case store.EventRewind:
+		target, ok := store.RewindTarget(e.Data)
+		if !ok {
+			return nil
+		}
 		return []wire.Envelope{c.envelope(e.Session, wire.EvLogRewound, e.Seq, 0,
-			wire.LogRewound{To: intOf(m["to"]), VoidedInteractions: []string{}})}
+			wire.LogRewound{To: target, VoidedInteractions: []string{}})}
 	case store.EventRunState:
 		s, _ := m["run_state"].(string)
 		// 回合结束的检查点带 last_end（持久事件，从旧游标回放也拿得到失败原因）；其余运行状态变化不带。

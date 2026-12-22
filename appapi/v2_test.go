@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 
@@ -123,6 +124,21 @@ func TestV2CreateIdempotent(t *testing.T) {
 	wantCode(t, e, wire.CodeInvalid, "")
 }
 
+func TestSteerSuspendedCannotFallback(test *testing.T) {
+	app := newApp(test)
+	if _, err := call2(test, app, "session.create", `{"session":"paused"}`); err != nil {
+		test.Fatal(err)
+	}
+	if err := app.Host().Suspend(test.Context(), "paused", "hold"); err != nil {
+		test.Fatal(err)
+	}
+	_, failure := call2(test, app, "session.steer", `{"session":"paused","text":"x","client_id":"st"}`)
+	wantCode(test, failure, wire.CodeInvalid, "")
+	if failure.Details["reason"] != nil {
+		test.Fatalf("suspended session must not authorize ordinary send: %+v", failure.Details)
+	}
+}
+
 func TestV2SendRewind(t *testing.T) {
 	app := newApp(t)
 	ctx := context.Background()
@@ -177,7 +193,13 @@ func TestV2SendRewind(t *testing.T) {
 	}
 	// 空闲时 steer：没有进行中的回合 → invalid；cancel 幂等。
 	_, e = call2(t, app, "session.steer", `{"session":"s","text":"x","client_id":"st"}`)
+	wantCode(t, e, wire.CodeInvalid, "no_active_turn")
+	wantCode(t, AsError(e), wire.CodeInvalid, "no_active_turn")
+	_, e = call2(t, app, "session.steer", fmt.Sprintf(`{"session":"s","text":"x","client_id":%q}`, strings.Repeat("x", 129)))
 	wantCode(t, e, wire.CodeInvalid, "")
+	if e.Details["reason"] != nil {
+		t.Fatalf("invalid client_id must not trigger ordinary send: %+v", e.Details)
+	}
 	if _, e := call2(t, app, "session.cancel", `{"session":"s"}`); e != nil {
 		t.Fatal(e)
 	}

@@ -32,6 +32,9 @@ export type ErrorCode = (typeof ErrorCodes)[number];
 export const ConflictReasons = ["exists", "answered", "stale", "leased", "rewind_unknown"] as const;
 export type ConflictReason = (typeof ConflictReasons)[number];
 
+export const InvalidReasons = ["no_active_turn"] as const;
+export type InvalidReason = (typeof InvalidReasons)[number];
+
 export const Risks = ["exec", "network", "write", "config", "prompt", "commands"] as const;
 export type Risk = (typeof Risks)[number];
 

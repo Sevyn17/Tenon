@@ -138,6 +138,9 @@ func testRewindTransaction(test *testing.T, database store.Store) {
 	if err != nil || notifications != 1 || len(events) != 1 || events[0].Kind != store.EventRewind {
 		test.Fatalf("events=%+v, notifications=%d, err=%v", events, notifications, err)
 	}
+	if target, ok := store.RewindTarget(events[0].Data); !ok || target != 0 || events[0].Session != id || events[0].Seq != before.Cursor+1 {
+		test.Fatalf("invalid rewind evidence: %+v", events[0])
+	}
 	stored, err = database.Load(ctx, id, nil)
 	if err != nil || stored.Snapshot.Header.LogLen != 0 || stored.Snapshot.Header.LastEntryID != "" || stored.Preview != "" {
 		test.Fatalf("rewound session: %+v, err=%v", stored, err)
@@ -378,8 +381,8 @@ func testTruncate(t *testing.T, db store.Store) {
 			t.Fatalf("第 %d 条：seq=%d kind=%s，期望 %d %s", i, evs[i].Seq, evs[i].Kind, i+1, k)
 		}
 	}
-	if to := evs[2].Data.(map[string]any)["to"]; to != 1 {
-		t.Fatalf("rewind to = %v", to)
+	if to, ok := store.RewindTarget(evs[2].Data); !ok || to != 1 || evs[2].Session != "s" {
+		t.Fatalf("invalid rewind event: %+v", evs[2])
 	}
 	if b, _ := evs[1].Data.(map[string]any)["entry"].(json.RawMessage); !bytes.Contains(b, []byte(`"b"`)) {
 		t.Fatalf("被截掉的条目正文应从归档取回：%s", b)

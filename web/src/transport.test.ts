@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "./commands";
+import { createSessionStore } from "./session";
 import { connect, wsTransport, type Transport } from "./transport";
 import type { Envelope } from "./wire.gen";
 
@@ -149,6 +150,43 @@ describe("wsTransport 建连与关闭", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(rejected).toHaveBeenCalledWith(expect.objectContaining({ retry: true }));
     connection.close();
+  });
+
+  it.each(["session.steer", "session.send"])("%s 丢回执后在重连退避期点重试，不把旧订阅的输入带到新连接", async (command) => {
+    const connection = connect(wsTransport("ws://x/ws"));
+    const socket = FakeWS.all[0];
+    socket.open();
+    const session = createSessionStore(connection, "s");
+    const opening = session.open();
+    const reply = async (cmd: string, result: unknown) => {
+      const frame = JSON.parse(socket.sent.at(-1)!);
+      expect(frame.cmd).toBe(cmd);
+      socket.recv({ id: frame.id, ok: true, result });
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    await reply("session.get", {
+      id: "s", title: "", run_state: command === "session.steer" ? "running" : "idle",
+      settings: { max_steps: 0 }, log: { base: 0, len: 0 }, interactions: [], cursor: 5,
+    });
+    await reply("session.entries", { entries: [], base: 0, len: 0 });
+    await reply("session.subscribe", {});
+    socket.recv({ event: { v: 2, session: "s", kind: "session.synced", at: 0, data: { cursor: 5 } } });
+    await opening;
+    const sending = session.send("输入");
+    expect(JSON.parse(socket.sent.at(-1)!).cmd).toBe(command);
+    socket.close();
+    await expect(sending).rejects.toThrow("connection lost");
+    const failed = session.get().outbox[0];
+    const retried = session.retry(failed.client_id);
+    await vi.advanceTimersByTimeAsync(1000);
+    const next = FakeWS.all[1];
+    next.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(next.sent.map((frame) => JSON.parse(frame).cmd)).toEqual(["session.get"]);
+    await retried;
+    expect(session.get().outbox).toEqual([failed]);
+    connection.close();
+    session.close();
   });
 
   it("重连退避时关闭清除计时器，不再建连", () => {

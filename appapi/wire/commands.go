@@ -26,6 +26,8 @@ const (
 	CodeInternal      = "internal"
 )
 
+const InvalidNoActiveTurn = "no_active_turn"
+
 // conflict 的 details.reason。
 const (
 	ConflictExists        = "exists"

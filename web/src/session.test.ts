@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createClient } from "./index";
+import { ApiError, createClient } from "./index";
 import type { Transport } from "./transport";
 import type { Envelope, Interaction, SessionSnapshot } from "./wire.gen";
 
@@ -127,5 +127,150 @@ describe("交互 store 读会话快照", () => {
     const before = c.interactions.get();
     c.interactions.absorb("s", [inter("i1")]);
     expect(c.interactions.get()).toBe(before);
+  });
+});
+
+describe("交互列表与在途更新", () => {
+  it("刷新期间重复的打开事件不阻止服务端移除旧项或更新内容", async () => {
+    const gate = deferred();
+    const updated = { ...inter("kept"), title: "新标题" };
+    const transport = fake({ "interactions.list": () => gate.promise.then(() => ({ items: [updated] })) });
+    const client = createClient({ transport: transport.t });
+    const store = client.interactions;
+    store.absorb("s", [inter("gone"), inter("kept")]);
+    const pending = store.refresh();
+    for (const item of store.get().open) {
+      transport.emit({ v: 2, session: "s", kind: "interaction.opened", at: 1, data: item });
+    }
+    gate.resolve();
+    await pending;
+    expect(store.get().open).toEqual([updated]);
+    client.close();
+  });
+
+  it("保留新打开的交互和已回答的结果，其余交互以服务端列表为准", async () => {
+    const gate = deferred();
+    const items = [inter("answered"), inter("sibling", "s", 3), inter("elsewhere", "t", 1)];
+    const transport = fake({ "interactions.list": () => gate.promise.then(() => ({ items })) });
+    const client = createClient({ transport: transport.t });
+    const store = client.interactions;
+    store.absorb("s", [inter("outdated")]);
+    const pending = store.refresh();
+    transport.emit({ v: 2, session: "s", kind: "interaction.opened", at: 2, data: inter("new", "s", 2) });
+    for (let index = 0; index <= 20; index++) {
+      const id = index === 0 ? "answered" : "end-" + index;
+      transport.emit({ v: 2, session: "s", kind: "interaction.resolved", at: 4, data: { id, session: "s", outcome: "approved" } });
+    }
+    gate.resolve();
+    await pending;
+    expect(store.get().resolved).toHaveLength(20);
+    expect(store.get().open.map((item) => item.id)).toEqual(["elsewhere", "new", "sibling"]);
+    items.splice(0, items.length, inter("authoritative"));
+    await store.refresh();
+    expect(store.get().open).toEqual(items);
+    client.close();
+  });
+
+  it.each(["本端", "其他端"])("%s回答的交互不被较早发出的列表复活", async (source) => {
+    const gate = deferred();
+    const transport = fake({
+      "interactions.list": () => gate.promise.then(() => ({ items: [inter("answered"), inter("other", "t")] })),
+      "interaction.respond": () => {
+        if (source === "其他端") throw new ApiError({ code: "conflict", message: "answered", retry: false, details: { reason: "answered", outcome: "approved" } });
+        return { outcome: "approved" };
+      },
+    });
+    const client = createClient({ transport: transport.t });
+    const store = client.interactions;
+    store.absorb("s", [inter("answered")]);
+    const pending = store.refresh();
+    await expect(store.respond("answered", { approve: true })).resolves.toBe("approved");
+    transport.emit({ v: 2, session: "s", kind: "interaction.opened", at: 1, data: inter("answered") });
+    gate.resolve();
+    await pending;
+    expect(store.get().open).toEqual([inter("other", "t")]);
+    expect(store.get().resolved[0]).toMatchObject({ id: "answered", outcome: "approved" });
+    client.close();
+  });
+
+  it.each(["仅子树", "父树后子树"])("%s快照按边界覆盖，空快照也生效，不遮蔽其余会话", async (scope) => {
+    const gate = deferred();
+    const items = [inter("outdated", "s/sub"), inter("nested", "s/sub/child"), inter("sibling", "s/sub2"), inter("other", "t", 4)];
+    const transport = fake({ "interactions.list": () => gate.promise.then(() => ({ items })) });
+    const client = createClient({ transport: transport.t });
+    const store = client.interactions;
+    const pending = store.refresh();
+    if (scope === "父树后子树") store.absorb("s", [inter("parent"), inter("child", "s/sub")]);
+    store.absorb("s/sub", []);
+    gate.resolve();
+    await pending;
+    expect(store.get().open.map((item) => item.id)).toEqual([scope === "仅子树" ? "sibling" : "parent", "other"]);
+    client.close();
+  });
+
+  it("旧请求先完成也不能截断新请求的保护范围，重复打开不复制交互", async () => {
+    const first = deferred();
+    const second = deferred();
+    const replies = [first.promise.then(() => ({ items: [inter("old")] })), second.promise.then(() => ({ items: [inter("other", "t", 3)] }))];
+    const transport = fake({ "interactions.list": () => replies.shift() });
+    const client = createClient({ transport: transport.t });
+    const store = client.interactions;
+    const initial = store.refresh();
+    const current = store.refresh();
+    store.absorb("s", [inter("first")]);
+    first.resolve();
+    await initial;
+    expect(store.get().open).toEqual([inter("first")]);
+    const opened = { v: 2, session: "s", kind: "interaction.opened", at: 2, data: inter("second", "s", 2) };
+    transport.emit(opened);
+    transport.emit(opened);
+    second.resolve();
+    await current;
+    expect(store.get().open.map((item) => item.id)).toEqual(["first", "second", "other"]);
+    client.close();
+  });
+
+  it("关闭后迟到的回答和快照不更新视图，也不再刷新", async () => {
+    const gate = deferred();
+    const transport = fake({ "interaction.respond": () => gate.promise.then(() => ({ outcome: "approved" })) });
+    const client = createClient({ transport: transport.t });
+    const store = client.interactions;
+    const pending = store.respond("answered", { approve: true });
+    client.close();
+    const before = store.get();
+    store.absorb("s", [inter("late")]);
+    await store.refresh();
+    gate.resolve();
+    await expect(pending).resolves.toBe("approved");
+    expect(store.get()).toBe(before);
+    expect(transport.calls).toEqual(["interaction.respond"]);
+  });
+
+  it.each(["旧成功", "旧失败", "新失败", "关闭后成功", "关闭后失败"])("%s：只有最后一次有效刷新可以更新列表和错误", async (scenario) => {
+    const gate = deferred();
+    let count = 0;
+    const transport = fake({
+      "interactions.list": async () => {
+        if (++count === 1) {
+          await gate.promise;
+          if (scenario === "旧失败" || scenario === "关闭后失败") throw new Error("old failure");
+          return { items: [inter("old")] };
+        }
+        if (scenario === "新失败") throw new Error("new failure");
+        return { items: [inter("new")] };
+      },
+    });
+    const client = createClient({ transport: transport.t });
+    const store = client.interactions;
+    const pending = store.refresh();
+    if (scenario.startsWith("关闭")) client.close();
+    else await store.refresh();
+    const before = store.get();
+    expect(before.error).toBe(scenario === "新失败" ? "new failure" : undefined);
+    expect(before.open).toEqual(scenario.startsWith("旧") ? [inter("new")] : []);
+    gate.resolve();
+    await pending;
+    expect(store.get()).toBe(before);
+    if (!scenario.startsWith("关闭")) client.close();
   });
 });

@@ -12,7 +12,9 @@ import { clientID } from "./transport";
 import { ApiError, LOCAL_RECONNECTED } from "./commands";
 import { createStore, type ReadStore } from "./store";
 import { applySnapshot, initialState, mergeEntries, reduce, type SessionState } from "./session-reducer";
-import type { CursorRef, Entry, EntryAppended, Envelope, Part, SessionSnapshot, TurnStarted } from "./wire.gen";
+import type { CursorRef, Entry, EntryAppended, Envelope, InvalidReason, Part, SessionSnapshot, TurnStarted } from "./wire.gen";
+
+const NO_ACTIVE_TURN: InvalidReason = "no_active_turn";
 
 /** 首屏与每次向上翻页取多少条。 */
 export const PAGE = 50;
@@ -94,6 +96,7 @@ export function createSessionStore(conn: Connection, id: string, hooks: SessionS
   let subscription: Subscription | undefined;
   let replay: Promise<void> | undefined;
   let finishReplay: (() => void) | undefined;
+  let turnFailures = new WeakSet<Outgoing>();
   let createIfMissing = false;
   // 正在进行的加载（快照 → 尾部 → 订阅）。send 先等它：订阅建立之前发出的输入，回合很快结束时
   // turn.ended、interaction.opened 会在订阅前发完，本端就收不到（docs/50 M2，协议T3）。
@@ -175,6 +178,9 @@ export function createSessionStore(conn: Connection, id: string, hooks: SessionS
     const view = store.get();
     const next = reduce(view, ev);
     if (next === view) return;
+    if (ev.kind === "turn.started" || ev.kind === "log.rewound" || (view.runState === "idle" && next.runState === "running")) {
+      turnFailures = new WeakSet();
+    }
     let { outbox, loadingOlder } = view;
     if (ev.kind === "turn.started") {
       outbox = acknowledge(outbox, (ev.data as TurnStarted).inputs ?? []);
@@ -191,6 +197,7 @@ export function createSessionStore(conn: Connection, id: string, hooks: SessionS
 
   const load = (create: boolean, after?: number, retryExpired = true): Promise<void> => {
     const g = ++gen;
+    turnFailures = new WeakSet();
     finishReplay?.();
     replay = new Promise<void>((resolve) => { finishReplay = resolve; });
     pageGeneration++;
@@ -241,8 +248,13 @@ export function createSessionStore(conn: Connection, id: string, hooks: SessionS
     return p;
   };
 
-  const deliver = async (o: Outgoing) => {
+  const disconnected = () => ["reconnecting", "closed"].includes(conn.state.get());
+
+  const deliver = async (o: Outgoing, origin: WeakSet<Outgoing>, retrying = false) => {
+    let steer = o.steer;
+    const current = () => origin === turnFailures && !disconnected() && !store.get().closed && store.get().outbox.includes(o);
     try {
+      if ((retrying || o.steer) && !current()) throw new ApiError({ code: "conflict", message: "turn changed", retry: false, details: { reason: "stale" } });
       if (o.queue) {
         const r = await conn.call("session.send", {
           session: id,
@@ -258,9 +270,9 @@ export function createSessionStore(conn: Connection, id: string, hooks: SessionS
       } else if (o.steer) {
         try {
           await conn.call("session.steer", { session: id, text: o.text, client_id: o.client_id });
-        } catch (e) {
-          // 回合恰好结束：改成普通发送
-          if (!(e instanceof ApiError && (e.code === "invalid" || e.code === "not_idle"))) throw e;
+        } catch (error) {
+          if (retrying || !current() || !(error instanceof ApiError) || error.code !== "invalid" || error.reason !== NO_ACTIVE_TURN) throw error;
+          steer = false;
           await conn.call("session.send", { session: id, text: o.text, client_id: o.client_id });
         }
       } else {
@@ -270,15 +282,12 @@ export function createSessionStore(conn: Connection, id: string, hooks: SessionS
           ...(o.content?.length ? { content: o.content } : { text: o.text }),
         });
       }
-      patch((v) => ({ ...v, outbox: v.outbox.map((x) => (x.client_id === o.client_id ? { ...x, state: "sent" } : x)) }));
-    } catch (e) {
-      patch((v) => ({
-        ...v,
-        outbox: v.outbox.map((x) =>
-          x.client_id === o.client_id ? { ...x, state: "failed", error: e instanceof Error ? e.message : String(e) } : x,
-        ),
-      }));
-      throw e;
+      patch((view) => ({ ...view, outbox: view.outbox.map((item) => item === o ? { ...item, steer, state: "sent" } : item) }));
+    } catch (error) {
+      const failed: Outgoing = { ...o, steer, state: "failed", error: error instanceof Error ? error.message : String(error) };
+      if (steer) origin.add(failed);
+      patch((view) => ({ ...view, outbox: view.outbox.map((item) => item === o ? failed : item) }));
+      throw error;
     }
   };
 
@@ -301,6 +310,7 @@ export function createSessionStore(conn: Connection, id: string, hooks: SessionS
       refs--;
       if (refs > 0) return;
       gen++;
+      turnFailures = new WeakSet();
       finishReplay?.();
       pageGeneration++;
       pageReady = false;
@@ -317,12 +327,14 @@ export function createSessionStore(conn: Connection, id: string, hooks: SessionS
       const running = store.get().runState === "running";
       const queue = !!opts?.queue && running;
       const o: Outgoing = { client_id: clientID(), text: t, content, state: "sending", steer: running && !queue && !content?.length, ...(queue ? { queue } : {}) };
+      const origin = turnFailures;
       patch((v) => ({ ...v, outbox: [...v.outbox, o] }));
       // 已有人打开本会话、订阅还没建好：等它建好再发（加载失败也照发，失败原因由加载自己报）。
       while (refs > 0 && loading) await loading;
-      await deliver(o);
+      await deliver(o, origin);
     },
     async retry(cid) {
+      if (disconnected()) return;
       const failed = () => store.get().outbox.find((item) => item.client_id === cid && item.state === "failed");
       if (gen > 0) {
         if (!refs || !failed()) return;
@@ -333,10 +345,12 @@ export function createSessionStore(conn: Connection, id: string, hooks: SessionS
         if (generation !== gen || subscription?.generation !== gen || !subscription.confirmed || !subscription.synced) return;
       }
       const o = failed();
-      if (!o) return;
+      if (!o || disconnected()) return;
+      const origin = turnFailures;
+      if (o.steer && (!origin.has(o) || store.get().runState !== "running" || store.get().closed)) return;
       const again = { ...o, state: "sending" as const, error: undefined };
       patch((v) => ({ ...v, outbox: v.outbox.map((x) => (x.client_id === cid ? again : x)) }));
-      await deliver(again);
+      await deliver(again, origin, true);
     },
     discard(cid) {
       patch((v) => ({ ...v, outbox: v.outbox.filter((x) => x.client_id !== cid) }));

@@ -109,7 +109,7 @@ export class ApiError extends Error {
     this.retry = !!b.retry;
     this.details = b.details;
   }
-  /** conflict 的 details.reason（exists / answered / stale / leased）。 */
+  /** 服务端提供的 details.reason；缺省时不要根据错误文案推断。 */
   get reason(): string {
     const r = this.details?.["reason"];
     return typeof r === "string" ? r : "";

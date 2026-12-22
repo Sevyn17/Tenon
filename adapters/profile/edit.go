@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/BurntSushi/toml"
 
@@ -60,38 +61,13 @@ func Edit(path string, e component.PluginEdit, ifRevision *string) (string, erro
 			return "", fmt.Errorf("%s: 未知字段 %v", path, und)
 		}
 	}
-	i := -1
-	for k := range f.Plugin {
-		if f.Plugin[k].Name == e.Name {
-			i = k
-			break
-		}
-	}
-	if i < 0 {
-		f.Plugin = append(f.Plugin, profileItem{Name: e.Name})
-		i = len(f.Plugin) - 1
-	}
-	it := &f.Plugin[i]
-	if e.Enabled != nil {
-		v := *e.Enabled
-		it.Enabled, it.Disabled = &v, false
-	}
-	for k, v := range e.Config {
-		if v == nil {
-			delete(it.Config, k)
-			continue
-		}
-		if it.Config == nil {
-			it.Config = map[string]any{}
-		}
-		it.Config[k] = v
-	}
-	if it.Enabled == nil && !it.Disabled && len(it.Config) == 0 { // 什么都没写了：去掉这一行
-		f.Plugin = append(f.Plugin[:i], f.Plugin[i+1:]...)
+	updated, err := fileOut(f, e)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", path, err)
 	}
 	var buf bytes.Buffer
 	buf.WriteString("# 由 Tenon 设置页改写（plugins.set）：原文件已备份为 profile.toml.bak，注释不保留。\n\n")
-	if err := toml.NewEncoder(&buf).Encode(fileOut(f)); err != nil {
+	if err := toml.NewEncoder(&buf).Encode(updated); err != nil {
 		return "", err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -148,15 +124,35 @@ type itemOut struct {
 	Config  map[string]any `toml:"config,omitempty"`
 }
 
-func fileOut(f profileFile) profileOut {
-	out := profileOut{Include: f.Include, Mandatory: f.Mandatory, Kernel: f.Kernel}
-	for _, it := range f.Plugin {
-		o := itemOut{Name: it.Name, Enabled: it.Enabled, Config: it.Config}
-		if it.Disabled && it.Enabled == nil { // 旧写法 disabled = true 统一成 enabled = false
+func fileOut(file profileFile, edit component.PluginEdit) (profileOut, error) {
+	out := profileOut{Include: file.Include, Mandatory: file.Mandatory, Kernel: file.Kernel}
+	var local, merged component.Profile
+	position := len(file.Plugin)
+	for _, plugin := range file.Plugin {
+		row := itemOut{Name: plugin.Name, Enabled: plugin.Enabled, Config: plugin.Config}
+		if plugin.Disabled {
 			off := false
-			o.Enabled = &off
+			row.Enabled = &off
 		}
-		out.Plugin = append(out.Plugin, o)
+		if plugin.Name != edit.Name {
+			out.Plugin = append(out.Plugin, row)
+			continue
+		}
+		position = min(position, len(out.Plugin))
+		local.Plugins = append(local.Plugins, component.Entry(row))
 	}
-	return out
+	local.Plugins = append(local.Plugins, component.Entry{Name: edit.Name, Enabled: edit.Enabled, Config: edit.Config})
+	if err := merged.Overlay(&local); err != nil {
+		return profileOut{}, err
+	}
+	updated := itemOut(merged.Plugins[0])
+	for key, value := range edit.Config {
+		if value == nil {
+			delete(updated.Config, key)
+		}
+	}
+	if updated.Enabled != nil || len(updated.Config) != 0 {
+		out.Plugin = slices.Insert(out.Plugin, position, updated)
+	}
+	return out, nil
 }
