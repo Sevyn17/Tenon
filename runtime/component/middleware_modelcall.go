@@ -2,7 +2,7 @@ package component
 
 // ModelCall 中间件点位（框架设计 04 4.3）：包住「一次模型请求」。
 //
-// 典型用途：脱敏、换模型、记账、重试。
+// 典型用途：换模型、记账、重试。历史脱敏在 Context 渲染阶段完成。
 //
 // **换模型的代价**（4.3、12 12.3）：换模型会让前缀缓存失效，应只在必要时用。
 // 中间件改写 Req.Request.Model 只影响本次请求；内核记录的 model 仍以响应里的为准。
@@ -25,7 +25,7 @@ type ModelCallReq struct {
 	// Turn / Step 回合号与步号。
 	Turn uint32
 	Step uint32
-	// Request 发给模型的请求。中间件可脱敏（改 Messages）、换模型（改 Model）。
+	// Request 发给模型的请求。可换模型、调参、收窄工具、追加消息；系统指令和渲染后的历史前缀不变。
 	// **注意**：换模型会让前缀缓存失效（12 12.3），只在必要时用。
 	Request *session.Request
 	// Retried 本次是否是「上下文超限后强制压缩重发」的那一次。

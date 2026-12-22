@@ -20,9 +20,10 @@ import (
 // 已读好正文、写好 Source。没注入 = 没有附加块。
 const ServiceExtraBlocks = "service:prompt.extra_blocks"
 
-// Default 缺省系统提示词（原 cmd/tenon/main.go systemPrompt，文字不变以保持缓存）。
-const Default = `你是一个在用户本机工作目录中工作的编程助手。
-需要了解代码时用 grep（搜内容）/ glob（找文件）/ list_dir 定位，再用 read_file 读（大文件按 offset/limit 分段），再动手；修改已有文件用 edit（精确替换），新建或整体重写才用 write_file；需要运行命令用 shell。
+const Default = `根据用户的请求和已有信息作答。需要使用工具时，以本次提供的工具及其说明为准。`
+
+const Coding = `你是一个在用户本机工作目录中工作的编程助手。
+先定位并阅读相关代码，再动手。修改已有文件时优先精确替换，大文件分段阅读。仅使用本次提供的工具，遵循各工具的说明。
 回答简洁，完成后用一两句话说明做了什么。`
 
 // Config 插件配置。
@@ -92,20 +93,6 @@ func (*plug) Setup(cx *component.Registrar) error {
 				t += WorkdirLine(dir)
 			}
 			return &session.SystemBlock{Text: t, Source: "agent"}, nil
-		}})
-	// 会话定义的 prompt（框架设计 12 L1：定义 prompt 进系统段）：接在基础提示词之后，
-	// 基础提示词里的工作目录与工具用法照样保留。原先没有任何代码读它，定义里写的角色被静默丢弃
-	// （2026-11-04 审查 P0-2）。
-	component.RegisterAt(cx, assemble.SystemBlock, "prompt-def", assemble.BlockEntry{Order: 1,
-		Func: func(sc *assemble.SessionCx) (*session.SystemBlock, error) {
-			if sc == nil || sc.Def == nil {
-				return nil, nil
-			}
-			t := sc.Def.Prompt
-			if t == "" {
-				return nil, nil
-			}
-			return &session.SystemBlock{Text: t, Source: "agent-def:" + sc.Def.Name}, nil
 		}})
 	extra, _, err := component.UseOptional[[]session.SystemBlock](cx, ServiceExtraBlocks)
 	if err != nil {

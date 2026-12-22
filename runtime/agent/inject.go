@@ -6,23 +6,37 @@ package agent
 
 import (
 	"github.com/Sevyn17/tenon/runtime/inject"
+	"github.com/Sevyn17/tenon/runtime/reqlog"
 )
 
-// injectStatuses 收集并写入注入条目。reset=true 用于压缩之后（见 inject.Plan）。
-// 返回是否追加了条目（调用方据此重建请求）。
-func (a *Agent) injectStatuses(reset bool) (bool, error) {
+func (a *Agent) injectStatuses(view *reqlog.CompactionView) error {
 	if a.Core == nil {
-		return false, nil
+		return nil
 	}
 	items := inject.Collect(a.Ctx, a.Statuses)
 	if len(items) == 0 && len(a.Statuses) == 0 {
-		return false, nil // 没有任何状态提交：不必扫历史
+		return nil
 	}
-	ws := inject.Plan(items, a.Core.Context().Items, reset)
+	history := a.Core.Context()
+	ws := inject.Plan(items, history.Items, view != nil)
 	for _, w := range ws {
+		if view != nil {
+			retained := history.Items[view.Upto-history.Base:]
+			duplicate := false
+			for index := len(retained) - 1; index >= 0; index-- {
+				entry := retained[index].Item
+				if entry.Kind == w.Kind {
+					duplicate = entry.Injection.Text == w.Text
+					break
+				}
+			}
+			if duplicate {
+				continue
+			}
+		}
 		if err := a.Core.Inject(w.Kind, w.Text, w.Meta); err != nil {
-			return false, err
+			return err
 		}
 	}
-	return len(ws) > 0, nil
+	return nil
 }

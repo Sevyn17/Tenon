@@ -6,6 +6,9 @@ package assemble
 
 import (
 	"context"
+	"errors"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/Sevyn17/tenon/runtime/agent"
@@ -81,11 +84,8 @@ func Wire(o WireOptions) (*Wired, error) {
 	if o.Asm.HasMiddleware(component.PointDeliverMw) {
 		h.SetDeliverChain(o.Asm.DeliverChain(h.DeliverKernel()))
 	}
-	// 新建会话中间件链（04 4.3 SessionOpen 点位）：最内层是空实现（真正的建会话由 Host 自己做）。
 	if o.Asm.HasMiddleware(component.PointSessionOpenMw) {
-		h.SessionOpenChain = o.Asm.SessionOpenChain(func(ctx context.Context, req component.SessionOpenReq) (component.SessionOpenResp, error) {
-			return component.SessionOpenResp{}, nil
-		})
+		h.SessionOpenMiddleware = o.Asm.SessionOpenChain
 	}
 	// 回合中间件链（04 4.3 Turn 点位）：存构造器，调用时由 Host 注入本轮 kernel。
 	if o.Asm.HasMiddleware(component.PointTurnMw) {
@@ -141,24 +141,30 @@ func Wire(o WireOptions) (*Wired, error) {
 // 返回停止函数。
 func (w *Wired) Background() context.CancelFunc {
 	ctx, cancel := context.WithCancel(context.Background())
+	var workers sync.WaitGroup
 	if w.host.SleepAfter > 0 {
-		go w.host.ScanLoop(ctx, w.host.SleepAfter)
+		workers.Go(func() { w.host.ScanLoop(ctx, w.host.SleepAfter) })
 	}
 	// 存储清理（过期的观测与记账行、无引用的工件）：只碰存储，不经宿主（审查 P2 归属）。
-	go store.Maintain(ctx, store.MaintainOptions{Store: w.db, GC: w.gc, Keep: w.retain,
-		Notify: func(kind string, data map[string]any) {
-			if w.host.Bus != nil {
-				w.host.Bus.Publish(bus.Envelope{Kind: kind, Data: data})
-			}
-		}})
+	workers.Go(func() {
+		store.Maintain(ctx, store.MaintainOptions{Store: w.db, GC: w.gc, Keep: w.retain,
+			Notify: func(kind string, data map[string]any) {
+				if w.host.Bus != nil {
+					w.host.Bus.Publish(bus.Envelope{Kind: kind, Data: data})
+				}
+			}})
+	})
 	// 启动：先派发上次留下的外发，再打开信箱里有可唤醒信件的会话（不论 active / sleeping，docs/76 C2 §4.5），
 	// 之后每 OutboxRetryEvery 重试一次发件箱（临时失败的回投不必等下一次检查点或重启，与 SleepAfter 解耦）。
-	go func() {
+	workers.Go(func() {
 		_, _ = w.host.FlushOutbox(ctx)
 		_, _ = w.host.ScanMail(ctx)
 		w.host.OutboxLoop(ctx, host.OutboxRetryEvery)
-	}()
-	return cancel
+	})
+	return func() {
+		cancel()
+		workers.Wait()
+	}
 }
 
 // Ready 跑 ready 点位（构造器就绪后：如工作组补投会打开领导会话），返回各自的错误。
@@ -185,27 +191,33 @@ func ctxMiddleware(asm *component.Assembly) agent.ContextMiddleware {
 type ctxMW struct{ asm *component.Assembly }
 
 func (m ctxMW) Build(ctx context.Context, req *session.Request, kernel func(context.Context, *session.Request) (*session.Request, error)) (*session.Request, error) {
-	// 4.3 限制 1：系统提示词只来自定义和框架，中间件改 System 无效。
-	// 这里保存内核版 System，链跑完后还原。
-	sys := req.System
-	creq := component.ContextReq{Request: req, System: sys}
-	chain := m.asm.ContextChain(func(ctx context.Context, r component.ContextReq) (component.ContextResp, error) {
-		out, err := kernel(ctx, r.Request)
-		if err != nil {
-			return component.ContextResp{}, err
+	base, err := kernel(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if base == nil {
+		return nil, errors.New("context: 缺少基础请求")
+	}
+	working := *base
+	working.System = slices.Clone(base.System)
+	info := agent.RequestInfoFrom(ctx)
+	creq := component.ContextReq{SessionID: info.SessionID, Turn: info.Turn, Request: &working, System: slices.Clone(base.System)}
+	chain := m.asm.ContextChain(func(_ context.Context, current component.ContextReq) (component.ContextResp, error) {
+		if current.Request == nil {
+			return component.ContextResp{}, errors.New("context: 缺少渲染请求")
 		}
-		return component.ContextResp{Messages: out.Messages}, nil
+		return component.ContextResp{Messages: current.Request.Messages}, nil
 	})
 	resp, err := chain(ctx, creq)
 	if err != nil {
 		return nil, err
 	}
-	// 还原系统提示词（限制 1），只接受 Messages 的改动（限制 3）。
-	req.System = sys
+	result := *base
+	result.Messages = working.Messages
 	if resp.Messages != nil {
-		req.Messages = resp.Messages
+		result.Messages = resp.Messages
 	}
-	return req, nil
+	return &result, nil
 }
 
 // modelMiddleware 把 04 4.3 的 ModelCall 点位中间件适配成 agent.ModelCallMiddleware。
@@ -228,7 +240,9 @@ func (m modelMW) Call(ctx context.Context, req *session.Request,
 		}
 		return component.ModelCallResp{Reply: reply, Stop: stop}, nil
 	})
-	resp, err := chain(ctx, component.ModelCallReq{Request: req})
+	info := agent.RequestInfoFrom(ctx)
+	resp, err := chain(ctx, component.ModelCallReq{SessionID: info.SessionID, RequestID: info.RequestID,
+		Turn: info.Turn, Step: info.Step, Retried: info.Retried, Request: req})
 	if err != nil {
 		return session.AssistantItem{}, session.StopReason{}, err
 	}

@@ -3,6 +3,7 @@ package reqlog
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/Sevyn17/tenon/runtime/session"
@@ -137,5 +138,94 @@ func TestRebuildMismatchAfterHistoryChange(t *testing.T) {
 	r2.PrefixEnd = 99
 	if _, err := Rebuild(&r2, c.Context()); !errors.Is(err, ErrMismatch) {
 		t.Fatalf("区间越界应报不符: %v", err)
+	}
+}
+
+func TestLongHistoryRebuildStoredHash(test *testing.T) {
+	core, _ := fixture(test)
+	for range 50 {
+		if err := core.Record(txt("一段<文字>\n\x00"), nil); err != nil {
+			test.Fatal(err)
+		}
+	}
+	context := core.Context()
+	base, err := session.BuildRequest(context)
+	if err != nil {
+		test.Fatal(err)
+	}
+	record, err := Build("history", context, nil, base, base)
+	if err != nil {
+		test.Fatal(err)
+	}
+	const storedHash = "389061b348c1a13710cbbcbf5a74daef0d352268e76b33b62c7e89aad59fa209"
+	if record.FinalHash != storedHash {
+		test.Fatalf("历史请求哈希发生变化 %s", record.FinalHash)
+	}
+	if _, err := Rebuild(record, context); err != nil {
+		test.Fatal(err)
+	}
+	var expected int
+	for _, message := range base.Messages {
+		body, err := json.Marshal(message)
+		if err != nil {
+			test.Fatal(err)
+		}
+		expected += est(len(body))
+	}
+	if record.Composition.Parts["user"] != expected {
+		test.Fatalf("消息统计不符 %+v, 预期 %d", record.Composition, expected)
+	}
+	changed := base
+	changed.Messages = append([]session.Message(nil), base.Messages...)
+	changed.Messages[50].Content = txt("changed")
+	if _, err := Build("modified", context, nil, base, changed); !errors.Is(err, ErrShape) {
+		test.Fatalf("未识别末段改写 %v", err)
+	}
+	base.Messages[50].ToolCalls = []session.ToolCall{{Args: json.RawMessage(`{`)}}
+	if _, err := Build("invalid", context, nil, base, base); !errors.Is(err, ErrShape) {
+		test.Fatalf("共享的前缀也应拒绝无法编码的消息 %v", err)
+	}
+}
+
+func TestComposeMatchesMessageJSONSizes(test *testing.T) {
+	request := session.Request{Messages: []session.Message{
+		{Role: "user", Content: txt("摘要\n<&>\u2028")},
+		{Role: "assistant", ToolCalls: []session.ToolCall{{Args: json.RawMessage(`{`)}}},
+		{Role: "tool", Content: txt(strings.Repeat("工具结果", 2048))},
+		{Role: "assistant", Content: txt("好")},
+		{Role: "user", Content: txt("提示")},
+	}}
+	composition := Compose(request, 4, []string{"plugin"}, true)
+	total := 0
+	for index, key := range []string{"compaction_summary", "", "tool_result", "assistant", "inject:plugin"} {
+		if key == "" {
+			continue
+		}
+		body, err := json.Marshal(request.Messages[index])
+		if err != nil {
+			test.Fatal(err)
+		}
+		expected := est(len(body))
+		if composition.Parts[key] != expected {
+			test.Fatalf("%s 统计 %d, 预期 %d", key, composition.Parts[key], expected)
+		}
+		total += expected
+	}
+	if composition.Total != total {
+		test.Fatalf("总数 %d, 预期 %d", composition.Total, total)
+	}
+}
+
+func BenchmarkBuildLongHistory(bench *testing.B) {
+	text := strings.Repeat("x", 16<<10)
+	request := session.Request{Messages: make([]session.Message, 256)}
+	for index := range request.Messages {
+		request.Messages[index] = session.Message{Role: "user", Content: txt(text)}
+	}
+	bench.ReportAllocs()
+	for bench.Loop() {
+		if _, err := Build("history", session.Context{}, nil, request, request); err != nil {
+			bench.Fatal(err)
+		}
 	}
 }

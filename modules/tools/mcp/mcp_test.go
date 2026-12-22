@@ -49,8 +49,12 @@ func handle(m message) (any, *RPCError) {
 		case "env":
 			return map[string]any{"content": []any{map[string]any{"type": "text", "text": "secret=" + os.Getenv("FAKE_SECRET") + ";keep=" + os.Getenv("FAKE_KEEP") + ";extra=" + os.Getenv("FAKE_EXTRA")}}}, nil
 		case "slow":
-			time.Sleep(8 * time.Second)
-			return map[string]any{"content": []any{}}, nil
+			if path := os.Getenv("FAKE_SLOW_STARTED"); path != "" {
+				if err := os.WriteFile(path, nil, 0o600); err != nil {
+					return nil, &RPCError{Code: -32603, Message: err.Error()}
+				}
+			}
+			return nil, nil
 		}
 		return nil, &RPCError{Code: -32602, Message: "unknown tool"}
 	}
@@ -62,6 +66,9 @@ func reply(m message) []byte {
 		return nil
 	}
 	res, e := handle(m)
+	if res == nil && e == nil {
+		return nil
+	}
 	out := map[string]any{"jsonrpc": "2.0", "id": m.ID}
 	if e != nil {
 		out["error"] = e
@@ -103,22 +110,38 @@ func stdioServer(t *testing.T) Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Server{Name: "fake", Command: exe, Env: map[string]string{"FAKE_MCP": "1", "FAKE_EXTRA": "x"}, Timeout: 5} // 负载高时起进程 + 握手要时间（2 s 在全量并行时会超时）
+	return Server{Name: "fake", Command: exe, Env: map[string]string{"FAKE_MCP": "1", "FAKE_EXTRA": "x"}, Timeout: 30}
 }
 
-func callTool(t *testing.T, ts []*toolhub.Tool, name, args string) toolhub.Output {
-	t.Helper()
-	for _, tl := range ts {
-		if tl.Spec.Name == name {
-			out, err := tl.Call(context.Background(), &toolhub.Cx{}, json.RawMessage(args))
-			if err != nil {
-				t.Fatal(err)
-			}
-			return out
+func openStdio(test *testing.T, server Server) *Source {
+	test.Helper()
+	source := Open(test.Context(), Config{Server: []Server{server}})
+	test.Cleanup(source.Close)
+	if len(source.Warnings) != 0 || len(source.Clients) != 1 || source.Clients[0] == nil {
+		test.Fatalf("stdio 初始化失败：clients=%d warnings=%v", len(source.Clients), source.Warnings)
+	}
+	return source
+}
+
+func requireTool(test *testing.T, tools []*toolhub.Tool, name string) *toolhub.Tool {
+	test.Helper()
+	for _, tool := range tools {
+		if tool != nil && tool.Spec.Name == name && tool.Call != nil {
+			return tool
 		}
 	}
-	t.Fatalf("没有工具 %s", name)
-	return toolhub.Output{}
+	test.Fatalf("没有可调用的工具 %s", name)
+	return nil
+}
+
+func callTool(test *testing.T, tools []*toolhub.Tool, name, args string) toolhub.Output {
+	test.Helper()
+	tool := requireTool(test, tools, name)
+	output, err := tool.Call(test.Context(), &toolhub.Cx{}, json.RawMessage(args))
+	if err != nil {
+		test.Fatal(err)
+	}
+	return output
 }
 
 func text(o toolhub.Output) string {
@@ -154,39 +177,67 @@ func checkSource(t *testing.T, s *Source) {
 func TestStdio(t *testing.T) {
 	t.Setenv("FAKE_SECRET", "hunter22")
 	t.Setenv("FAKE_KEEP", "ok")
-	s := Open(context.Background(), Config{Server: []Server{stdioServer(t)}})
-	defer s.Close()
-	checkSource(t, s)
+	source := openStdio(t, stdioServer(t))
+	checkSource(t, source)
 	// 环境去密钥，保留普通变量，合并配置 env
-	if got := text(callTool(t, s.Tools, "mcp__fake__env", `{}`)); got != "secret=;keep=ok;extra=x" {
+	if got := text(callTool(t, source.Tools, "mcp__fake__env", `{}`)); got != "secret=;keep=ok;extra=x" {
 		t.Fatal(got)
 	}
-	// 超时
-	if o := callTool(t, s.Tools, "mcp__fake__slow", `{}`); o.Status != session.ToolError || !strings.Contains(text(o), "超时") {
-		t.Fatal(text(o))
-	}
 	// 进程死掉 → 下次调用重连
-	_ = callTool(t, s.Tools, "mcp__fake__echo", `{"exit":1}`)
-	if o := callTool(t, s.Tools, "mcp__fake__echo", `{"b":2}`); o.Status != session.ToolOK {
-		t.Fatal("重连失败：" + text(o))
+	if output := callTool(t, source.Tools, "mcp__fake__echo", `{"exit":1}`); output.Status != session.ToolError || !strings.Contains(text(output), "结果未知") {
+		t.Fatalf("断线未按结果未知处理：%q", text(output))
+	}
+	if output := callTool(t, source.Tools, "mcp__fake__echo", `{"b":2}`); output.Status != session.ToolOK || !strings.Contains(text(output), `echo:{"b":2}`) {
+		t.Fatal("重连失败：" + text(output))
+	}
+	source.Clients[0].Server.Timeout = 1
+	if output := callTool(t, source.Tools, "mcp__fake__slow", `{}`); output.Status != session.ToolError || !strings.Contains(text(output), "超时（1s）") {
+		t.Fatal(text(output))
 	}
 }
 
-func TestCancel(t *testing.T) {
-	s := Open(context.Background(), Config{Server: []Server{stdioServer(t)}})
-	defer s.Close()
-	ctx, cancel := context.WithCancel(context.Background())
-	go func() { time.Sleep(200 * time.Millisecond); cancel() }()
-	var slow *toolhub.Tool
-	for _, tl := range s.Tools {
-		if tl.Spec.Name == "mcp__fake__slow" {
-			slow = tl
+func TestCancel(test *testing.T) {
+	started := filepath.Join(test.TempDir(), "slow-started")
+	server := stdioServer(test)
+	server.Env["FAKE_SLOW_STARTED"] = started
+	source := openStdio(test, server)
+	slow := requireTool(test, source.Tools, "mcp__fake__slow")
+	ctx, cancel := context.WithCancel(test.Context())
+	defer cancel()
+	type result struct {
+		output toolhub.Output
+		err    error
+	}
+	finished := make(chan result, 1)
+	go func() {
+		output, err := slow.Call(ctx, &toolhub.Cx{}, json.RawMessage(`{}`))
+		finished <- result{output, err}
+	}()
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	deadline := time.After(server.timeout())
+	for {
+		if _, err := os.Stat(started); err == nil {
+			break
+		} else if !os.IsNotExist(err) {
+			test.Fatal(err)
+		}
+		select {
+		case early := <-finished:
+			test.Fatalf("取消前调用已返回：%v %q %v", early.output.Status, text(early.output), early.err)
+		case <-deadline:
+			test.Fatal("模拟服务未收到慢调用")
+		case <-poll.C:
 		}
 	}
-	start := time.Now()
-	out, _ := slow.Call(ctx, &toolhub.Cx{}, json.RawMessage(`{}`))
-	if out.Status != session.ToolTurnCancelled || time.Since(start) > time.Second {
-		t.Fatalf("%v %v", out.Status, time.Since(start))
+	cancel()
+	select {
+	case final := <-finished:
+		if final.err != nil || final.output.Status != session.ToolTurnCancelled {
+			test.Fatalf("取消结果：%v %q %v", final.output.Status, text(final.output), final.err)
+		}
+	case <-time.After(time.Second):
+		test.Fatal("发出取消后一秒内未返回")
 	}
 }
 
@@ -268,9 +319,8 @@ func TestCallNotResentAfterDisconnect(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "calls.log")
 	sv := stdioServer(t)
 	sv.Env["FAKE_LOG"] = log
-	s := Open(context.Background(), Config{Server: []Server{sv}})
-	defer s.Close()
-	o := callTool(t, s.Tools, "mcp__fake__echo", `{"exit":1}`)
+	source := openStdio(t, sv)
+	o := callTool(t, source.Tools, "mcp__fake__echo", `{"exit":1}`)
 	if o.Status != session.ToolError || !strings.Contains(text(o), "结果未知") {
 		t.Fatalf("断线应报结果未知: %q", text(o))
 	}
@@ -278,7 +328,7 @@ func TestCallNotResentAfterDisconnect(t *testing.T) {
 	if n := strings.Count(string(b), "exit"); n != 1 {
 		t.Fatalf("服务端执行了 %d 次，应只 1 次（不重发）", n)
 	}
-	if o := callTool(t, s.Tools, "mcp__fake__echo", `{"b":2}`); o.Status != session.ToolOK {
-		t.Fatalf("下一次调用应重连成功: %q", text(o))
+	if output := callTool(t, source.Tools, "mcp__fake__echo", `{"b":2}`); output.Status != session.ToolOK {
+		t.Fatalf("下一次调用应重连成功: %q", text(output))
 	}
 }

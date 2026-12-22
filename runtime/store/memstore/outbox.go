@@ -38,7 +38,9 @@ func (s *Store) ClaimOutbox(ctx context.Context, holder string, lease time.Durat
 		o := &s.outbox[i]
 		o.claimedBy, o.claimUntil = holder, now+lease.Milliseconds()
 		o.Attempts++
-		out = append(out, o.OutboxItem)
+		item := o.OutboxItem
+		item.Envelope = cloneRaw(item.Envelope)
+		out = append(out, item)
 	}
 	return out, nil
 }
@@ -91,6 +93,9 @@ func (s *Store) Outbox(ctx context.Context, limit int) ([]store.OutboxItem, erro
 	})
 	if limit > 0 && len(out) > limit {
 		out = out[:limit]
+	}
+	for index := range out {
+		out[index].Envelope = cloneRaw(out[index].Envelope)
 	}
 	return out, nil
 }

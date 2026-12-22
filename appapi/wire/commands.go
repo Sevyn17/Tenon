@@ -28,10 +28,11 @@ const (
 
 // conflict 的 details.reason。
 const (
-	ConflictExists   = "exists"
-	ConflictAnswered = "answered"
-	ConflictStale    = "stale"
-	ConflictLeased   = "leased"
+	ConflictExists        = "exists"
+	ConflictAnswered      = "answered"
+	ConflictStale         = "stale"
+	ConflictLeased        = "leased"
+	ConflictRewindUnknown = "rewind_unknown"
 )
 
 // —— 命令参数与结果（10.4）——
@@ -183,9 +184,10 @@ type CreateArgs struct {
 
 // SubscribeArgs session.subscribe：订阅某会话的事件（可含子会话）。
 type SubscribeArgs struct {
-	Session  string `json:"session"`
-	After    *int64 `json:"after,omitempty"`
-	Children bool   `json:"children,omitempty"`
+	Session        string `json:"session"`
+	After          *int64 `json:"after,omitempty"`
+	Children       bool   `json:"children,omitempty"`
+	SubscriptionID string `json:"subscription_id,omitempty"`
 }
 
 // EntriesArgs session.entries：按区间或尾部条数取会话条目。

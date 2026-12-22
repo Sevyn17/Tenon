@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/Sevyn17/tenon/runtime/agent"
@@ -22,17 +24,35 @@ import (
 // enqueue 外部命令入口：Cancel / Confirm 立即生效；其余排队。
 func (a *actor) enqueue(c Command) error {
 	select {
+	case <-a.stop:
+		return ErrClosed
 	case <-a.exit:
 		return ErrClosed
 	default:
 	}
 	switch c.Kind {
-	case Cancel:
-		a.mu.Lock()
-		if a.cancel != nil {
-			a.cancel()
+	case "barrier":
+		select {
+		case a.in <- c:
+			return nil
+		case <-a.stop:
+			return ErrClosed
+		case <-a.exit:
+			return ErrClosed
 		}
-		a.mu.Unlock()
+	case Cancel:
+		if c.ItemID != "" {
+			if !a.cancelInput(c.ItemID) {
+				reply(c, nil)
+				return nil
+			}
+		} else {
+			a.mu.Lock()
+			if a.cancel != nil {
+				a.cancel()
+			}
+			a.mu.Unlock()
+		}
 		// 内核只取消本会话并发「会话已取消」事件；连带取消（子会话等）由产品订阅事件处理（docs/89 §会话关系）。
 		a.h.publish(a.id, EventCancelled, nil)
 		reply(c, nil)
@@ -61,6 +81,10 @@ func (a *actor) enqueue(c Command) error {
 		}
 		return nil
 	case Send, Note:
+		if !a.h.enter() {
+			return ErrClosed
+		}
+		defer a.h.workers.Done()
 		if c.ItemID == "" {
 			c.ItemID = NewItemID()
 		}
@@ -120,10 +144,16 @@ func (a *actor) run() {
 		}
 		a.once.Do(func() { close(a.exit) })
 	}()
+	select {
+	case <-a.stop:
+		a.exitErr = ErrClosed
+		return
+	default:
+	}
 	ctx := context.Background()
 	// 打开时有未完成回合：先续跑（WaitingModel 原样重发，WaitingTools 按原 id 续答）。
 	if a.ag.Pending() {
-		end, err := a.turn(ctx, true, func(tctx context.Context) (session.EndReason, error) { return a.ag.Recover(tctx) })
+		end, err := a.turn(ctx, a.prepareTurn(ctx), true, func(tctx context.Context) (session.EndReason, error) { return a.ag.Recover(tctx) })
 		if err == nil {
 			err = turnErr(end)
 		}
@@ -146,6 +176,12 @@ func (a *actor) run() {
 		}
 		var c Command
 		select {
+		case <-a.stop:
+			if timer != nil {
+				timer.Stop()
+			}
+			a.exitErr = ErrClosed
+			return
 		case c = <-a.in:
 			if timer != nil {
 				timer.Stop()
@@ -234,7 +270,7 @@ func (h *Host) ScanOnce(ctx context.Context) (int, error) {
 		}
 		woke := 0
 		for _, id := range ids {
-			if _, err := h.Open(ctx, id); err == nil {
+			if _, err := h.OpenExisting(ctx, id); err == nil {
 				woke++
 			}
 		}
@@ -250,7 +286,7 @@ func (h *Host) ScanOnce(ctx context.Context) (int, error) {
 		if err != nil || !wakeable(items) {
 			continue // 已关闭 / 被删 / 没有要处理的信件（只有背景信件不唤醒）：跳过
 		}
-		if _, err := h.Open(ctx, id); err != nil {
+		if _, err := h.OpenExisting(ctx, id); err != nil {
 			continue // 已被别的节点接管或已关闭：跳过
 		}
 		woke++
@@ -292,14 +328,7 @@ func (h *Host) Suspend(ctx context.Context, id, reason string) error {
 	if err := hd.a.enqueue(c); err != nil {
 		return err
 	}
-	select {
-	case err := <-c.done:
-		return err
-	case <-hd.a.exit:
-		return ErrClosed
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return awaitCommandContext(ctx, c.done, hd.a.exit)
 }
 
 // resumeSuspendedOnly 标记 Host.Resume 发出的 Resume 命令：只解除挂起，不续跑中断的回合。
@@ -317,29 +346,34 @@ func (h *Host) Resume(ctx context.Context, id string) error {
 	if err := hd.a.enqueue(c); err != nil {
 		return err
 	}
-	select {
-	case err := <-c.done:
-		return err
-	case <-hd.a.exit:
-		return ErrClosed
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return awaitCommandContext(ctx, c.done, hd.a.exit)
 }
 
-// suspend 在 actor 里执行挂起（见 Host.Suspend）。
-func (a *actor) suspend(ctx context.Context, reason string) error {
-	if err := a.h.DB.SetSessionStatus(ctx, a.id, store.StatusActive, store.StatusSuspended, a.epoch); err != nil {
-		return err
+func (a *actor) changeSuspension(ctx context.Context, suspend bool, reason string) (bool, error) {
+	from, to, run := store.StatusSuspended, store.StatusActive, "idle"
+	var value any
+	if suspend {
+		from, to, run, value = store.StatusActive, store.StatusSuspended, "suspended", reason
 	}
-	if err := a.ag.Core.SetExt("rt.suspended", reason); err != nil {
-		return err
+	candidate, err := a.ag.Core.IdleCandidate()
+	if err != nil {
+		return false, err
 	}
-	if err := a.ag.CommitRun(ctx, "suspended"); err != nil {
-		return err
+	if err := candidate.SetExt("rt.suspended", value); err != nil {
+		return false, err
 	}
-	a.h.publish(a.id, "session.suspended", map[string]any{"reason": reason})
-	return nil
+	err = a.ag.CommitIdle(ctx, candidate, run, a.withSessionUpdate(func(ctx context.Context, view store.Store) error {
+		return view.SetSessionStatus(ctx, a.id, from, to, a.epoch)
+	}))
+	if err != nil {
+		return !errors.Is(err, store.ErrStateMismatch), err
+	}
+	if suspend {
+		a.h.publish(a.id, "session.suspended", map[string]any{"reason": reason})
+	} else {
+		a.h.publish(a.id, "session.resumed", nil)
+	}
+	return false, nil
 }
 
 // idle 主循环只处理 Idle（H6）。返回 true 表示 actor 退出。
@@ -350,16 +384,10 @@ func (a *actor) idle(ctx context.Context, c Command) (bool, error) {
 		return false, nil // 已落 inbox，由 drainInbox 处理
 	case Resume:
 		// 预算挂起 → 恢复（02 2.2）：不重开回合，回到活跃并交给主循环处理信箱。
-		if st, serr := a.h.DB.SessionStatus(ctx, a.id); serr == nil && st == store.StatusSuspended {
-			if err := a.h.DB.SetSessionStatus(ctx, a.id, store.StatusSuspended, store.StatusActive, a.epoch); err != nil {
-				return false, err
-			}
-			_ = core.SetExt("rt.suspended", nil)
-			if err := a.ag.CommitRun(ctx, "idle"); err != nil {
-				return false, err
-			}
-			a.h.publish(a.id, "session.resumed", nil)
-			return false, nil
+		if st, serr := a.h.DB.SessionStatus(ctx, a.id); serr != nil {
+			return false, serr
+		} else if st == store.StatusSuspended {
+			return a.changeSuspension(ctx, false, "")
 		}
 		if c.Text == resumeSuspendedOnly { // Host.Resume：只解除挂起，没挂起就什么都不做
 			return false, nil
@@ -368,7 +396,7 @@ func (a *actor) idle(ctx context.Context, c Command) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		end, terr := a.turn(ctx, false, func(tctx context.Context) (session.EndReason, error) { return a.ag.Drive(tctx, need) })
+		end, terr := a.turn(ctx, a.prepareTurn(ctx), false, func(tctx context.Context) (session.EndReason, error) { return a.ag.Drive(tctx, need) })
 		if terr == nil {
 			terr = turnErr(end)
 		}
@@ -381,52 +409,16 @@ func (a *actor) idle(ctx context.Context, c Command) (bool, error) {
 		return false, nil
 	case Steer:
 		return false, session.ErrNotWaiting
-	case Record:
-		if err := core.Record(text(c.Text), meta(c)); err != nil {
-			return false, err
-		}
-		return false, a.ag.Commit(ctx)
-	case SetExt:
-		if err := extCAS(core, c); err != nil {
-			return false, err
-		}
-		if err := core.SetExt(c.Key, c.Value); err != nil {
-			return false, err
-		}
-		return false, markCommitted(c, a.ag.Commit(ctx))
-	case SetConfig:
-		if _, err := core.SetConfig(session.ConfigPatch{MaxSteps: c.MaxSteps, Model: c.Model, Reasoning: c.Reasoning}); err != nil {
-			return false, err
-		}
-		return false, markCommitted(c, a.ag.Commit(ctx))
-	case SetWorkdir:
-		return false, a.setWorkdir(ctx, c.Text)
-	case Compact:
-		if err := a.checkCursor(ctx, c.IfCursor); err != nil {
-			return false, err
-		}
-		if err := core.Compact(text(c.Text), c.Upto, map[string]any{"source": "user"}); err != nil {
-			return false, err
-		}
-		return false, a.ag.Commit(ctx)
+	case Record, SetExt, SetConfig, SetWorkdir, Compact:
+		return a.writeIdle(ctx, c)
 	case Rewind:
 		if err := a.checkCursor(ctx, c.IfCursor); err != nil {
 			return false, err
 		}
 		truncated, err := a.rewind(ctx, &c)
-		if err != nil {
-			return false, err
-		}
-		if !truncated { // 目标回合已不存在：什么都不截（重发同一 to_turn 无害）
-			return false, nil
-		}
-		// Rewind 作废回退点之后签发的 corr（11 11.2、09 9.6）。
-		voided, _ := a.h.DB.VoidCorrAfter(ctx, a.id, c.To)
-		// 只发事件：会话关系归产品，连带处理（如取消子会话）由产品订阅它来做（Mortise docs/89 K6）。
-		a.h.publish(a.id, EventRewound, map[string]any{"to": c.To, "corr_voided": voided})
-		return false, nil
+		return truncated && err != nil, err
 	case Suspend:
-		return false, a.suspend(ctx, c.Text)
+		return a.changeSuspension(ctx, true, c.Text)
 	case Drain:
 		_ = core.SetExt("rt.drained", true) // 区分正常退出与崩溃（D1）
 		return true, a.ag.Commit(ctx)
@@ -453,6 +445,11 @@ func (a *actor) drainInbox(ctx context.Context) (stop bool, err error) {
 		}
 	}()
 	for {
+		select {
+		case <-a.stop:
+			return true, ErrClosed
+		default:
+		}
 		a.mu.Lock()
 		a.claimed = nil // 守卫拒绝 / 只记录的批次 continue 时也要清掉上一批的认领（M12 协议T20）
 		a.mu.Unlock()
@@ -462,8 +459,10 @@ func (a *actor) drainInbox(ctx context.Context) (stop bool, err error) {
 		}
 		// 预算挂起：信箱保留、不开新回合（02 2.2：补足预算或显式 Resume 后从检查点继续）。
 		// 每轮都查：回合间处理的 Suspend 要在下一批之前生效。
-		if st, err := a.h.DB.SessionStatus(ctx, a.id); err == nil && st == store.StatusSuspended {
-			return false, nil
+		if status, err := a.h.DB.SessionStatus(ctx, a.id); err != nil {
+			return false, err
+		} else if status == store.StatusSuspended {
+			return false, a.rejectSuspendedInputs(ctx)
 		}
 		items, err := a.h.DB.Inbox(ctx, a.id)
 		if err != nil {
@@ -501,6 +500,7 @@ func (a *actor) drainInbox(ctx context.Context) (stop bool, err error) {
 			}
 			a.h.publishQueue(a.id)
 		}
+		turnCtx := a.prepareTurn(ctx)
 		a.processing = inboxSet(consume) // 本条正在被本回合消费：回合中插入不得重复取它
 		a.turnQueued = turnStart         // 回合开始时已在信箱、但不属于本回合的项：中途插入跳过
 		for _, id := range consume {     // 本回合消费的项不算「早先排队」——它们就是本条消息
@@ -538,33 +538,52 @@ func (a *actor) drainInbox(ctx context.Context) (stop bool, err error) {
 			}
 			switch d {
 			case Deny:
+				a.clearTurn()
 				reason := "denied"
+				denied := ErrNotAllowed
 				if err != nil {
 					reason = err.Error()
+					denied = fmt.Errorf("%w: %w", ErrNotAllowed, err)
 				}
 				// inputs / reason 供 protocol 2 的 turn.rejected：被拒的是哪些输入、为什么。
-				a.h.publish(a.id, "turn_denied", map[string]any{"unconsumed": content, "inputs": consume, "reason": reason})
 				if err := a.ag.Commit(ctx, consume...); err != nil {
 					return false, err
 				}
+				a.finishPendingInputs(consume, denied)
+				a.h.publish(a.id, "turn_denied", map[string]any{"unconsumed": content, "inputs": consume, "reason": reason})
 				a.processing = nil
 				a.turnQueued = nil
 				continue
 			case RecordOnly:
+				a.clearTurn()
 				if err := a.ag.Core.Record(content, m); err != nil {
 					return false, err
 				}
 				if err := a.ag.Commit(ctx, consume...); err != nil {
 					return false, err
 				}
+				a.finishPendingInputs(consume, nil)
 				a.processing = nil
 				a.turnQueued = nil
 				continue
 			}
 			content = nc
 		}
+		cancelled := a.cancelledInputs(consume)
+		if turnCtx.Err() != nil {
+			cancelled = consume
+		}
+		if len(cancelled) != 0 {
+			a.clearTurn()
+			if err := a.ag.Commit(ctx, cancelled...); err != nil {
+				return false, err
+			}
+			a.finishPendingInputs(cancelled, context.Canceled)
+			a.processing, a.turnQueued = nil, nil
+			continue
+		}
 		a.turnInputs = consume // 守卫放行后才记：被拒的输入不开回合
-		end, terr := a.turn(ctx, false, func(tctx context.Context) (session.EndReason, error) {
+		end, terr := a.turn(ctx, turnCtx, false, func(tctx context.Context) (session.EndReason, error) {
 			return a.ag.SendContent(tctx, content, m, consume)
 		})
 		if terr == nil {
@@ -668,21 +687,24 @@ func inboxSet(ids []string) map[string]bool {
 
 // turn 跑一个回合：可取消的 ctx、turn span、after_turn、回合中排队的 Idle 命令在回合后处理。
 // turn 跑一轮（含 Turn 中间件链）。resumed 表示这一轮是否是恢复后续跑。
-func (a *actor) turn(ctx context.Context, resumed bool, f func(context.Context) (session.EndReason, error)) (session.EndReason, error) {
-	// 先登记取消函数再排并发槽位：排队期间到达的 Cancel 要能取消这一轮（02 2.4）。
+func (a *actor) turn(ctx, tctx context.Context, resumed bool, f func(context.Context) (session.EndReason, error)) (end session.EndReason, err error) {
 	a.steered = nil
 	a.midInserted = nil
 	a.turnOpen = false // 上一轮（如 restart 重跑失败）留下的标记不带进这一轮
 	a.failErr = nil    // 新的一轮：上一轮的失败不再交给 Wait
-	tctx, cancel := context.WithCancel(ctx)
 	a.mu.Lock()
-	a.cancel, a.inTurn, a.ending = cancel, true, false
+	a.inTurn, a.ending = true, false
+	select {
+	case <-a.stop:
+		a.cancel()
+	default:
+	}
 	a.mu.Unlock()
+	a.bindInputs(a.turnInputs)
 	defer func() {
-		cancel()
-		a.mu.Lock()
-		a.cancel, a.inTurn, a.ending = nil, false, false
-		a.mu.Unlock()
+		a.finishInputs(end, err)
+		a.turnInputs = nil
+		a.clearTurn()
 	}()
 	release, err := a.acquireSlot(tctx)
 	if err != nil {
@@ -703,10 +725,9 @@ func (a *actor) turn(ctx context.Context, resumed bool, f func(context.Context) 
 	a.ag.TurnSpanID = sp.ID()
 	defer func() { a.ag.TurnSpanID = "" }()
 	// turn / inputs 供 protocol 2 的 turn.started：回合号与吃进的输入的 client_id。
-	a.h.publish(a.id, "turn_start", map[string]any{"turn": a.ag.Core.TurnNumber(), "inputs": a.turnInputs})
+	a.h.publish(a.id, "turn_start", map[string]any{"turn": a.ag.Core.TurnNumber(), "inputs": slices.Clone(a.turnInputs)})
 	a.turnOpen = true
-	a.turnInputs = nil
-	end, err := a.turnWithMiddleware(tctx, resumed, f)
+	end, err = a.turnWithMiddleware(tctx, resumed, f)
 	if err != nil {
 		sp.Set("error", err.Error()).End("error")
 		return end, err
@@ -809,7 +830,7 @@ func (a *actor) turnWithMiddleware(ctx context.Context, resumed bool, f func(con
 		return component.TurnResp{End: raw}, nil
 	}
 	req := component.TurnReq{SessionID: a.id, Turn: a.ag.Core.TurnNumber(),
-		Resumed: resumed, Inputs: a.turnInputs}
+		Resumed: resumed, Inputs: slices.Clone(a.turnInputs)}
 	resp, err := a.h.TurnChain(kernel)(ctx, req)
 	if err != nil {
 		return session.EndReason{}, err
@@ -1101,6 +1122,9 @@ func (a *actor) insertFrom(ctx context.Context, items []store.InboxItem) error {
 		}
 		content = nc
 	}
+	if len(a.cancelledInputs(ids)) != 0 {
+		return nil
+	}
 	m := envelopeMeta(env, untrusted)
 	applyBatchSource(m, env, batch)
 	m[session.MetaClientIDs] = ids
@@ -1125,6 +1149,7 @@ func (a *actor) insertFrom(ctx context.Context, items []store.InboxItem) error {
 		return err
 	}
 	a.ag.Consume(ids...)
+	a.bindInputs(ids)
 	if a.midInserted == nil {
 		a.midInserted = make(map[string]bool, len(ids))
 	}
@@ -1174,15 +1199,16 @@ func (a *actor) checkCursor(ctx context.Context, want *int64) error {
 // ErrBadRewind 拒绝；这时从 0 重读整份日志再回退，提交后按新的压缩点重新开窗。
 // 按下标回退到窗口内的非回合起点也会白读一次全长才报错（产品只暴露 to_turn，不经过这里）。
 func (a *actor) rewind(ctx context.Context, c *Command) (bool, error) {
+	previous := a.ag.Core
 	truncated, err := a.rewindHere(ctx, c)
-	if err != nil && a.ag.Core.Snapshot().Base > 0 && errors.Is(err, session.ErrBadRewind) {
+	if !truncated && previous.Context().Base > 0 && errors.Is(err, session.ErrBadRewind) {
 		if lerr := a.ag.LoadFull(ctx); lerr != nil {
 			return false, lerr
 		}
 		truncated, err = a.rewindHere(ctx, c)
-		if rerr := a.ag.Rewindow(); rerr != nil && err == nil {
-			err = rerr // 回退已提交，只是没能收窄窗口
-		}
+	}
+	if !truncated || err != nil {
+		a.ag.Core = previous
 	}
 	return truncated, err
 }
@@ -1203,10 +1229,23 @@ func (a *actor) rewindHere(ctx context.Context, c *Command) (bool, error) {
 	if c.To == core.Snapshot().Header.LogLen { // 目标回合已不存在：什么都不截（重发同一 to_turn 无害）
 		return false, nil
 	}
-	if err := core.Rewind(c.To); err != nil {
+	candidate, err := core.IdleCandidate()
+	if err != nil {
 		return false, err
 	}
-	return true, a.ag.Commit(ctx)
+	if err := candidate.Rewind(c.To); err != nil {
+		return false, err
+	}
+	var voided int
+	err = a.ag.CommitIdle(ctx, candidate, "", func(commitCtx context.Context, checkpoint store.Checkpoint) error {
+		count, commitErr := a.commitRewind(commitCtx, checkpoint, core.Snapshot(), c.IfCursor)
+		voided = count
+		return commitErr
+	})
+	if err == nil {
+		a.h.publish(a.id, EventRewound, map[string]any{"to": c.To, "corr_voided": voided})
+	}
+	return true, err
 }
 
 // turnStart 回合 turn 的起点下标（该回合首条 User 条目）：rewind {to_turn} 截到这里。
@@ -1227,8 +1266,10 @@ func turnStart(core *session.Core, turn uint32) (int, error) {
 	return s.Header.LogLen, nil
 }
 
-// extCAS SetExt 条件写的比较（在 actor 协程里调用，与写入之间没有别的写者）。c.CAS=false 恒通过。
 func extCAS(core *session.Core, c Command) error {
+	if c.Key == ExtForkRequest {
+		return fmt.Errorf("%w: %s", ErrNotAllowed, c.Key)
+	}
 	if !c.CAS {
 		return nil
 	}
@@ -1255,43 +1296,85 @@ func canonJSON(v any) (string, error) {
 	return string(b), err
 }
 
-// markCommitted 空闲下 SetExt / SetConfig 提交成功时置 c.Committed（调用方要知道变化是否已落库）。
-func markCommitted(c Command, err error) error {
-	if err == nil && c.Committed != nil {
-		*c.Committed = true
+func (a *actor) writeIdle(ctx context.Context, command Command) (bool, error) {
+	candidate, err := a.ag.Core.IdleCandidate()
+	if err != nil {
+		return false, err
 	}
-	return err
+	var commit func(context.Context, store.Checkpoint) error
+	switch command.Kind {
+	case Record:
+		err = candidate.Record(text(command.Text), meta(command))
+	case SetExt:
+		if err = extCAS(candidate, command); err == nil {
+			err = candidate.SetExt(command.Key, command.Value)
+		}
+	case SetConfig:
+		_, err = candidate.SetConfig(session.ConfigPatch{MaxSteps: command.MaxSteps, Model: command.Model, Reasoning: command.Reasoning})
+	case Compact:
+		if err = a.checkCursor(ctx, command.IfCursor); err == nil {
+			metadata := make(map[string]any, len(command.CompactMeta)+1)
+			maps.Copy(metadata, command.CompactMeta)
+			metadata[session.MetaSource] = "user"
+			err = candidate.Compact(text(command.Text), command.Upto, metadata)
+		}
+	case SetWorkdir:
+		err = a.prepareWorkdir(candidate, command.Text)
+		commit = a.withSessionUpdate(func(ctx context.Context, view store.Store) error {
+			metadata, ok := view.(store.SessionMetaStore)
+			if !ok {
+				return errors.New("host: 存储事务不支持修改工作目录")
+			}
+			return metadata.SetWorkdir(ctx, a.id, command.Text)
+		})
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := a.ag.CommitIdle(ctx, candidate, "", commit); err != nil {
+		return true, err
+	}
+	if command.Kind == SetWorkdir {
+		a.ag.Ctx.SetWorkdir(command.Text)
+	}
+	if command.Committed != nil && (command.Kind == SetExt || command.Kind == SetConfig) {
+		*command.Committed = true
+	}
+	return false, nil
 }
 
-// setWorkdir 空闲时改会话工作目录（Mortise docs/89 §3.3）：先改会话行，再记一条系统条目「工作目录已改为 X」。
-// 存储不支持 SessionMetaStore 时返回错误，什么也不改。
-func (a *actor) setWorkdir(ctx context.Context, dir string) error {
-	ms, ok := a.h.DB.(store.SessionMetaStore)
-	if !ok {
-		return fmt.Errorf("host: 存储不支持修改工作目录")
+func (a *actor) withSessionUpdate(update func(context.Context, store.Store) error) func(context.Context, store.Checkpoint) error {
+	return func(ctx context.Context, checkpoint store.Checkpoint) error {
+		database, ok := a.ag.Store.(transactionStore)
+		if !ok {
+			return errors.New("host: 存储不支持原子会话更新")
+		}
+		return database.Tx(ctx, func(view store.Store) error {
+			if err := update(ctx, view); err != nil {
+				return err
+			}
+			return view.Commit(ctx, checkpoint)
+		})
 	}
-	if err := ms.SetWorkdir(ctx, a.id, dir); err != nil {
-		return err
-	}
-	// 组件下一次调用起按新目录执行；系统块（AGENTS.md、提示里的工作目录）按新目录重算，下一回合生效。
-	a.ag.Ctx.SetWorkdir(dir)
-	if a.ag.RefreshSystem != nil {
-		sys, err := a.ag.RefreshSystem()
+}
+
+func (a *actor) prepareWorkdir(candidate *session.Core, dir string) error {
+	if a.ag.SystemForWorkdir != nil {
+		sys, err := a.ag.SystemForWorkdir(dir)
 		if err != nil {
 			return err
 		}
-		if _, err := a.ag.Core.SetConfig(session.ConfigPatch{System: &sys}); err != nil {
+		if _, err := candidate.SetConfig(session.ConfigPatch{System: &sys}); err != nil {
 			return err
 		}
+	} else if a.ag.RefreshSystem != nil {
+		return errors.New("host: 自定义系统提示需要 SystemForWorkdir 才能安全切换目录")
 	}
 	msg := "工作目录已改为 " + dir
 	if dir == "" {
 		msg = "工作目录已清除"
 	}
-	if err := a.ag.Core.Record(text(msg), map[string]any{session.MetaSource: "system"}); err != nil {
-		return err
-	}
-	return a.ag.Commit(ctx)
+	return candidate.Record(text(msg), map[string]any{session.MetaSource: "system"})
 }
 
 // lastTurn 最后一条条目所属的回合号（回合结束时就是刚结束的回合）。

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -44,6 +45,7 @@ func (s *Store) Open(ctx context.Context, tenant, owner, name string, spec store
 		return nil, err
 	}
 	defer s.mu.Unlock()
+	spec.Indexes = slices.Clone(spec.Indexes)
 	id := collKey(tenant, owner, name)
 	if old, ok := s.collSpecs[id]; ok {
 		if !store.SameSpec(old, spec) {
@@ -74,6 +76,7 @@ func (s *Store) BindCollection(ctx context.Context, tenant, owner, name string, 
 		return nil, err
 	}
 	defer s.mu.Unlock()
+	spec.Indexes = slices.Clone(spec.Indexes)
 	id := collKey(tenant, owner, name)
 	if s.collDocs[id] == nil {
 		s.collDocs[id] = map[string]*collDoc{}

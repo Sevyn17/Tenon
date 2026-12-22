@@ -146,8 +146,7 @@ func TestApprovalDoubleFailureCleansHumanWait(t *testing.T) {
 	}
 }
 
-// AcquireLease在 actor已注册后失败：经 Get分发的 Handle不得永久卡在 Wait。
-func TestAcquireLeaseFailureClosesDistributedHandle(t *testing.T) {
+func TestAcquireLeaseFailureDoesNotPublishHandle(t *testing.T) {
 	h, db := newHumanRig(t, &scriptedModel{})
 	entered := make(chan struct{})
 	release := make(chan struct{})
@@ -170,36 +169,15 @@ func TestAcquireLeaseFailureClosesDistributedHandle(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("打开没有进入 AcquireLease")
 	}
-	hd, ok := h.Get("s1")
-	if !ok {
-		t.Fatal("AcquireLease阻塞期间应能取得已注册 Handle")
-	}
-	waitDone := make(chan error, 1)
-	go func() { waitDone <- hd.Wait() }()
-	deadline := time.Now().Add(5 * time.Second)
-	for len(hd.a.in) == 0 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if len(hd.a.in) == 0 {
-		unblock()
-		<-openDone
-		hd.a.once.Do(func() { close(hd.a.exit) })
-		t.Fatal("Wait没有进入 actor队列")
+	if _, ok := h.Get("s1"); ok {
+		t.Fatal("租约获得前不应发布 Handle")
 	}
 	unblock()
 	if err := <-openDone; !errors.Is(err, leaseErr) {
 		t.Fatalf("Open错误=%v，期望 %v", err, leaseErr)
 	}
-	select {
-	case err := <-waitDone:
-		if !errors.Is(err, ErrClosed) {
-			t.Fatalf("Wait应返回 ErrClosed，实际 %v", err)
-		}
-	case <-time.After(time.Second):
-		//让失败实现下的测试自身也能收尾，不留下永久阻塞的 goroutine。
-		hd.a.once.Do(func() { close(hd.a.exit) })
-		<-waitDone
-		t.Fatal("AcquireLease失败后 Wait永久阻塞")
+	if _, ok := h.Get("s1"); ok {
+		t.Fatal("租约失败后不应残留 Handle")
 	}
 }
 

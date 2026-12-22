@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Sevyn17/tenon/runtime/agent"
+	"github.com/Sevyn17/tenon/runtime/callctx"
 	"github.com/Sevyn17/tenon/runtime/session"
 	"github.com/Sevyn17/tenon/runtime/store"
 	"github.com/Sevyn17/tenon/runtime/store/memstore"
@@ -226,46 +227,53 @@ func TestForkRejectsUptoBeyondLogAndDoesNotCreateDestination(t *testing.T) {
 	}
 }
 
-func TestForkOpenFailureRetainsDestinationAndCanRetry(t *testing.T) {
-	ctx := context.Background()
-	r := newRig(t, nil, &fakeModel{})
-	if _, err := r.h.CreateIn(ctx, "src", "", "wa", nil); err != nil {
-		t.Fatal(err)
+func TestForkAsRefreshFailureCanRetryWithCorrectPrompt(test *testing.T) {
+	ctx := test.Context()
+	rig := newDefRig(test, &fakeModel{})
+	defer rig.h.Close()
+	if _, err := rig.h.CreateIn(ctx, "src", "main", "workdir-A", nil); err != nil {
+		test.Fatal(err)
 	}
-	sentinel := errors.New("恢复前的打开失败")
-	r.h.Hooks.OnRestore = func(id string) error {
-		if id == "dst" {
-			return sentinel
+	factory := rig.h.New
+	refreshCalls := 0
+	failure := errors.New("temporary prompt error")
+	rig.h.New = func(id, def string) (*agent.Agent, *session.Config, error) {
+		runtime, config, err := factory(id, def)
+		if err != nil {
+			return nil, nil, err
 		}
-		return nil
+		runtime.Ctx = callctx.New(callctx.Options{SessionID: id})
+		runtime.RefreshSystem = func() ([]session.SystemBlock, error) {
+			refreshCalls++
+			if refreshCalls == 1 {
+				return nil, failure
+			}
+			return []session.SystemBlock{{Text: "sys:" + runtime.Ctx.Workdir()}}, nil
+		}
+		return runtime, config, nil
 	}
-	_, err := r.h.Fork(ctx, "src", "dst", -1, "side")
-	if !errors.Is(err, ErrForkOpen) || !errors.Is(err, sentinel) {
-		t.Fatalf("应保留底层打开错误并标记 ErrForkOpen: %v", err)
+	fork := func() (Handle, error) {
+		return rig.h.ForkAs(ctx, "src", "dst", "reviewer", -1, "side")
 	}
-	if ok, checkErr := r.db.Exists(ctx, "dst"); checkErr != nil || !ok {
-		t.Fatalf("打开失败后目标会话应保留: ok=%v err=%v", ok, checkErr)
+	if _, err := fork(); !errors.Is(err, failure) {
+		test.Fatalf("initial refresh failure: %v", err)
 	}
-	r.h.Hooks.OnRestore = nil
-	hd, err := r.h.OpenExisting(ctx, "dst")
+	if _, err := rig.h.OpenExisting(ctx, "dst"); !errors.Is(err, ErrSessionNotFound) {
+		test.Fatalf("incomplete fork was not rolled back: %v", err)
+	}
+	handle, err := fork()
 	if err != nil {
-		t.Fatalf("清除原因后应可用 OpenExisting 重试: %v", err)
+		test.Fatal(err)
 	}
-	if hd.ID() != "dst" {
-		t.Fatalf("重试打开的会话 id = %q", hd.ID())
+	if err := handle.Do(Command{Kind: Send, Text: "review"}); err != nil {
+		test.Fatal(err)
 	}
-	r.h.Hooks.OnRestore = func(id string) error {
-		if id == "dst-as" {
-			return sentinel
-		}
-		return nil
+	if err := handle.Wait(); err != nil {
+		test.Fatal(err)
 	}
-	_, err = r.h.ForkAs(ctx, "src", "dst-as", "reviewer", -1, "side")
-	if !errors.Is(err, ErrForkOpen) || !errors.Is(err, sentinel) {
-		t.Fatalf("ForkAs 应保留底层打开错误并标记 ErrForkOpen: %v", err)
-	}
-	if ok, checkErr := r.db.Exists(ctx, "dst-as"); checkErr != nil || !ok {
-		t.Fatalf("ForkAs 打开失败后目标会话应保留: ok=%v err=%v", ok, checkErr)
+	request := lastRequest(test, rig.m)
+	if refreshCalls != 2 || len(request.System) != 1 || request.System[0].Text != "sys:workdir-A" || handle.Agent().Ctx.Workdir() != "workdir-A" {
+		test.Fatalf("retry: refresh=%d system=%+v workdir=%q", refreshCalls, request.System, handle.Agent().Ctx.Workdir())
 	}
 }
 

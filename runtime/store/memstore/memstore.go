@@ -33,7 +33,6 @@ var ErrClosed = errors.New("memstore: 已关闭")
 // Store 内存存储。零值不可用，用 New 创建。
 type Store struct {
 	mu       sync.Mutex
-	txMu     sync.Mutex // Tx 之间串行（见 Tx）
 	closed   bool
 	clock    int64 // 单调时间戳（毫秒）：保证 updated_at / created_at 严格递增，排序稳定
 	sessions map[string]*sess
@@ -49,6 +48,9 @@ type Store struct {
 	collSpecs map[string]store.CollectionSpec
 	collDocs  map[string]map[string]*collDoc // 集合键 → part\x00key → 文档
 	collVers  map[string]int                 // 集合键 → 迁移跑到的版本
+
+	sharedSessions map[string]*sess
+	txEvents       []bus.Envelope
 
 	cbMu     sync.Mutex
 	onCommit func(bus.Envelope)
@@ -161,6 +163,7 @@ func New() *Store {
 func (s *Store) Close() error {
 	s.mu.Lock()
 	s.closed = true
+	s.sharedSessions = nil
 	s.mu.Unlock()
 	return nil
 }
@@ -226,7 +229,8 @@ func (s *Store) CreateSession(ctx context.Context, m store.SessionMeta, hdr sess
 	if err := s.lock(); err != nil {
 		return err
 	}
-	defer s.mu.Unlock()
+	var evs []bus.Envelope
+	defer func() { s.unlockAndNotify(evs) }()
 	if _, ok := s.sessions[m.ID]; ok { // 墓碑也占着 id（与 sqlite 主键一致）
 		return fmt.Errorf("%w: 会话 %s 已存在", store.ErrConflict, m.ID)
 	}
@@ -256,7 +260,6 @@ func (s *Store) CreateSession(ctx context.Context, m store.SessionMeta, hdr sess
 		x.nextSeq++
 	}
 	x.logLen = len(entries)
-	var evs []bus.Envelope
 	// 分叉 / 旁支会话：forked 与建会话一起写（与 sqlite 一致，06 10.5 表一）。
 	if from, ok := store.MetaValue(m.Meta, "fork.from"); ok {
 		upto, _ := store.MetaValue(m.Meta, "fork.upto")
@@ -270,11 +273,6 @@ func (s *Store) CreateSession(ctx context.Context, m store.SessionMeta, hdr sess
 	}
 	s.putShell(hash, shell)
 	s.sessions[m.ID] = x
-	if len(evs) > 0 {
-		s.mu.Unlock()
-		s.notify(evs)
-		s.mu.Lock() // 调用方 defer 解锁
-	}
 	return nil
 }
 
@@ -284,7 +282,7 @@ func (s *Store) Commit(ctx context.Context, cp store.Checkpoint) error {
 	if err := s.lock(); err != nil {
 		return err
 	}
-	x := s.sessions[cp.SessionID]
+	x := s.writable(cp.SessionID)
 	if x == nil {
 		s.mu.Unlock()
 		return store.ErrNotFound
@@ -359,7 +357,7 @@ func (s *Store) Commit(ctx context.Context, cp store.Checkpoint) error {
 		x.entries[idx] = entry{body: bodies[i], at: e.At, seq: seq}
 		x.events = append(x.events, evRow{cursor: int64(seq), kind: store.EventEntry, idx: idx, body: bodies[i], at: e.At})
 		evs = append(evs, bus.Envelope{V: bus.Version, Seq: int64(seq), At: e.At, Session: cp.SessionID, Kind: store.EventEntry,
-			Data: map[string]any{"idx": idx, "entry": json.RawMessage(bodies[i])}})
+			Data: map[string]any{"idx": idx, "entry": cloneRaw(bodies[i])}})
 		seq++
 	}
 	// 其他持久事件排在条目之后，各占一个游标（06 10.2.1 规则 2）。
@@ -411,6 +409,7 @@ func (s *Store) Commit(ctx context.Context, cp store.Checkpoint) error {
 			continue
 		}
 		it := o
+		it.Envelope = cloneRaw(o.Envelope)
 		it.SessionID = cp.SessionID
 		if it.CreatedAt == 0 {
 			it.CreatedAt = now
@@ -422,7 +421,7 @@ func (s *Store) Commit(ctx context.Context, cp store.Checkpoint) error {
 		run = "idle"
 	}
 	x.header, x.shellHash, x.logLen, x.nextSeq, x.runState = hb, hash, cp.Header.LogLen, seq, run
-	if cp.Preview != "" {
+	if cp.Preview != "" || cp.TruncateFrom != nil {
 		x.preview = cp.Preview
 	}
 	if cp.LastEnd != nil {
@@ -430,8 +429,7 @@ func (s *Store) Commit(ctx context.Context, cp store.Checkpoint) error {
 		x.lastEnd = &le
 	}
 	x.updatedAt = now
-	s.mu.Unlock()
-	s.notify(evs)
+	s.unlockAndNotify(evs)
 	return nil
 }
 
@@ -456,15 +454,16 @@ func copyLastEnd(le *store.LastEnd) *store.LastEnd {
 // putSpan span_id 全局唯一（与 sqlite 主键一致）：已存在只更新 End / Status / Attrs。
 func (s *Store) putSpan(sid string, sp store.Span) {
 	sp.Attrs = cloneRaw(sp.Attrs)
-	for _, x := range s.sessions {
+	for id, x := range s.sessions {
 		for i := range x.spans {
 			if x.spans[i].s.ID == sp.ID {
-				x.spans[i].s.End, x.spans[i].s.Status, x.spans[i].s.Attrs = sp.End, sp.Status, sp.Attrs
+				updated := &s.writable(id).spans[i].s
+				updated.End, updated.Status, updated.Attrs = sp.End, sp.Status, sp.Attrs
 				return
 			}
 		}
 	}
-	x := s.sessions[sid]
+	x := s.writable(sid)
 	x.spans = append(x.spans, spanRow{s: sp, sid: sid})
 	if d, ok := store.UsageDelta(sp); ok {
 		if x.usage == nil {
@@ -738,7 +737,7 @@ func (s *Store) DeleteSession(ctx context.Context, id string, cleaners []store.C
 	if err := s.lock(); err != nil {
 		return err
 	}
-	x := s.sessions[id]
+	x := s.writable(id)
 	if x == nil {
 		s.mu.Unlock()
 		return store.ErrNotFound
@@ -867,7 +866,7 @@ func (s *Store) UpdateSessionMeta(ctx context.Context, id string, title *string,
 	if err := s.lock(); err != nil {
 		return err
 	}
-	x := s.live(id)
+	x := s.writableLive(id)
 	if x == nil {
 		s.mu.Unlock()
 		return store.ErrNotFound
@@ -886,8 +885,7 @@ func (s *Store) UpdateSessionMeta(ctx context.Context, id string, title *string,
 	seq := int64(x.nextSeq)
 	x.events = append(x.events, evRow{cursor: seq, kind: store.EventMeta, data: data, at: now})
 	x.nextSeq++
-	s.mu.Unlock()
-	s.notify([]bus.Envelope{{V: bus.Version, Seq: seq, At: now, Session: id, Kind: store.EventMeta,
+	s.unlockAndNotify([]bus.Envelope{{V: bus.Version, Seq: seq, At: now, Session: id, Kind: store.EventMeta,
 		Data: json.RawMessage(append([]byte(nil), data...))}})
 	return nil
 }
@@ -897,7 +895,7 @@ func (s *Store) SetWorkdir(ctx context.Context, id, workdir string) error {
 	if err := s.lock(); err != nil {
 		return err
 	}
-	x := s.live(id)
+	x := s.writableLive(id)
 	if x == nil {
 		s.mu.Unlock()
 		return store.ErrNotFound
@@ -912,8 +910,7 @@ func (s *Store) SetWorkdir(ctx context.Context, id, workdir string) error {
 	seq := int64(x.nextSeq)
 	x.events = append(x.events, evRow{cursor: seq, kind: store.EventMeta, data: data, at: now})
 	x.nextSeq++
-	s.mu.Unlock()
-	s.notify([]bus.Envelope{{V: bus.Version, Seq: seq, At: now, Session: id, Kind: store.EventMeta,
+	s.unlockAndNotify([]bus.Envelope{{V: bus.Version, Seq: seq, At: now, Session: id, Kind: store.EventMeta,
 		Data: json.RawMessage(append([]byte(nil), data...))}})
 	return nil
 }
@@ -1006,6 +1003,7 @@ func (s *Store) SpansForTest(sessionID string) []store.Span {
 	out := make([]store.Span, len(x.spans))
 	for i, sp := range x.spans {
 		out[i] = sp.s
+		out[i].Attrs = cloneRaw(sp.s.Attrs)
 	}
 	return out
 }
@@ -1045,6 +1043,18 @@ func (s *Store) OnCommit(f func(bus.Envelope)) {
 	s.cbMu.Lock()
 	s.onCommit = f
 	s.cbMu.Unlock()
+}
+
+func (s *Store) unlockAndNotify(events []bus.Envelope) {
+	if s.sharedSessions != nil {
+		s.txEvents = append(s.txEvents, events...)
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Unlock()
+	if len(events) > 0 {
+		s.notify(events)
+	}
 }
 
 func (s *Store) notify(evs []bus.Envelope) {
@@ -1254,7 +1264,9 @@ func (s *Store) ListDefinitions(ctx context.Context, kind string) ([]string, err
 
 // DefinitionHash 读指定版本的内容哈希（测试用；sqlite 经 SQL 查 definitions.hash）。
 func (s *Store) DefinitionHash(kind, id string, version int) string {
-	s.mu.Lock()
+	if err := s.lock(); err != nil {
+		return ""
+	}
 	defer s.mu.Unlock()
 	vs := s.defs[kind+"\x00"+id]
 	if version <= 0 {
