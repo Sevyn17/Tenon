@@ -71,7 +71,7 @@ func (h *Host) ScanMail(ctx context.Context) (int, error) {
 	}
 	n := 0
 	for _, id := range ids {
-		if _, err := h.Open(ctx, id); err == nil {
+		if _, err := h.OpenExisting(ctx, id); err == nil {
 			n++
 		}
 	}

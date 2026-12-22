@@ -93,6 +93,7 @@ function uploadFile(url: string, session: string, file: File, onProgress?: (p: n
 export function createClient(opts: ClientOptions = {}): Client {
   const conn = connect(opts.transport ?? autoTransport());
   const hello = createStore<HelloResult | null>(null);
+  let handshake = 0;
   const has = (cap: string) => hello.get()?.capabilities.includes(cap) ?? false;
   // M7：sessions.changed 带全套字段时按工作区插入未知会话；搜索、归档、子会话走 sessions.query。
   const sessions = createSessionsStore(conn, 50, {
@@ -109,7 +110,9 @@ export function createClient(opts: ClientOptions = {}): Client {
     call: conn.call,
     hello,
     async start() {
+      const attempt = ++handshake;
       const r = await conn.call("hello", { client: opts.client ?? "tenon-web", protocol: { min: PROTOCOL, max: PROTOCOL } });
+      if (attempt !== handshake) return r;
       hello.set(r);
       void sessions.refresh();
       void interactions.refresh();
@@ -134,6 +137,7 @@ export function createClient(opts: ClientOptions = {}): Client {
       return s;
     },
     close() {
+      handshake++;
       for (const s of opened.values()) s.close();
       opened.clear();
       sessions.close();

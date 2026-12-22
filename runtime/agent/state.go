@@ -241,7 +241,7 @@ func extJSON(ext map[string]any) map[string]string {
 
 // recovery Open 恢复出的状态（actor 独占）：待满足需求与原样重发的请求。
 type recovery struct {
-	need *session.Need    // 恢复出的待满足需求
-	req  *session.Request // 恢复 WaitingModel 时按请求记录重组出的请求（原样重发，S7）
-	view *reqlog.CompactionView
+	need   *session.Need    // 恢复出的待满足需求
+	req    *session.Request // 恢复 WaitingModel 时按请求记录重组出的请求（原样重发，S7）
+	record *reqlog.Record
 }

@@ -94,6 +94,11 @@ func TestV2ErrorCodes(t *testing.T) {
 	wantCode(t, AsError(host.ErrClosed), wire.CodeClosed, "")
 	wantCode(t, AsError(fmt.Errorf("x: %w", host.ErrStale)), wire.CodeConflict, wire.ConflictStale)
 	wantCode(t, AsError(host.ErrBusy), wire.CodeBusy, "")
+	unknown := AsError(fmt.Errorf("%w: %w", host.ErrRewindUnknown, host.ErrBusy))
+	wantCode(t, unknown, wire.CodeConflict, wire.ConflictRewindUnknown)
+	if unknown.Retry {
+		t.Fatal("回退结果待核对时不能自动重试")
+	}
 	// 已归类过的错误再归类结果不变（传输层、bind 各包一层）。
 	wantCode(t, AsError(AsError(host.ErrClosed)), wire.CodeClosed, "")
 }

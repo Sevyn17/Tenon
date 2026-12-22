@@ -4,9 +4,12 @@ package assemble
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"sync"
 	"testing"
 
+	"github.com/Sevyn17/tenon/runtime/callctx"
 	"github.com/Sevyn17/tenon/runtime/component"
 	"github.com/Sevyn17/tenon/runtime/session"
 )
@@ -111,5 +114,87 @@ func TestCtxMWNilWhenEmpty(t *testing.T) {
 	}
 	if ctxMiddleware(asm) != nil {
 		t.Fatal("没登记时适配器应为 nil")
+	}
+}
+
+func TestCtxMWProtectsGeneratedSystem(test *testing.T) {
+	for _, scenario := range []string{"passthrough", "return-early", "reorder", "in-place"} {
+		test.Run(scenario, func(test *testing.T) {
+			system := []session.SystemBlock{{Text: "original", Source: "agent"}, {Text: "role", Source: "agent-def:translator"}}
+			assembly := ctxTestAssembly(test, func(registrar *component.Registrar) error {
+				component.Wrap(registrar, component.Context, func(ctx context.Context, request component.ContextReq,
+					next func(context.Context, component.ContextReq) (component.ContextResp, error)) (component.ContextResp, error) {
+					if !slices.Equal(request.System, system) || !slices.Equal(request.Request.System, system) {
+						test.Fatalf("中间件未收到内核生成的系统提示：%+v", request)
+					}
+					switch scenario {
+					case "return-early":
+						request.Request.System = nil
+						return component.ContextResp{Messages: []session.Message{{Role: "tool"}}}, nil
+					case "reorder":
+						slices.Reverse(request.Request.Messages)
+						slices.Reverse(request.Request.System)
+					case "in-place":
+						request.Request.System[0].Text = "replaced"
+						request.System[1].Text = "replaced"
+					}
+					return next(ctx, request)
+				})
+				return nil
+			})
+			kernel := &session.Request{System: slices.Clone(system), Messages: []session.Message{{Role: "user"}, {Role: "assistant"}}}
+			calls := 0
+			out, err := ctxMiddleware(assembly).Build(test.Context(), &session.Request{}, func(context.Context, *session.Request) (*session.Request, error) {
+				calls++
+				return kernel, nil
+			})
+			if err != nil || calls != 1 || !slices.Equal(out.System, system) || !slices.Equal(kernel.System, system) {
+				test.Fatalf("system=%+v kernel=%+v calls=%d err=%v", out, kernel, calls, err)
+			}
+			if scenario == "return-early" && out.Messages[0].Role != "tool" || scenario == "reorder" && out.Messages[0].Role != "assistant" {
+				test.Fatalf("未保留中间件的消息：%+v", out.Messages)
+			}
+		})
+	}
+}
+
+func TestSystemForWorkdirIsolatesCandidate(test *testing.T) {
+	var current *SessionCx
+	refused := errors.New("cannot load instructions")
+	builder := Builder{Blocks: []BlockFunc{func(bindings *SessionCx) (*session.SystemBlock, error) {
+		if current == nil {
+			current = bindings
+			bindings.Values["loaded"] = "initial"
+			return nil, nil
+		}
+		candidate := bindings.Ctx
+		if value, ok := candidate.Use("feature"); !ok || value != "enabled" || candidate.Meta()["project"] != "demo" ||
+			candidate.SessionID() != "session" || candidate.Trigger() != "user" || !candidate.Untrusted() || current.Ctx.Workdir() != "old" {
+			test.Fatal("渲染时丢失会话信息或提前发布了目录")
+		}
+		scope := candidate.Scope().(*sessionScope)
+		if loaded, _ := scope.Value("loaded"); loaded != "initial" {
+			test.Fatalf("候选作用域错误：%v", loaded)
+		}
+		scope.SetValue("loaded", candidate.Workdir())
+		if candidate.Workdir() == "invalid" {
+			return nil, refused
+		}
+		return &session.SystemBlock{Text: candidate.Workdir()}, nil
+	}}}
+	active, _, err := builder.Build("session", "")
+	if err != nil {
+		test.Fatal(err)
+	}
+	active.Ctx.SetWorkdir("old")
+	active.Ctx.Bind(callctx.Session{ID: "session"}, []byte(`{"project":"demo"}`), []byte(`{"feature":"enabled"}`))
+	active.Ctx.SetTrigger("user")
+	active.Ctx.SetUntrusted(true)
+	if _, err := active.SystemForWorkdir("invalid"); !errors.Is(err, refused) {
+		test.Fatalf("需要传播渲染失败：%v", err)
+	}
+	blocks, err := active.SystemForWorkdir("new")
+	if err != nil || len(blocks) != 1 || blocks[0].Text != "new" || active.Ctx.Workdir() != "old" || current.Values["loaded"] != "initial" {
+		test.Fatalf("blocks=%+v err=%v dir=%q values=%v", blocks, err, active.Ctx.Workdir(), current.Values)
 	}
 }

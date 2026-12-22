@@ -133,7 +133,9 @@ github.com/Sevyn17/tenon v0.1.0 v0.1.1 v0.1.2   # 加 -retracted 才看得到
 | 位置 | 时机 | 被拒时 |
 |---|---|---|
 | `GuardDeliver` | 信封投递前 | 投递失败，记 `guard.denied` |
-| `GuardSessionOpen` | 新建会话前 | `NewSession` / `Ask` 返回 `ErrDenied` |
+| `GuardSessionOpen` | 新建会话前 | `NewSession` 只准备句柄，首次 `Send` / `Stream` 或 `Ask` 才建会话，被拒时报告 `ErrDenied` |
+
+同步 SDK 等待本次输入的结果。会话挂起时不把新输入留到恢复后执行，投递中间件未接收或 `BeforeTurn` 拒绝时也不返回空成功；调用方可用 `errors.Is(err, tenon.ErrDenied)` 判断。主动 `RecordOnly` 仍可返回空文本。宿主普通异步信件继续按挂起保留、恢复处理。已被执行者认领但仍在开轮钩子中的输入，可以通过 `Session.Cancel` 取消；取消不撤销已完成的外部操作。
 
 工具调用与其余点位走 `component.WrapGuard(cx, component.ToolCall, ...)` 等判定区，
 由 `Assembly.EvalPoint` 合并结论；`GuardTurn` / `GuardModelCall` 已随 H4 删除（零调用点）。

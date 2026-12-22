@@ -10,6 +10,7 @@
 //   - turn.ended / turn.rejected：清掉本回合残留的流与工具。
 
 import type {
+  CursorRef,
   Entry,
   Envelope,
   EntryAppended,
@@ -197,12 +198,17 @@ function mergeSorted(a: Entry[], b: Entry[]): Entry[] {
 
 /** 是否还有更早的条目没取（第一条之前还有日志）。 */
 export function hasOlder(s: SessionState): boolean {
-  return s.entries.length > 0 && s.entries[0].idx > 0;
+  return (s.entries[0]?.idx ?? s.len) > 0;
 }
 
 /** 一条事件 → 新状态。不属于本会话的事件原样返回。 */
 export function reduce(s: SessionState, ev: Envelope, now = Date.now()): SessionState {
   if (ev.session !== s.id) return s;
+  if (ev.kind === "session.synced") {
+    const { cursor } = ev.data as CursorRef;
+    return Number.isSafeInteger(cursor) && cursor > s.cursor ? { ...s, cursor } : s;
+  }
+  if (ev.cursor && (ev.cursor < s.cursor || (ev.cursor === s.cursor && ev.kind !== "log.compacted"))) return s;
   if (ev.cursor && ev.cursor > s.cursor) s = { ...s, cursor: ev.cursor };
   switch (ev.kind) {
     case "entry.appended": {

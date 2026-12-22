@@ -37,6 +37,8 @@ type Compactor interface {
 	Plan(ctx context.Context, sessionID string, core *session.Core, force bool) (*reqlog.CompactionView, map[string]any, error)
 }
 
+var ErrHistoryTooLarge = errors.New("未压缩的历史超出上下文预算")
+
 // Hooks 展示与审批回调（均可为 nil）。
 type Hooks struct {
 	OnReset      func() // 重试 / 降级前：已显示的增量作废
@@ -94,7 +96,8 @@ type Agent struct {
 	CfgRef string
 
 	// RefreshSystem 可空：按 Ctx 当前的工作目录重算系统块（新建会话与 set_workdir 时调用，docs/89 §3.3）。
-	RefreshSystem func() ([]session.SystemBlock, error)
+	RefreshSystem    func() ([]session.SystemBlock, error)
+	SystemForWorkdir func(string) ([]session.SystemBlock, error)
 
 	// Statuses 状态提交登记（框架设计 12.5）：每次调模型前收集，按 key 只发变化的片段。
 	Statuses []inject.Reg
@@ -220,80 +223,32 @@ func (a *Agent) point(ctx context.Context, name, run string, rec *reqlog.Record)
 }
 
 func (a *Agent) callModel(ctx context.Context, need *session.Need) (*session.Need, error) {
-	var (
-		req  session.Request
-		view *reqlog.CompactionView
-	)
-	if a.resumed.req != nil { // 恢复：原样重发上次记录的请求（S7）
-		req, view = *a.resumed.req, a.resumed.view
-		a.resumed.req, a.resumed.view = nil, nil
-	} else {
-		var err error
-		if req, view, err = a.buildRequest(ctx, false); err != nil {
-			return nil, err
+	retried := a.resumed.record != nil && a.resumed.record.Recompressed
+	ctx = a.requestContext(ctx, need.Model, retried)
+	prepared, err := a.prepareRequest(ctx, false)
+	if err != nil {
+		if ctx.Err() != nil {
+			return a.Core.ModelInterrupted(need.Model.RequestID, need.ID, session.AssistantItem{}, session.CancelledReason())
 		}
-		// 注入在压缩决策之后：压缩会折叠旧的状态条目，压缩后按 key 重新注入一次（12.5）。
-		changed, ierr := a.injectStatuses(view != nil)
-		if ierr != nil {
-			return nil, ierr
-		}
-		if changed {
-			if view != nil {
-				req, err = session.BuildWithCompaction(a.Core.Context(), view.Summary, view.Upto)
-			} else {
-				req, err = session.BuildRequest(a.Core.Context())
-			}
-			if err != nil {
-				return nil, err
-			}
-		}
+		return a.Core.ModelFailed(need.Model.RequestID, need.ID, ErrorReason(err, ""))
 	}
-	return a.sendModel(ctx, need, req, view, false)
+	return a.sendModel(ctx, need, prepared, retried)
 }
 
-// buildRequest 构造本步基础请求；配置了压缩器时先问它要不要压缩（最外层，先于 modelhub 全部层）。
-// 压缩失败不挡模型调用（失败开放），只记 span；force 用于上下文超限后的强制压缩。
-func (a *Agent) buildRequest(ctx context.Context, force bool) (session.Request, *reqlog.CompactionView, error) {
-	// Context 中间件（04 4.3）：包住整次上下文组装，可重排 / 改写历史条目的渲染格式。
-	if a.ContextMW != nil {
-		var view *reqlog.CompactionView
-		kernel := func(ctx context.Context, req *session.Request) (*session.Request, error) {
-			r, v, err := a.buildRequestKernel(ctx, force)
-			view = v
-			if err != nil {
-				return nil, err
-			}
-			*req = r
-			return req, nil
-		}
-		req := &session.Request{}
-		out, err := a.ContextMW.Build(ctx, req, kernel)
-		if err != nil {
-			return session.Request{}, nil, err
-		}
-		return *out, view, nil
-	}
-	return a.buildRequestKernel(ctx, force)
-}
-
-// buildRequestKernel 内核的上下文组装（不含中间件）。
-func (a *Agent) buildRequestKernel(ctx context.Context, force bool) (session.Request, *reqlog.CompactionView, error) {
-	cx := a.Core.Context()
+func (a *Agent) planCompaction(ctx context.Context, force bool) (*reqlog.CompactionView, error) {
 	if a.Compactor != nil {
 		sp := a.startSpan("compact", "", a.curStep()).Set("force", force)
 		view, meta, err := a.Compactor.Plan(ctx, a.SessionID, a.Core, force)
 		switch {
 		case err != nil:
 			sp.Set("error", err.Error()).End("error")
+			if errors.Is(err, ErrHistoryTooLarge) {
+				return nil, err
+			}
 		case view == nil:
 			sp.End("skip")
 		default:
 			if err := a.Core.Compact(view.Summary, view.Upto, meta); err != nil {
-				sp.Set("error", err.Error()).End("error")
-				break
-			}
-			req, err := session.BuildWithCompaction(cx, view.Summary, view.Upto)
-			if err != nil {
 				sp.Set("error", err.Error()).End("error")
 				break
 			}
@@ -302,25 +257,16 @@ func (a *Agent) buildRequestKernel(ctx context.Context, force bool) (session.Req
 			}
 			sp.Set("upto", view.Upto).End("ok")
 			a.compactSpan = sp.s.ID // 压缩后第一次 attempt 记 after_compact 指回它（docs/76 C3c 压缩成本）
-			return req, view, nil
+			return view, nil
 		}
 	}
-	req, err := session.BuildRequest(cx)
-	return req, nil, err
+	return nil, nil
 }
 
-func (a *Agent) sendModel(ctx context.Context, need *session.Need, req session.Request, view *reqlog.CompactionView, retried bool) (*session.Need, error) {
-	// 压缩视图之后的最终请求 = 基础请求；Transform 层在 modelhub 内，R2 由调度器校验。
-	rec, err := reqlog.Build(need.Model.RequestID, a.Core.Context(), view, req, req)
-	if err != nil {
-		return nil, err
-	}
-	if err := a.point(ctx, "before_model", "running", rec); err != nil { // 模型调用前 checkpoint（H11）
-		return nil, err
-	}
-	sp := a.startSpan("attempt", req.Model, a.curStep()).Set("request_id", need.Model.RequestID).
-		Set("turn", need.Model.Turn).Set("step", need.Model.Step).Set("shell_hash", rec.FinalHash)
-	if view != nil && a.compactSpan != "" {
+func (a *Agent) sendModel(ctx context.Context, need *session.Need, prepared *preparedRequest, retried bool) (*session.Need, error) {
+	sp := a.startSpan("attempt", prepared.base.Model, a.curStep()).Set("request_id", need.Model.RequestID).
+		Set("turn", need.Model.Turn).Set("step", need.Model.Step).Set("recompressed", retried)
+	if prepared.view != nil && a.compactSpan != "" {
 		// 压缩成本（docs/76 C3c）：本次是压缩后的第一次调用，它的 input / cache_read / cache_write 就是压缩的缓存代价；
 		// 厂商与模型看本 span 的 name（req.Model），compact span 记 tokens_before / tokens_after。
 		sp.Set("after_compact", a.compactSpan)
@@ -344,11 +290,45 @@ func (a *Agent) sendModel(ctx context.Context, need *session.Need, req session.R
 		ss.reset()
 	}
 	var (
-		reply session.AssistantItem
-		stop  session.StopReason
+		reply                       session.AssistantItem
+		stop                        session.StopReason
+		err, checkpointErr, invalid error
+		attemptHash                 string
 	)
 	// 内核的模型调用（三种 Model 实现的分支）。ModelCall 中间件链的最内层。
 	kernel := func(ctx context.Context, r *session.Request) (session.AssistantItem, session.StopReason, error) {
+		if checkpointErr != nil || invalid != nil {
+			return session.AssistantItem{}, session.StopReason{}, errors.Join(checkpointErr, invalid)
+		}
+		if r == nil {
+			invalid = fmt.Errorf("%w: 缺少请求", reqlog.ErrShape)
+			return session.AssistantItem{}, session.StopReason{}, invalid
+		}
+		record, validationErr := reqlog.BuildRendered(need.Model.RequestID, a.Core.Context(), prepared.view, prepared.original, prepared.base, *r)
+		if validationErr != nil {
+			invalid = validationErr
+			return session.AssistantItem{}, session.StopReason{}, invalid
+		}
+		if prepared.expectedHash != "" && record.FinalHash != prepared.expectedHash {
+			invalid = fmt.Errorf("%w: 恢复时中间件产生不同的请求", reqlog.ErrMismatch)
+			return session.AssistantItem{}, session.StopReason{}, invalid
+		}
+		attemptHash = record.FinalHash
+		if attemptHash == prepared.rejectedHash {
+			invalid = &modelhub.Failure{Code: modelhub.CodeContextOverflow, Message: "压缩后请求与已超限的请求相同"}
+			return session.AssistantItem{}, session.StopReason{}, invalid
+		}
+		if budget, ok := a.Compactor.(requestBudget); ok {
+			if invalid = budget.CheckRequestBudget(*r, record.Composition); invalid != nil {
+				return session.AssistantItem{}, session.StopReason{}, invalid
+			}
+		}
+		record.Recompressed = retried
+		if checkpointErr = a.point(ctx, "before_model", "running", record); checkpointErr != nil {
+			return session.AssistantItem{}, session.StopReason{}, checkpointErr
+		}
+		sp.s.Name = r.Model
+		sp.Set("shell_hash", record.FinalHash)
 		if sm, ok := a.Model.(SinkModel); ok { // modelhub：推理增量与工具调用片段也送出
 			return sm.StreamSink(ctx, need.Model.RequestID, *r, modelhub.Sink{Text: onText,
 				Reasoning: func(d string) {
@@ -364,17 +344,20 @@ func (a *Agent) sendModel(ctx context.Context, need *session.Need, req session.R
 		}
 		return a.Model.Stream(ctx, *r, onText)
 	}
-	// ModelCall 中间件（04 4.3）：包住一次模型请求，可脱敏 / 换模型 / 记账 / 重试。
-	base := req // R2 的基准：中间件跑之前的请求
 	if a.ModelMW != nil {
-		reply, stop, err = a.ModelMW.Call(ctx, &req, kernel)
-		// R2（04 4.3.2）：中间件能改 Request，包括偷偷放宽工具集或改写历史前缀。
-		// 校验必须在中间件之后做——原来这个校验挂在 modelhub 的层链上，层删了移到这里。
-		if e := modelhub.CheckShape(base, req); e != nil {
-			return nil, fmt.Errorf("模型请求结构违规：%w", e)
+		var working session.Request
+		working, err = cloneRequest(prepared.base)
+		if err == nil {
+			reply, stop, err = a.ModelMW.Call(ctx, &working, kernel)
 		}
 	} else {
-		reply, stop, err = kernel(ctx, &req)
+		reply, stop, err = kernel(ctx, &prepared.final)
+	}
+	if checkpointErr != nil {
+		return nil, checkpointErr
+	}
+	if invalid != nil {
+		err = invalid
 	}
 	ss.assign(&reply) // 预分配的调用 id 写回回复：tool 事件的 call_id 与条目、工具结果一致
 	if !first.IsZero() {
@@ -389,9 +372,13 @@ func (a *Agent) sendModel(ctx context.Context, need *session.Need, req session.R
 	}
 	sp.End(status)
 	// 上下文超限：强制压缩一次后重发（DSH maxOverflowRetries=1）。
-	if err != nil && ctx.Err() == nil && !retried && a.Compactor != nil && modelhub.IsCode(err, modelhub.CodeContextOverflow) {
-		if r2, v2, e := a.buildRequest(ctx, true); e == nil && v2 != nil {
-			return a.sendModel(ctx, need, r2, v2, true) // 重发的那一步发 reset，本步不发 end
+	if err != nil && ctx.Err() == nil && !retried && prepared.view == nil && a.Compactor != nil && modelhub.IsCode(err, modelhub.CodeContextOverflow) {
+		ctx = a.requestContext(ctx, need.Model, true)
+		if retry, buildErr := a.prepareRequest(ctx, true); buildErr != nil {
+			err = buildErr
+		} else if retry != nil {
+			retry.rejectedHash = attemptHash
+			return a.sendModel(ctx, need, retry, true)
 		}
 	}
 	ss.end()

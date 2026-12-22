@@ -89,7 +89,8 @@ type Command struct {
 	// Reasoning SetConfig：推理强度（low / medium / high，"" = 厂商缺省；调用方先校验取值）。
 	Reasoning *string
 	// IfCursor Rewind / Compact：非空时执行前核对会话事件游标，不符返回 ErrStale（多端同时操作时防止拿着过期界面改日志）。
-	IfCursor *int64
+	IfCursor    *int64
+	CompactMeta map[string]any
 	// ToTurn Rewind：非零时按回合号截断（保留 ToTurn 之前的回合），在 actor 里解析成下标，代替 To（protocol 2 rewind {to_turn}）。
 	ToTurn uint32
 	// RewoundTo Rewind：非空时写回实际截到的下标（目标回合已不存在时为日志长度，什么都不截）。
@@ -193,13 +194,18 @@ type Host struct {
 	DeliverChain func(ctx context.Context, req component.DeliverReq) (component.DeliverResp, error)
 	// SessionOpenChain 新建会话中间件链（04 4.3 SessionOpen 点位），装配期装。
 	// nil = 没有中间件。只在新建时跑，打开已有会话不跑。
-	SessionOpenChain func(ctx context.Context, req component.SessionOpenReq) (component.SessionOpenResp, error)
+	SessionOpenChain      func(ctx context.Context, req component.SessionOpenReq) (component.SessionOpenResp, error)
+	SessionOpenMiddleware func(kernel func(context.Context, component.SessionOpenReq) (component.SessionOpenResp, error)) func(context.Context, component.SessionOpenReq) (component.SessionOpenResp, error)
 	// TurnChain 回合中间件链的**构造器**（04 4.3 Turn 点位）：调用时注入本轮内核 kernel，
 	// 返回包好中间件的链。nil = 没有中间件。**不跨挂起**：恢复时链重新构造并跑一次，Resumed=true。
 	TurnChain func(kernel func(context.Context, component.TurnReq) (component.TurnResp, error)) func(context.Context, component.TurnReq) (component.TurnResp, error)
 
-	mu     sync.Mutex
-	actors map[string]*actor
+	mu       sync.Mutex
+	actors   map[string]*actor
+	opening  map[string]chan struct{}
+	inputs   map[inputKey]*trackedInput
+	stopping bool
+	workers  sync.WaitGroup
 	// addrs 产品登记的地址解析方（RegisterAddress，docs/89 §3.2）：地址类型 → 解析方。同受 mu 保护。
 	addrs map[string]AddressResolver
 	sem   chan struct{} // Limit 的许可池，首次使用时按 Limit 建
@@ -209,6 +215,7 @@ type Host struct {
 	// （发给自己 / 父会话的 control 会同步等 actor 受理命令）。
 	flushRun   sync.Mutex
 	flushMu    sync.Mutex
+	flushWG    sync.WaitGroup
 	flushing   bool
 	flushAgain bool
 	// closed 关闭后不再起新的后台派发。测试在 t.Cleanup 里关库，而这个派发协程用的是
@@ -217,12 +224,39 @@ type Host struct {
 	closed bool
 }
 
-// Close 停止后台派发。调用方在关库前调用；之后 kickFlush 不再起新协程。
-// 已经跑起来的派发会自然结束（它自己的 SQL 会因库关闭而失败，不阻塞）。
 func (h *Host) Close() {
+	h.mu.Lock()
+	var actors []*actor
+	if !h.stopping {
+		h.stopping = true
+		for _, current := range h.actors {
+			close(current.stop)
+			actors = append(actors, current)
+		}
+	}
+	h.mu.Unlock()
 	h.flushMu.Lock()
 	h.closed = true
 	h.flushMu.Unlock()
+	for _, current := range actors {
+		current.mu.Lock()
+		if current.cancel != nil {
+			current.cancel()
+		}
+		current.mu.Unlock()
+	}
+	h.workers.Wait()
+	h.flushWG.Wait()
+}
+
+func (h *Host) enter() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.stopping {
+		return false
+	}
+	h.workers.Add(1)
+	return true
 }
 
 // Handle 会话句柄：只投递命令。
@@ -241,11 +275,28 @@ func (h Handle) Do(c Command) error {
 	if err := h.a.enqueue(c); err != nil {
 		return err
 	}
+	return awaitCommand(c.done, h.a.exit)
+}
+
+func awaitCommand(result <-chan error, exit <-chan struct{}) error {
+	return awaitCommandContext(context.Background(), result, exit)
+}
+
+func awaitCommandContext(ctx context.Context, result <-chan error, exit <-chan struct{}) error {
+	var fallback error
 	select {
-	case err := <-c.done:
+	case err := <-result:
 		return err
-	case <-h.a.exit:
-		return ErrClosed
+	case <-exit:
+		fallback = ErrClosed
+	case <-ctx.Done():
+		fallback = ctx.Err()
+	}
+	select {
+	case err := <-result:
+		return err
+	default:
+		return fallback
 	}
 }
 
@@ -273,7 +324,12 @@ func (h Handle) Wait() error {
 	case err := <-done:
 		return err
 	case <-h.a.exit:
-		return h.a.exitErr
+		select {
+		case err := <-done:
+			return err
+		default:
+			return h.a.exitErr
+		}
 	}
 }
 
@@ -281,7 +337,14 @@ func (h Handle) Wait() error {
 func (h Handle) Done() <-chan struct{} { return h.a.exit }
 
 // Err actor 退出原因。
-func (h Handle) Err() error { return h.a.exitErr }
+func (h Handle) Err() error {
+	select {
+	case <-h.a.exit:
+		return h.a.exitErr
+	default:
+		return nil
+	}
+}
 
 // InTurn 会话是否有进行中的回合（protocol 2：send 的 queued 判断）。回合收尾（TurnEnding）期间仍为真：
 // Turn 中间件的收尾、after_turn 钩子都还在跑。
@@ -305,21 +368,7 @@ func (h Handle) TurnEnding() bool {
 // 已存在的子会话（origin = subagent / member）按 Child 构造：休眠唤醒、重启后收信、control
 // 都走这里，用 New 会让委派工具重新可见、深度限制失效（2026-11-04 审查 P0-5）。
 func (h *Host) Open(ctx context.Context, id string) (Handle, error) {
-	if hd, ok := h.Get(id); ok {
-		return hd, nil
-	}
-	f := h.New
-	def := ""
-	if dd := h.DefaultDef(); dd != "" {
-		ok, err := h.DB.Exists(ctx, id)
-		if err != nil {
-			return Handle{}, err
-		}
-		if !ok { // 只有新建才用缺省定义；已有会话从会话行取
-			def = dd
-		}
-	}
-	return h.open(ctx, id, def, f, nil)
+	return h.open(ctx, id, "", h.New, nil)
 }
 
 // DefaultDef 新建顶层会话的缺省定义名（空 = 无定义会话）。并发安全。
@@ -333,17 +382,7 @@ func (h *Host) SetDefaultDef(name string) { h.defaultDef.Store(name) }
 
 // OpenExisting 同 Open，但会话不存在时返回 ErrSessionNotFound，不新建（protocol 2 G1：任何命令都不隐式新建会话）。
 func (h *Host) OpenExisting(ctx context.Context, id string) (Handle, error) {
-	if hd, ok := h.Get(id); ok {
-		return hd, nil
-	}
-	ok, err := h.DB.Exists(ctx, id)
-	if err != nil {
-		return Handle{}, err
-	}
-	if !ok {
-		return Handle{}, fmt.Errorf("%w: %s", ErrSessionNotFound, id)
-	}
-	return h.Open(ctx, id)
+	return h.openSession(ctx, openRequest{meta: store.SessionMeta{ID: id}, factory: h.New, mode: restoreOnly})
 }
 
 // Create 新建顶层会话（origin = new）并打开；def 为智能体定义名（空 = 无定义会话）。
@@ -354,38 +393,10 @@ func (h *Host) Create(ctx context.Context, id, def string, bizMeta json.RawMessa
 
 // CreateIn 同 Create，带新会话的工作目录（原样保存；空 = 无目录会话，docs/89 §3.3）。
 func (h *Host) CreateIn(ctx context.Context, id, def, workdir string, bizMeta json.RawMessage) (Handle, error) {
-	if ok, err := h.DB.Exists(ctx, id); err != nil {
-		return Handle{}, err
-	} else if ok {
-		return Handle{}, fmt.Errorf("%w: 会话 %s 已存在", store.ErrConflict, id)
-	}
 	if def == "" {
 		def = h.DefaultDef()
 	}
-	hd, err := h.open(ctx, id, def, h.New, func(ag *agent.Agent, cfg *session.Config) error {
-		m := h.newMeta(ag, bizMeta)
-		m.Workdir = workdir
-		_, err := ag.OpenAs(ctx, cfg, m)
-		return err
-	})
-	if err != nil {
-		return Handle{}, err
-	}
-	if err := h.created(ctx, id, Origin{Kind: "new"}); err != nil {
-		_ = hd.Do(Command{Kind: Close})
-		return Handle{}, err
-	}
-	return hd, nil
-}
-
-// newMeta 新建顶层会话的会话行字段：origin = new、智能体定义的 id 与版本（工作目录由调用方给，缺省为空）。
-// Create 与 Open 新建会话共用（客户端改进 M6 协议T5：CLI 走 Open 建的会话此前不记工作区）。
-func (h *Host) newMeta(ag *agent.Agent, bizMeta json.RawMessage) store.SessionMeta {
-	meta := store.SessionMeta{Meta: bizMeta}
-	if ag.Cfg != nil {
-		meta.AgentID, meta.ConfigRef = ag.Cfg.Name, ag.CfgRef
-	}
-	return meta
+	return h.CreateWith(ctx, CreateOptions{ID: id, Def: def, Workdir: workdir, BizMeta: bizMeta})
 }
 
 // head 只读会话行（元数据与头部），不读也不反序列化任何条目：base 取最大值（审查 P1-34 / P1-35）。
@@ -405,106 +416,7 @@ func LoadHead(ctx context.Context, db interface {
 // open 打开会话；def 是要用的智能体定义名（空 = 无定义，恢复已有会话时从会话行取）；
 // pre 非空时代替默认的 Open（调用方自己建会话行，如子智能体）。
 func (h *Host) open(ctx context.Context, id, def string, f Factory, pre func(*agent.Agent, *session.Config) error) (Handle, error) {
-	h.mu.Lock()
-	if h.actors == nil {
-		h.actors = map[string]*actor{}
-	}
-	if a, ok := h.actors[id]; ok {
-		h.mu.Unlock()
-		return Handle{a}, nil
-	}
-	h.mu.Unlock()
-
-	ag, cfg, err := f(id, def)
-	if err != nil {
-		return Handle{}, err
-	}
-	a := &actor{h: h, id: id, ag: ag, in: make(chan Command, h.queue()), exit: make(chan struct{}),
-		waiters: map[string]chan bool{}}
-	a.mailDirty.Store(true) // 打开时可能有积压信件：第一次步边界读一次
-	ag.Between = a.between
-	ag.OnTurnDone = a.turnDone
-	if ag.Hub != nil {
-		a.wireConfirm()
-	}
-	existed, err := h.DB.Exists(ctx, id)
-	if err != nil {
-		return Handle{}, err
-	}
-	if pre != nil {
-		if err := pre(ag, cfg); err != nil {
-			return Handle{}, err
-		}
-	} else if _, err := ag.OpenAs(ctx, cfg, h.newMeta(ag, nil)); err != nil {
-		// OpenAs 只在会话不存在时用这些字段建会话行；已有会话照常恢复，字段不变。
-		return Handle{}, err
-	}
-	if !existed && pre == nil {
-		// SessionOpen 中间件（04 4.3）：只在新建时跑，可写缺省 meta 或拒绝创建。
-		if h.SessionOpenChain != nil {
-			req := component.SessionOpenReq{SessionID: id, Agent: def, Origin: "new"}
-			resp, err := h.SessionOpenChain(ctx, req)
-			if err != nil {
-				return Handle{}, err
-			}
-			if resp.Denied {
-				_ = h.DB.DeleteSession(ctx, id, nil) // 回滚：不留下半建的会话
-				reason := resp.Reason
-				if reason == "" {
-					reason = "被中间件拒绝"
-				}
-				return Handle{}, fmt.Errorf("%w: %s", ErrNotAllowed, reason)
-			}
-		}
-		if err := h.created(ctx, id, Origin{Kind: "new"}); err != nil {
-			return Handle{}, err
-		}
-	}
-	if existed && h.Hooks.OnRestore != nil {
-		if err := h.Hooks.OnRestore(id); err != nil {
-			return Handle{}, fmt.Errorf("restore 钩子拒绝: %w", err)
-		}
-	}
-	h.mu.Lock()
-	if b, ok := h.actors[id]; ok { // 并发打开：以先到者为准
-		h.mu.Unlock()
-		return Handle{b}, nil
-	}
-	h.actors[id] = a
-	h.mu.Unlock()
-	// 抢写租约：纪元随每次抢租约递增，本 actor 的每次写入都带它（02 2.2 fencing）。
-	holder := h.leaseHolder()
-	epoch, err := h.DB.AcquireLease(ctx, id, holder)
-	if err != nil {
-		//先摘除，再关闭本次未运行的 actor；新 Open可重新登记，已分发 Handle则会退出。
-		h.remove(id)
-		a.exitErr = ErrClosed
-		a.once.Do(func() { close(a.exit) })
-		return Handle{}, err
-	}
-	// 休眠中的会话：抢到租约即唤醒（02 2.2）。状态迁移也带新纪元，旧节点迟到的迁移被拒。
-	st, err := h.DB.SessionStatus(ctx, id)
-	if err == nil {
-		switch st {
-		case store.StatusSleeping:
-			if err := h.DB.SetSessionStatus(ctx, id, store.StatusSleeping, store.StatusActive, epoch); err != nil {
-				_ = h.DB.ReleaseLease(ctx, id, holder, epoch)
-				h.remove(id)
-				return Handle{}, err
-			}
-			h.publish(id, "session_wake", map[string]any{"epoch": epoch})
-		case "deleted":
-			_ = h.DB.ReleaseLease(ctx, id, holder, epoch)
-			h.remove(id)
-			return Handle{}, ErrClosed
-		}
-	}
-	ag.Epoch = epoch
-	a.epoch, a.holder = epoch, holder
-	// 上次进程留下的未结束交互：等它的人已经不在了，标为 voided（恢复的工具调用会重新询问，06 10.6）。
-	h.voidStale(ctx, id)
-	go a.run()
-	return Handle{a}, nil
+	return h.openSession(ctx, openRequest{meta: store.SessionMeta{ID: id, AgentID: def}, factory: f, pre: pre})
 }
 
 // leaseHolder 本实例的租约持有者标识（懒生成）。
@@ -517,14 +429,12 @@ func (h *Host) leaseHolder() string {
 	return h.Holder
 }
 
-// created 调 create 钩子；失败回滚（删除刚建的会话，DSH agent-loop 同做法）。
-func (h *Host) created(ctx context.Context, id string, o Origin) error {
+func (h *Host) created(id string, origin Origin) error {
 	if h.Hooks.OnCreate == nil {
 		return nil
 	}
-	if err := h.Hooks.OnCreate(id, o); err != nil {
-		_ = h.DB.DeleteSession(ctx, id, nil)
-		return fmt.Errorf("create 钩子拒绝（已回滚）: %w", err)
+	if err := h.Hooks.OnCreate(id, origin); err != nil {
+		return fmt.Errorf("create 钩子拒绝: %w", err)
 	}
 	return nil
 }
@@ -562,6 +472,7 @@ type actor struct {
 	ag   *agent.Agent
 	in   chan Command
 	exit chan struct{}
+	stop chan struct{}
 
 	epoch  int64  // 写租约纪元（02 2.2）
 	holder string // 租约持有者
@@ -589,8 +500,8 @@ type actor struct {
 	// 检查点之前信箱里还读得到它们；同一步边界里 mailDirty 兜底读信箱和随后的 Send/Deliver 命令会各插一次，
 	// 这里据此跳过（插话重复缺陷，2026-11-20）。回合开始时清空。只在 actor 协程里读写。
 	midInserted map[string]bool
-	// turnInputs 即将开始的回合吃进的输入（inbox item id），turn_start 发出后清空。只在 actor 协程里读写。
-	turnInputs []string
+	turnInputs  []string
+	tracked     []*trackedInput
 	// turnOpen 已发 turn_start、还没发 turn_end（publishTurnEnd）。turnFailed 据此决定要不要补发 turn_end
 	// 并记 last_end：drive 直接返回 error 时回合没有正常收尾（客户端改进 M2）。只在 actor 协程里读写。
 	turnOpen bool

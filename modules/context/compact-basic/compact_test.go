@@ -5,11 +5,75 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 
 	"github.com/Sevyn17/tenon/runtime/session"
 )
+
+func TestForgetSessionDoesNotClearNewReservation(t *testing.T) {
+	core := turnsText(t, 2501, strings.Repeat("内容", 100))
+	ask(t, core)
+	oldStarted := make(chan struct{})
+	newStarted := make(chan struct{})
+	releaseOld := make(chan struct{})
+	releaseNew := make(chan struct{})
+	var calls atomic.Int32
+	compactor := &Compactor{Auto: true, Window: 4_000_000, MaxOutput: 390_000, Summarize: func(context.Context, session.Request) (string, error) {
+		switch calls.Add(1) {
+		case 1:
+			close(oldStarted)
+			<-releaseOld
+		case 2:
+			close(newStarted)
+			<-releaseNew
+		default:
+			return "", errors.New("unexpected summary call")
+		}
+		return "摘要", nil
+	}}
+	oldDone := make(chan error, 1)
+	go func() {
+		_, _, err := compactor.Plan(context.Background(), "session", core, false)
+		oldDone <- err
+	}()
+	<-oldStarted
+	if err := compactor.ForgetSession(context.Background(), "session"); err != nil {
+		t.Fatal(err)
+	}
+	newDone := make(chan error, 1)
+	go func() {
+		_, _, err := compactor.Plan(context.Background(), "session", core, false)
+		newDone <- err
+	}()
+	<-newStarted
+	compactor.mu.Lock()
+	newReservation := compactor.inFlight["session"]
+	compactor.mu.Unlock()
+	if newReservation == 0 {
+		t.Fatal("new session should hold a reservation")
+	}
+	close(releaseOld)
+	if err := <-oldDone; err != nil {
+		t.Fatal(err)
+	}
+	compactor.mu.Lock()
+	if compactor.inFlight["session"] != newReservation || compactor.fired["session"] {
+		compactor.mu.Unlock()
+		t.Fatal("stale completion must preserve the new reservation without marking it fired")
+	}
+	compactor.mu.Unlock()
+	close(releaseNew)
+	if err := <-newDone; err != nil {
+		t.Fatal(err)
+	}
+	compactor.mu.Lock()
+	defer compactor.mu.Unlock()
+	if compactor.inFlight["session"] != 0 || !compactor.fired["session"] {
+		t.Fatal("current completion should finish and mark the session fired")
+	}
+}
 
 func txt(s string) session.Content { return session.Content{session.NewTextPart(s)} }
 
@@ -67,7 +131,7 @@ func fake(out string, calls *int) Summarizer {
 	return func(ctx context.Context, req session.Request) (string, error) {
 		*calls++
 		last := req.Messages[len(req.Messages)-1]
-		if last.Content[0].Text != Instruction {
+		if last.Content[0].Text != summaryInstruction(req.Tools) {
 			return "", errors.New("最后一条应是摘要指令")
 		}
 		return out, nil
@@ -164,8 +228,9 @@ func TestTurnRangeAndRecallNote(t *testing.T) {
 	if !ok || tr[0] != 1 || tr[1] < 1 || meta["from_idx"] != 0 {
 		t.Fatalf("meta 不符: %v", meta)
 	}
-	if !strings.Contains(v.Summary[0].Text, "回合已压缩，原文可用 session_turns / session_read 查。") {
-		t.Fatalf("摘要应带代码拼的一句: %q", v.Summary[0].Text)
+	note := recallNote(tr[0], tr[1], []session.ToolSpec{{Name: "session_read"}})
+	if !strings.Contains(note, "回合已压缩，原文可用 session_read") || strings.Contains(note, "session_turns") || !strings.Contains(v.Summary[0].Text, "回合已压缩") {
+		t.Fatalf("摘要应带回查说明: %q %q", note, v.Summary[0].Text)
 	}
 	if err := core.Compact(v.Summary, v.Upto, meta); err != nil {
 		t.Fatal(err)
@@ -216,6 +281,83 @@ func TestSecondaryThresholdByEntries(t *testing.T) {
 	ask(t, core)
 	if v, _, err := c.Plan(context.Background(), "s", core, false); err != nil || v != nil || n != 1 {
 		t.Fatalf("压缩生效后条目数回落到阈值以下，不应再压缩: %v %v %d", v, err, n)
+	}
+}
+
+func TestSecondaryThresholdAfterPartialCompaction(test *testing.T) {
+	core := turnsText(test, 2000, strings.Repeat("a", 60))
+	if err := core.Compact(txt("prior summary"), 2, nil); err != nil {
+		test.Fatal(err)
+	}
+	window, err := core.CompactWindow()
+	if err != nil {
+		test.Fatal(err)
+	}
+	for index := 0; index < 501; index++ {
+		addTurn(test, window, strings.Repeat("x", 1000))
+	}
+	ask(test, window)
+	request, err := session.BuildRequest(window.Context())
+	if err != nil {
+		test.Fatal(err)
+	}
+	calls := 0
+	compactor := &Compactor{Auto: true, Window: 1_000_000, MaxOutput: 100_000, Summarize: fake("short", &calls)}
+	count, size := liveLoad(window, window.Snapshot().Header.CompactionBase)
+	if len(request.Messages) != 5002 || count != DefaultMaxEntries+1 || size > DefaultMaxBytes || Estimate(request) >= compactor.Threshold() {
+		test.Fatalf("visible=%d checked=%d bytes=%d estimate=%d", len(request.Messages), count, size, Estimate(request))
+	}
+	view, _, err := compactor.Plan(test.Context(), "window", window, false)
+	if err != nil || view == nil || calls != 1 {
+		test.Fatalf("view=%v err=%v calls=%d", view, err, calls)
+	}
+}
+
+func TestLiveLoadCountsOnlyActiveSummary(test *testing.T) {
+	core := turns(test, 4)
+	for _, summary := range []session.Content{txt("original"), txt("updated"), nil} {
+		if err := core.Compact(summary, 2, nil); err != nil {
+			test.Fatal(err)
+		}
+		request, err := session.BuildRequest(core.Context())
+		if err != nil {
+			test.Fatal(err)
+		}
+		entries := core.Context().Items
+		counted := append([]*session.Entry(nil), entries[2:8]...)
+		if len(summary) > 0 {
+			counted = append(counted, entries[len(entries)-1])
+		}
+		var expected int64
+		for _, entry := range counted {
+			body, err := json.Marshal(entry.Item)
+			if err != nil {
+				test.Fatal(err)
+			}
+			expected += int64(len(body))
+		}
+		if count, size := liveLoad(core, 2); count != len(request.Messages) || size != expected {
+			test.Fatalf("count=%d bytes=%d; expected %d/%d", count, size, len(request.Messages), expected)
+		}
+	}
+}
+
+func TestAutoCutWithinRetainedHistory(test *testing.T) {
+	core := turns(test, 12)
+	if err := core.Compact(txt("old summary"), 2, nil); err != nil {
+		test.Fatal(err)
+	}
+	ask(test, core)
+	compactor := &Compactor{Auto: true, Window: 6000, MaxOutput: 1000, Headroom: 100}
+	compactor.Summarize = func(_ context.Context, request session.Request) (string, error) {
+		if request.Messages[0].Content[0].Text != "old summary" {
+			test.Fatal("lost active summary before its physical location")
+		}
+		return "updated summary", nil
+	}
+	view, _, err := compactor.Plan(test.Context(), "cut", core, false)
+	if err != nil || view == nil || view.Upto <= 2 || view.Upto >= 24 {
+		test.Fatalf("view=%v err=%v", view, err)
 	}
 }
 

@@ -107,6 +107,16 @@ func (c *Ctx) Workdir() string {
 	return c.workdir
 }
 
+func (c *Ctx) WithWorkdir(dir string) *Ctx {
+	if c == nil {
+		return New(Options{Workdir: dir})
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return &Ctx{tenant: c.tenant, workdir: dir, session: c.session, meta: c.meta, use: c.use,
+		untrusted: c.untrusted, trigger: c.trigger, reResolve: c.reResolve, scope: c.scope}
+}
+
 // SetWorkdir 内核在会话打开与 set_workdir 时设置工作目录（回合之间才会变）。
 func (c *Ctx) SetWorkdir(dir string) {
 	if c == nil {

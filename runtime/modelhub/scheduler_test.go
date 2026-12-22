@@ -2,6 +2,7 @@ package modelhub
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -125,7 +126,7 @@ func TestRetryThenSuccessWithReset(t *testing.T) {
 	if resets != 1 || len(deltas) != 2 {
 		t.Fatalf("重试前应发 Reset：resets=%d deltas=%v", resets, deltas)
 	}
-	if ad.calls[0] != "m1|need-1#0" || ad.calls[1] != "m1|need-1#0" {
+	if len(ad.calls) != 2 || len(*spans) != 2 || ad.calls[0] != ad.calls[1] || !strings.HasPrefix((*spans)[0].AttemptKey, "need-1#0-") || (*spans)[0].AttemptKey != (*spans)[1].AttemptKey {
 		t.Fatalf("同项重试应沿用 attempt key: %v", ad.calls)
 	}
 	if len(*spans) != 2 || (*spans)[1].Usage.CacheRead != 6 || (*spans)[0].Code != CodeServer || (*spans)[1].ShellHash == "" {
@@ -140,13 +141,32 @@ func TestFallbackChangesAttemptKey(t *testing.T) {
 		}
 		return []Event{done("备用")}
 	}}
-	h, _ := testHub(t, ad, twoModels)
+	h, spans := testHub(t, ad, twoModels)
 	_, _, d, f, _ := collect(h.Call(context.Background(), req("need-2")))
 	if f != nil || d == nil {
 		t.Fatalf("Auth 应换下一项并成功: %v", f)
 	}
-	if len(ad.calls) != 2 || ad.calls[1] != "m2|need-2#1" {
+	if len(ad.calls) != 2 || len(*spans) != 2 || (*spans)[0].Model != "a/m1" || (*spans)[1].Model != "b/m2" ||
+		(*spans)[0].AttemptKey == (*spans)[1].AttemptKey || !strings.HasPrefix((*spans)[1].AttemptKey, "need-2#1-") {
 		t.Fatalf("换项应换 attempt key、Auth 不重试: %v", ad.calls)
+	}
+}
+
+func TestAttemptKeyTracksEffectiveRequest(test *testing.T) {
+	adapter := &fakeAdapter{script: func(int, Endpoint) []Event { return []Event{done("ok")} }}
+	call := func(catalog, text string) string {
+		hub, spans := testHub(test, adapter, catalog)
+		request := req("fixed")
+		request.Req.Messages = []session.Message{{Role: "user", Content: session.Content{session.NewTextPart(text)}}}
+		_, _, reply, failure, _ := collect(hub.Call(test.Context(), request))
+		if failure != nil || reply == nil || len(*spans) != 1 {
+			test.Fatalf("reply=%v failure=%v spans=%+v", reply, failure, *spans)
+		}
+		return (*spans)[0].AttemptKey
+	}
+	initial := call(twoModels, "history")
+	if initial != call(twoModels, "history") || initial == call(twoModels, "summary") || initial == call(strings.ReplaceAll(twoModels, "a/m1", "a/m3"), "history") {
+		test.Fatalf("相同请求重放应沿用键，重新压缩、同序号换模型应换键：%v", adapter.calls)
 	}
 }
 

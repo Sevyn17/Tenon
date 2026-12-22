@@ -6,6 +6,7 @@ package compactbasic
 import (
 	"github.com/Sevyn17/tenon/runtime/assemble"
 	"github.com/Sevyn17/tenon/runtime/component"
+	"github.com/Sevyn17/tenon/runtime/store"
 )
 
 // PointBeforeCompact 登记 BeforeCompact，返回错误即拒绝本次压缩。
@@ -47,6 +48,7 @@ func (p *compactPlugin) Setup(cx *component.Registrar) error {
 		return err
 	}
 	c := &Compactor{Auto: cfg.Auto, Headroom: cfg.Headroom, KeepRatio: cfg.KeepRatio}
+	component.RegisterAt(cx, assemble.OnSessionDelete, "compact-basic", store.Cleaner(c.ForgetSession))
 	p.c, p.m, p.model, p.seenAt = c, m, cfg.Model, m.Model
 	bind(c, m, cfg.Model)
 	items := cx.PointItems(PointBeforeCompact)
@@ -73,25 +75,13 @@ func (p *compactPlugin) Start(*component.Scope) error {
 	return nil
 }
 
-// bind 摘要模型（配置的，空 = 会话缺省模型）与窗口：窗口取会话模型计划内最小窗口（plugin-manager §5.2）；
-// 摘要模型窗口更小时取更小者。
 func bind(c *Compactor, m *assemble.Models, model string) {
 	alias := model
 	if alias == "" {
 		alias = m.Model
 	}
 	c.Model, c.Summarize = alias, HubSummarizer(m.Hub, alias)
-	cat := m.Hub.Catalog()
-	for _, a := range []string{m.Model, alias} {
-		p, err := cat.Resolve(a)
-		if err != nil {
-			continue
-		}
-		if w := cat.MinWindow(p); w > 0 && (c.Window == 0 || w < c.Window) {
-			c.Window = w
-			if md, _, err := cat.Lookup(p[0].Model); err == nil {
-				c.MaxOutput = md.MaxOutput
-			}
-		}
-	}
+	c.hub, c.defaultModel, c.summaryModel = m.Hub, m.Model, model
+	budget := c.modelBudget(m.Model, nil)
+	c.Window, c.MaxOutput = budget.window, budget.window-budget.available
 }

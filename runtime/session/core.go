@@ -14,6 +14,7 @@ package session
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -122,6 +123,32 @@ func (c *Core) Context() Context {
 // Snapshot 取快照（任何状态可用；共享底层数组，约定不可变）。
 func (c *Core) Snapshot() Snapshot {
 	return Snapshot{Header: c.hdr.clone(), Base: c.base, Entries: c.items}
+}
+
+func (c *Core) IdleCandidate() (*Core, error) {
+	if c.hdr.Status != StatusIdle {
+		return nil, ErrNotIdle
+	}
+	candidate := *c
+	candidate.hdr = c.hdr.clone()
+	candidate.wire = nil
+	return &candidate, nil
+}
+
+func (c *Core) CompactWindow() (*Core, error) {
+	base := c.hdr.CompactionBase
+	if base <= c.base {
+		return c, nil
+	}
+	if base > c.absLen() {
+		return nil, ErrState
+	}
+	window, err := Restore(Snapshot{Header: c.hdr.clone(), Base: base, Entries: slices.Clone(c.items[base-c.base:])})
+	if err != nil {
+		return nil, err
+	}
+	window.now, window.genID = c.now, c.genID
+	return window, nil
 }
 
 // clone 复制头部（条目本体共享）。Ext 浅复制——键空间由宿主管理，值约定不可变。
@@ -505,6 +532,8 @@ func (c *Core) Rewind(to int) error {
 	c.hdr.LogLen = c.absLen()
 	if c.hdr.LogLen == 0 {
 		c.hdr.LastEntryID = ""
+	} else if len(c.items) > 0 {
+		c.hdr.LastEntryID = c.items[len(c.items)-1].ID
 	}
 	return nil
 }
