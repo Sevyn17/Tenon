@@ -40,6 +40,39 @@ function validRewindResult(result: unknown): boolean {
   return typeof target === "number" && Number.isSafeInteger(target) && target >= 0;
 }
 
+/** 判断扩展命令的成功结果能否确认；返回 true 才算成功。 */
+export type ResultCheck = (result: unknown) => boolean;
+
+/** 回执保护：登记的命令与原生 session.rewind 一样，发出后回执不确定时返回不可重试的 conflict / rewind_unknown。 */
+export interface ReceiptOptions {
+  /**
+   * 扩展命令名 → 成功结果校验。适合发出后可能已产生副作用、不能自动重发或补偿的产品命令（如带文件的回退）。
+   * 以下情形按结果未知处理：已发出后断线、关闭或 Wails 换运行时；应答同时带 result 与 error；
+   * ok 不是布尔值；失败缺少错误码；成功结果未通过校验或校验抛错。明确的协议拒绝保留原错误。
+   * 传输创建时复制登记表，之后修改原对象不生效。session.rewind 固定使用内置校验，不能登记。
+   */
+  rewindCommands?: Record<string, ResultCheck>;
+}
+
+function receiptGuard(opts: ReceiptOptions = {}): (cmd: string) => ResultCheck | undefined {
+  const checks = new Map<string, ResultCheck>();
+  for (const [name, check] of Object.entries(opts.rewindCommands ?? {})) {
+    if (!name || name === "session.rewind" || typeof check !== "function") {
+      throw new TypeError(`invalid rewind command registration: ${JSON.stringify(name)}`);
+    }
+    checks.set(name, check);
+  }
+  return (cmd) => (cmd === "session.rewind" ? validRewindResult : checks.get(cmd));
+}
+
+function confirmed(check: ResultCheck, result: unknown): boolean {
+  try {
+    return check(result) === true;
+  } catch {
+    return false;
+  }
+}
+
 function callError(err: unknown, rewind: boolean): ApiError {
   if (err instanceof ApiError) return err;
   const msg = err instanceof Error ? err.message : String(err);
@@ -84,9 +117,14 @@ export interface WailsNames {
 
 /**
  * Wails 传输。运行时由 Wails 资源服务器在 /wails/runtime.js 提供；不打包、不引 npm 依赖。
- * 参数可以是运行时地址，也可以直接给运行时（测试用）；names 覆盖方法与事件名。
+ * 参数可以是运行时地址，也可以直接给运行时（测试用）；names 覆盖方法与事件名；opts 登记需要回执保护的扩展命令。
  */
-export function wailsTransport(runtime: string | Promise<WailsRuntime> = "/wails/runtime.js", names: WailsNames = {}): Transport {
+export function wailsTransport(
+  runtime: string | Promise<WailsRuntime> = "/wails/runtime.js",
+  names: WailsNames = {},
+  opts: ReceiptOptions = {},
+): Transport {
+  const guard = receiptGuard(opts);
   const WAILS_METHOD_NAME = names.method ?? WAILS_METHOD;
   const WAILS_EVENT_NAME = names.event ?? WAILS_EVENT;
   const WAILS_RECONNECTED_NAME = names.reconnectedEvent ?? WAILS_RECONNECTED_EVENT;
@@ -103,7 +141,8 @@ export function wailsTransport(runtime: string | Promise<WailsRuntime> = "/wails
   };
   return {
     async call(cmd, args) {
-      const rewind = cmd === "session.rewind";
+      const check = guard(cmd);
+      const rewind = check !== undefined;
       const current = rewinds;
       const bridge = await rt;
       if (!bridge || closed || (rewind && current !== rewinds)) {
@@ -124,7 +163,7 @@ export function wailsTransport(runtime: string | Promise<WailsRuntime> = "/wails
           invalidated.then(resolve, reject);
         }) : await request;
         const result = typeof out === "string" && out !== "" ? JSON.parse(out) : out;
-        if (rewind && !validRewindResult(result)) throw rewindUnknown();
+        if (check && !confirmed(check, result)) throw rewindUnknown();
         return result;
       } catch (error) {
         throw callError(error, rewind && sent);
@@ -177,7 +216,7 @@ export function wailsTransport(runtime: string | Promise<WailsRuntime> = "/wails
 // ---- WebSocket ----
 
 interface Pending {
-  rewind: boolean;
+  check?: ResultCheck;
   resolve(v: unknown): void;
   reject(e: unknown): void;
 }
@@ -187,8 +226,15 @@ export const HEARTBEAT_MS = 25_000;
 /** 发出心跳后这么久没收到任何帧，判定连接已死（电脑休眠、网络切换留下的半开连接），主动关掉走重连。 */
 export const HEARTBEAT_TIMEOUT_MS = 10_000;
 
-/** WebSocket 传输。断线后按退避自动重连（1s 起，最多 10s）；心跳见 HEARTBEAT_MS。 */
-export function wsTransport(url: string, opts: { heartbeatMs?: number; heartbeatTimeoutMs?: number } = {}): Transport {
+/** WebSocket 传输选项。 */
+export interface WSOptions extends ReceiptOptions {
+  heartbeatMs?: number;
+  heartbeatTimeoutMs?: number;
+}
+
+/** WebSocket 传输。断线后按退避自动重连（1s 起，最多 10s）；心跳见 HEARTBEAT_MS；回执保护见 ReceiptOptions。 */
+export function wsTransport(url: string, opts: WSOptions = {}): Transport {
+  const guard = receiptGuard(opts);
   const beatMs = opts.heartbeatMs ?? HEARTBEAT_MS;
   const beatTimeoutMs = opts.heartbeatTimeoutMs ?? HEARTBEAT_TIMEOUT_MS;
   let ws: WebSocket | null = null;
@@ -231,7 +277,7 @@ export function wsTransport(url: string, opts: { heartbeatMs?: number; heartbeat
     rejectOpen?.(disconnected());
     rejectOpen = undefined;
     for (const request of pending.values()) {
-      request.reject(request.rewind ? rewindUnknown() : new ApiError({ code: "internal", message: "connection lost", retry: true }));
+      request.reject(request.check ? rewindUnknown() : new ApiError({ code: "internal", message: "connection lost", retry: true }));
     }
     pending.clear();
   };
@@ -283,8 +329,8 @@ export function wsTransport(url: string, opts: { heartbeatMs?: number; heartbeat
         const p = pending.get(f.id);
         if (!p) return;
         pending.delete(f.id);
-        if (p.rewind) {
-          const success = f.ok === true && !f.error && validRewindResult(f.result);
+        if (p.check) {
+          const success = f.ok === true && !f.error && confirmed(p.check, f.result);
           const failure = f.ok === false && typeof f.error?.code === "string" && f.error.code !== "" && f.result === undefined;
           if (!success && !failure) return p.reject(rewindUnknown());
         }
@@ -301,7 +347,7 @@ export function wsTransport(url: string, opts: { heartbeatMs?: number; heartbeat
       if (socket !== ws || socket.readyState !== WebSocket.OPEN) throw disconnected();
       const id = String(++seq);
       return new Promise((resolve, reject) => {
-        pending.set(id, { rewind: cmd === "session.rewind", resolve, reject });
+        pending.set(id, { check: guard(cmd), resolve, reject });
         try {
           socket.send(JSON.stringify({ id, cmd, args: args ?? {} }));
         } catch (e) {
@@ -328,17 +374,17 @@ export function wsTransport(url: string, opts: { heartbeatMs?: number; heartbeat
   };
 }
 
-/** 按页面地址选择传输：URL 带 ?ws=<地址> 或 ?token=<令牌>（同源 /api）时用 WebSocket，否则用 Wails。 */
-export function autoTransport(loc: Location = location): Transport {
+/** 按页面地址选择传输：URL 带 ?ws=<地址> 或 ?token=<令牌>（同源 /api）时用 WebSocket，否则用 Wails。opts 对两种传输都生效。 */
+export function autoTransport(loc: Location = location, opts: ReceiptOptions = {}): Transport {
   const q = new URLSearchParams(loc.search);
   const ws = q.get("ws");
   const token = q.get("token");
-  if (ws) return wsTransport(ws);
+  if (ws) return wsTransport(ws, opts);
   if (token !== null) {
     const proto = loc.protocol === "https:" ? "wss:" : "ws:";
-    return wsTransport(`${proto}//${loc.host}/api?token=${encodeURIComponent(token)}`);
+    return wsTransport(`${proto}//${loc.host}/api?token=${encodeURIComponent(token)}`, opts);
   }
-  return wailsTransport();
+  return wailsTransport(undefined, {}, opts);
 }
 
 /** 连接：类型化的 call、事件订阅与连接状态。由 createClient 持有；也可直接用。 */

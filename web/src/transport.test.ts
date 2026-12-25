@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "./commands";
 import { createSessionStore } from "./session";
-import { connect, wsTransport, type Transport } from "./transport";
+import { connect, wsTransport, type ReceiptOptions, type Transport } from "./transport";
 import type { Envelope } from "./wire.gen";
 
 /** 假 WebSocket：记录发出的帧，测试手动触发 open / message / close。 */
@@ -346,5 +346,98 @@ describe("connect关闭", () => {
     conn.close();
     emit({ v: 2, session: "s", kind: "turn.ended", at: 0, data: {} });
     expect(seen).toEqual([]);
+  });
+});
+
+describe("wsTransport 扩展命令回执保护", () => {
+  const ext = "x.changes.rewind";
+  const unknown = { code: "conflict", reason: "rewind_unknown", retry: false };
+  const fileConflict = { code: "conflict", message: "file conflict", retry: false, details: { reason: "file_conflict" } };
+  const check = (result: unknown) => typeof (result as { to?: unknown } | null)?.to === "number";
+
+  const setup = (opts: ReceiptOptions = { rewindCommands: { [ext]: check } }) => {
+    const connection = connect(wsTransport("ws://x/ws", opts));
+    const socket = FakeWS.all[0];
+    socket.open();
+    const reply = (cmd: string, response: object) => {
+      const pending = connection.call(cmd as never, { session: "s", to_turn: 1, if_cursor: 0 } as never);
+      const { id } = JSON.parse(socket.sent.at(-1)!);
+      socket.recv({ id, ...response });
+      return pending;
+    };
+    return { connection, socket, reply };
+  };
+
+  it("T05：应答同时带 result 和 error 时按结果未知处理，不当成功或文件冲突", async () => {
+    const { connection, reply } = setup();
+    await expect(reply(ext, { ok: true, result: { to: 1 }, error: fileConflict })).rejects.toMatchObject(unknown);
+    await expect(reply(ext, { ok: false, result: { to: 1 }, error: fileConflict })).rejects.toMatchObject(unknown);
+    await expect(reply("session.rewind", { ok: true, result: { to: 1 }, error: fileConflict })).rejects.toMatchObject(unknown);
+    connection.close();
+  });
+
+  it("登记的扩展命令保留确定的成功与明确的拒绝，其余回执待核对", async () => {
+    const { connection, reply } = setup();
+    await expect(reply(ext, { ok: true, result: { to: 0 } })).resolves.toEqual({ to: 0 });
+    await expect(reply(ext, { ok: false, error: fileConflict })).rejects.toMatchObject({ code: "conflict", reason: "file_conflict" });
+    for (const invalid of [{ ok: true }, { ok: true, result: {} }, { ok: "true", result: { to: 0 } }, { ok: false }, { ok: false, error: {} }, { result: { to: 0 } }]) {
+      await expect(reply(ext, invalid)).rejects.toMatchObject(unknown);
+    }
+    connection.close();
+  });
+
+  it("校验函数抛错或返回非 true 时待核对", async () => {
+    const { connection, reply } = setup({
+      rewindCommands: {
+        [ext]: () => { throw new Error("bad"); },
+        "x.other": (() => 1) as never,
+      },
+    });
+    await expect(reply(ext, { ok: true, result: { to: 0 } })).rejects.toMatchObject(unknown);
+    await expect(reply("x.other", { ok: true, result: { to: 0 } })).rejects.toMatchObject(unknown);
+    connection.close();
+  });
+
+  it.each(["断线", "主动关闭"])("登记的扩展命令已发送后%s：待核对，迟到成功不改变结果，不重发", async (action) => {
+    const { connection, socket } = setup();
+    const pending = connection.call(ext as never, {} as never);
+    const frame = JSON.parse(socket.sent[0]);
+    if (action === "断线") socket.close();
+    else connection.close();
+    await expect(pending).rejects.toMatchObject(unknown);
+    socket.recv({ id: frame.id, ok: true, result: { to: 0 } });
+    await vi.advanceTimersByTimeAsync(1000);
+    if (action === "断线") {
+      FakeWS.all[1].open();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(FakeWS.all[1].sent).toEqual([]);
+    }
+    expect(socket.sent).toHaveLength(1);
+    connection.close();
+  });
+
+  it("未登记的扩展命令行为不变；发送前失败不是结果未知", async () => {
+    const { connection, socket, reply } = setup();
+    await expect(reply("x.plain", { ok: true, result: { to: 1 }, error: fileConflict })).resolves.toEqual({ to: 1 });
+    const lost = connection.call("x.plain" as never, {} as never);
+    socket.close();
+    await expect(lost).rejects.toMatchObject({ code: "internal", retry: true });
+    await vi.advanceTimersByTimeAsync(1000);
+    const next = FakeWS.all[1];
+    next.open();
+    next.send = () => { throw new Error("not sent"); };
+    await expect(connection.call(ext as never, {} as never)).rejects.toMatchObject({ code: "internal", reason: "" });
+    connection.close();
+  });
+
+  it("登记表在创建时复制并校验", async () => {
+    const rewindCommands: Record<string, (r: unknown) => boolean> = { [ext]: check };
+    const { connection, reply } = setup({ rewindCommands });
+    delete rewindCommands[ext];
+    await expect(reply(ext, { ok: true, result: {} })).rejects.toMatchObject(unknown);
+    connection.close();
+    expect(() => wsTransport("ws://x/ws", { rewindCommands: { "session.rewind": check } })).toThrow(TypeError);
+    expect(() => wsTransport("ws://x/ws", { rewindCommands: { "": check } })).toThrow(TypeError);
+    expect(() => wsTransport("ws://x/ws", { rewindCommands: { [ext]: "yes" as never } })).toThrow(TypeError);
   });
 });

@@ -1,6 +1,6 @@
 // @tenon/client：Tenon 应用协议（protocol 2）的 TypeScript SDK，不依赖 UI 框架。
 
-import { autoTransport, connect, type Connection, type Transport } from "./transport";
+import { autoTransport, connect, type Connection, type ReceiptOptions, type Transport } from "./transport";
 import { createSessionStore, type SessionStore } from "./session";
 import { CAP_CHANGED_FULL, CAP_QUERY, createSessionsStore, type SessionsStore } from "./sessions";
 import { createInteractionsStore, type InteractionsStore } from "./interactions";
@@ -25,6 +25,8 @@ export interface ClientOptions {
   uploadURL?: string;
   /** 传输；缺省按页面地址自动选（?ws= / ?token= 用 WebSocket，否则 Wails）。 */
   transport?: Transport;
+  /** 缺省传输的回执保护登记（见 ReceiptOptions）。自带 transport 时在创建传输时传入，两者同时给会报错。 */
+  rewindCommands?: ReceiptOptions["rewindCommands"];
   /** hello 里上报的客户端名。 */
   client?: string;
   /** 应用指定的父会话 ID 路径：缺省列表不列子会话、sessions.children 按它查。 */
@@ -90,7 +92,10 @@ function uploadFile(url: string, session: string, file: File, onProgress?: (p: n
 }
 
 export function createClient(opts: ClientOptions = {}): Client {
-  const conn = connect(opts.transport ?? autoTransport());
+  if (opts.transport && opts.rewindCommands) {
+    throw new TypeError("rewindCommands must be passed to the transport when a transport is provided");
+  }
+  const conn = connect(opts.transport ?? autoTransport(undefined, { rewindCommands: opts.rewindCommands }));
   const hello = createStore<HelloResult | null>(null);
   let handshake = 0;
   const has = (cap: string) => hello.get()?.capabilities.includes(cap) ?? false;

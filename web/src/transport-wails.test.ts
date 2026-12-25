@@ -368,3 +368,54 @@ describe("wailsTransport生命周期与恢复快照", () => {
     client.close();
   });
 });
+
+describe("wailsTransport 扩展命令回执保护", () => {
+  const ext = "x.changes.rewind";
+  const unknown = { code: "conflict", reason: "rewind_unknown", retry: false };
+  const opts = { rewindCommands: { [ext]: (r: unknown) => typeof (r as { to?: unknown } | null)?.to === "number" } };
+
+  it.each(["切换运行时", "关闭"])("已发出后%s：待核对，迟到成功不改变结果", async (action) => {
+    const runtime = fakeRuntime();
+    let finish!: (value: string) => void;
+    runtime.rt.Call.ByName = () => new Promise<string>((resolve) => { finish = resolve; });
+    const connection = connect(wailsTransport(Promise.resolve(runtime.rt), {}, opts));
+    const pending = connection.call(ext as never, {} as never);
+    await flush();
+    if (action === "关闭") connection.close();
+    else runtime.fire(WAILS_RECONNECTED_EVENT, {});
+    await expect(pending).rejects.toMatchObject(unknown);
+    finish('{"to":0}');
+    await flush();
+    connection.close();
+  });
+
+  it("保留确定的成功与明确的拒绝，无效结果和无法解析的错误待核对", async () => {
+    const runtime = fakeRuntime();
+    const connection = connect(wailsTransport(Promise.resolve(runtime.rt), {}, opts));
+    runtime.rt.Call.ByName = async () => '{"to":0}';
+    await expect(connection.call(ext as never, {} as never)).resolves.toEqual({ to: 0 });
+    runtime.rt.Call.ByName = async () => { throw new Error('{"code":"conflict","details":{"reason":"file_conflict"}}'); };
+    await expect(connection.call(ext as never, {} as never)).rejects.toMatchObject({ code: "conflict", reason: "file_conflict" });
+    runtime.rt.Call.ByName = async () => { throw new Error("bridge gone"); };
+    await expect(connection.call(ext as never, {} as never)).rejects.toMatchObject(unknown);
+    for (const invalid of ["{", "{}", "", '{"to":"0"}']) {
+      runtime.rt.Call.ByName = async () => invalid;
+      await expect(connection.call(ext as never, {} as never)).rejects.toMatchObject(unknown);
+    }
+    runtime.rt.Call.ByName = async () => "{}";
+    await expect(connection.call("x.plain" as never, {} as never)).resolves.toEqual({});
+    connection.close();
+  });
+
+  it("尚未派发就换代时不调用旧命令；createClient 拒绝重复登记方式", async () => {
+    const runtime = fakeRuntime();
+    const connection = connect(wailsTransport(Promise.resolve(runtime.rt), {}, opts));
+    await flush();
+    const waiting = connection.call(ext as never, {} as never);
+    runtime.fire(WAILS_RECONNECTED_EVENT, {});
+    await expect(waiting).rejects.toMatchObject({ code: "internal", reason: "" });
+    expect(runtime.calls).toEqual([]);
+    connection.close();
+    expect(() => createClient({ transport: wailsTransport(Promise.resolve(runtime.rt)), rewindCommands: opts.rewindCommands })).toThrow(TypeError);
+  });
+});
