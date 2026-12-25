@@ -441,3 +441,86 @@ describe("wsTransport 扩展命令回执保护", () => {
     expect(() => wsTransport("ws://x/ws", { rewindCommands: { [ext]: "yes" as never } })).toThrow(TypeError);
   });
 });
+
+describe("wsTransport T06 受保护请求的矛盾帧", () => {
+  const ext = "x.changes.rewind";
+  const unknown = { code: "conflict", reason: "rewind_unknown", retry: false };
+  const isRewind = (r: unknown) => typeof (r as { to?: unknown } | null)?.to === "number";
+  const event: Envelope = { v: 2, kind: "session.synced", session: "s", at: 1, data: { cursor: 0 } };
+
+  const setup = () => {
+    const connection = connect(wsTransport("ws://x/ws", { rewindCommands: { [ext]: isRewind } }));
+    const socket = FakeWS.all[0];
+    socket.open();
+    const events: Envelope[] = [];
+    connection.onEvent((e) => events.push(e));
+    const send = (cmd: string) => {
+      const pending = connection.call(cmd as never, { session: "s", to_turn: 1, if_cursor: 0 } as never);
+      const { id } = JSON.parse(socket.sent.at(-1)!);
+      return { pending, id };
+    };
+    return { connection, socket, events, send };
+  };
+
+  it.each(["session.rewind", ext])("%s：成功帧带任意值的 error 字段都待核对", async (cmd) => {
+    const { connection, socket, send } = setup();
+    for (const error of [false, 0, null, "", {}, undefined]) {
+      const { pending, id } = send(cmd);
+      socket.onmessage?.({ data: `{"id":${JSON.stringify(id)},"ok":true,"result":{"to":1},"error":${error === undefined ? "null" : JSON.stringify(error)}}` });
+      await expect(pending).rejects.toMatchObject(unknown);
+    }
+    expect(socket.sent.filter((s) => JSON.parse(s).cmd === cmd)).toHaveLength(6);
+    connection.close();
+  });
+
+  it.each(["session.rewind", ext])("%s：失败帧带任意值的 result 字段都待核对", async (cmd) => {
+    const { connection, socket, send } = setup();
+    for (const result of [null, false, 0, ""]) {
+      const { pending, id } = send(cmd);
+      socket.recv({ id, ok: false, error: { code: "conflict", details: { reason: "stale" } }, result });
+      await expect(pending).rejects.toMatchObject(unknown);
+    }
+    connection.close();
+  });
+
+  it.each(["session.rewind", ext])("%s：回执混入 event 时立即待核对，不派发混入的事件，之后正常事件照常派发", async (cmd) => {
+    const { connection, socket, events, send } = setup();
+    for (const frame of [
+      { ok: true, result: { to: 1 }, event },
+      { ok: false, error: { code: "conflict", details: { reason: "stale" } }, event },
+      { event },
+      { event: null },
+    ]) {
+      const { pending, id } = send(cmd);
+      let settled = false;
+      void pending.then(() => (settled = true), () => (settled = true));
+      socket.recv({ id, ...frame });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toBe(true);
+      await expect(pending).rejects.toMatchObject(unknown);
+    }
+    expect(events).toEqual([]);
+    socket.recv({ event });
+    expect(events).toEqual([event]);
+    expect(socket.sent.filter((s) => JSON.parse(s).cmd === cmd)).toHaveLength(4);
+    connection.close();
+  });
+
+  it("确定的成功与明确的拒绝、迟到的重复回执、普通命令语义保持不变", async () => {
+    const { connection, socket, events, send } = setup();
+    const ok = send("session.rewind");
+    socket.recv({ id: ok.id, ok: true, result: { to: 0 } });
+    await expect(ok.pending).resolves.toEqual({ to: 0 });
+    const denied = send(ext);
+    socket.recv({ id: denied.id, ok: false, error: { code: "conflict", details: { reason: "file_conflict" }, retry: false } });
+    await expect(denied.pending).rejects.toMatchObject({ code: "conflict", reason: "file_conflict" });
+    socket.recv({ id: ok.id, ok: true, result: { to: 0 }, event });
+    expect(events).toEqual([event]);
+    const plain = send("session.get");
+    socket.recv({ id: plain.id, event });
+    expect(events).toEqual([event, event]);
+    socket.recv({ id: plain.id, ok: true, result: { id: "s" }, error: null });
+    await expect(plain.pending).resolves.toEqual({ id: "s" });
+    connection.close();
+  });
+});

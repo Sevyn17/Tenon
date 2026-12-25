@@ -14,6 +14,10 @@
 
 - `@tenon/client` 新增回执保护登记：`wsTransport(url, { rewindCommands })`、`wailsTransport(runtime, names, { rewindCommands })`、`autoTransport(loc, { rewindCommands })` 及 `createClient({ rewindCommands })`。登记的扩展命令复用原生 `session.rewind` 的回执分类和连接换代保护：已发出后断线、关闭、Wails 换运行时，应答同时带 `result` 与 `error`，或成功结果未通过应用校验时，返回不可重试的 `conflict / rewind_unknown`。未登记命令行为不变，Tenon 不内置产品命令名。
 
+### 修复
+
+- `@tenon/client` 的 WebSocket 传输对原生 `session.rewind` 和已登记命令按字段是否存在判断回执：成功帧出现 `error` 字段（即使值为 `false`、`0`、`null` 或 `""`），或失败帧出现 `result` 字段，均返回 `conflict / rewind_unknown`。关联到受保护请求 ID 的帧混入 `event` 时，先于事件派发立即拒绝为结果未知，混入的事件不派发，不重发；独立的事件帧、确定的成功、明确的拒绝和普通命令不变。
+
 ### 破坏性变更
 
 - 默认提示不再将所有会话设为编程助手；编程产品可显式选择 `prompt.Coding`。定义中的角色不再依赖提示词组件。模型中间件可收窄工具、追加内容，但不能改写已渲染的系统与消息前缀，也不能扩展工具。

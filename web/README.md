@@ -25,7 +25,7 @@ await session.send("你好");
 - 重连退避期间点击重试不会把输入排到新连接上，失败项保留。重连后，只有同一次订阅成功且回放完成，才能判断是否重投；新快照本身不代表回放完成。列表事件是易失的，重连后重新查询。
 - 插话仅在首次收到 `invalid` 且 `ApiError.reason === "no_active_turn"`、输入仍待发且本地回合和订阅未换代时，才改用普通发送。旧端不带原因时保留失败项，不能按错误文案猜测。反过来，旧客户端仍可能误发，建议两端一起升级。
 - `session.retry(client_id)` 不会把失败的插话升级成普通消息。原回合不可确认时，重试可直接返回，应用应检查 `session.get().outbox`，交由用户核对、丢弃或重新输入。若已改用普通发送但回执丢失，重试沿用普通发送和原键。
-- 回退前固定用户所见的会话、目标回合和 `if_cursor`（`0` 有效）。`stale` 表示所见历史已过期，刷新后重新确认；`{to: 0}` 是成功。原生 `session.rewind` 在 WS 或 Wails 发出后丢失回执时，`ApiError.reason` 为 `rewind_unknown`，`retry` 为 `false`。这不表示未提交。先核对历史和事件，不自动重发、补偿或发送下一条消息。产品自定义命令默认不做此分类；需要时在创建传输时登记，例如 `createClient({ rewindCommands: { "x.changes.rewind": isRewindResult } })` 或 `wsTransport(url, { rewindCommands })`。登记后，已发出未确认、应答同时带 `result` 与 `error`、成功结果未通过校验都返回 `rewind_unknown`，明确拒绝保留原错误。
+- 回退前固定用户所见的会话、目标回合和 `if_cursor`（`0` 有效）。`stale` 表示所见历史已过期，刷新后重新确认；`{to: 0}` 是成功。原生 `session.rewind` 在 WS 或 Wails 发出后丢失回执时，`ApiError.reason` 为 `rewind_unknown`，`retry` 为 `false`。这不表示未提交。先核对历史和事件，不自动重发、补偿或发送下一条消息。产品自定义命令默认不做此分类；需要时在创建传输时登记，例如 `createClient({ rewindCommands: { "x.changes.rewind": isRewindResult } })` 或 `wsTransport(url, { rewindCommands })`。登记后，已发出未确认、应答同时带 `result` 与 `error`（按字段是否存在判断，`error: null` 也算）、回执混入 `event`、成功结果未通过校验都返回 `rewind_unknown`，明确拒绝保留原错误。
 
 ## 维护边界
 

@@ -321,6 +321,20 @@ export function wsTransport(url: string, opts: WSOptions = {}): Transport {
           return;
         }
         if (!f || typeof f !== "object") return;
+        // 受保护的请求按字段是否存在判断：值为 false / 0 / null / "" 也算出现。关联到它的帧混入 event 时
+        // 先于事件派发拒绝为结果未知，混入的事件不派发。
+        const has = (key: string) => Object.hasOwn(f, key);
+        const guarded = typeof f.id === "string" ? pending.get(f.id) : undefined;
+        if (guarded?.check) {
+          pending.delete(f.id!);
+          const success = f.ok === true && !has("error") && !has("event") && confirmed(guarded.check, f.result);
+          const failure = f.ok === false && has("error") && !has("result") && !has("event")
+            && typeof f.error?.code === "string" && f.error.code !== "";
+          if (success) guarded.resolve(f.result);
+          else if (failure) guarded.reject(new ApiError(f.error!));
+          else guarded.reject(rewindUnknown());
+          return;
+        }
         if (f.event) {
           emit(f.event);
           return;
@@ -329,11 +343,6 @@ export function wsTransport(url: string, opts: WSOptions = {}): Transport {
         const p = pending.get(f.id);
         if (!p) return;
         pending.delete(f.id);
-        if (p.check) {
-          const success = f.ok === true && !f.error && confirmed(p.check, f.result);
-          const failure = f.ok === false && typeof f.error?.code === "string" && f.error.code !== "" && f.result === undefined;
-          if (!success && !failure) return p.reject(rewindUnknown());
-        }
         if (f.ok) p.resolve(f.result);
         else p.reject(new ApiError(f.error ?? { code: "internal", message: "unknown error", retry: false }));
       };
