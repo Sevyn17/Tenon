@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"sync"
 
@@ -104,12 +105,14 @@ type Sessions struct {
 	// mode.setDefault 只写文件、不改当前进程的缺省档位；值是给人看的原因。
 	Pinned string
 
-	mu     sync.Mutex
-	state  map[string]*sessState
-	tick   uint64         // 最近使用计数（state 超过 MaxCached 时按它淘汰）
-	gen    map[Mode]int   // 档位定义变化次数（Notice 用）
-	items  []toolhub.Item // 权限项注册表（首个会话装配时登记，mode show / 档位标注用）
-	lookup func(tool string) []toolhub.Item
+	persistent bool // 插件装配使用持久头，工具执行前不信任缓存
+	force      Mode // 启动参数固定的档位；与普通默认分开
+	mu         sync.Mutex
+	state      map[string]*sessState
+	tick       uint64         // 最近使用计数（state 超过 MaxCached 时按它淘汰）
+	gen        map[Mode]int   // 档位定义变化次数（Notice 用）
+	items      []toolhub.Item // 权限项注册表（首个会话装配时登记，mode show / 档位标注用）
+	lookup     func(tool string) []toolhub.Item
 	// itemTools 权限项 → 管的工具名（首个会话装配时登记，mode.show 用）
 	itemTools map[string][]string
 	// defDefault 顶层会话定义的 [use.permission] default（Mortise docs/75 P1）：会话装配时登记，
@@ -148,12 +151,17 @@ func (s *Sessions) sessionDefault(id string) Mode {
 	return m
 }
 
+// 不可能是合法模板名；区别于无持久化装配时的空值。
+const unselected Mode = "<unselected>"
+
 type sessState struct {
-	mode  Mode
-	gen   int
-	rules []Rule
-	raw   []string
-	used  uint64
+	saved      Mode
+	savedRules []string
+	mode       Mode
+	gen        int
+	rules      []Rule
+	raw        []string
+	used       uint64
 }
 
 // MaxCached 内存里最多缓存多少个会话的权限状态。状态是会话头 Ext 的缓存（档位、会话规则都已持久化，
@@ -193,49 +201,60 @@ func (s *Sessions) reg() *Registry {
 	return builtinReg()
 }
 
-func (s *Sessions) get(id string) *sessState {
+func (s *Sessions) get(id string) *sessState { return s.lookupState(id, false) }
+
+// 核对顶层持久头，不复用预检或上次租约的授权。读取期间缓存已换代则重读，
+// 不能用迟到的查询覆盖新状态。可见集遍历仍复用缓存，不按工具数量查库。
+func (s *Sessions) lookupState(id string, verify bool) *sessState {
 	id = Top(id)
-	s.mu.Lock()
-	if st := s.state[id]; st != nil {
+	for {
+		s.mu.Lock()
+		old := s.state[id]
+		if old != nil && !(verify && s.persistent) {
+			s.tick++
+			old.used = s.tick
+			s.mu.Unlock()
+			return old
+		}
+		s.mu.Unlock()
+		var saved Mode
+		var raw []string
+		if s.Load != nil {
+			saved, raw = s.Load(id)
+		}
+		mode := saved
+		if mode == "" {
+			mode = s.sessionDefault(id)
+		}
+		s.mu.Lock()
+		if s.state[id] != old {
+			s.mu.Unlock()
+			continue
+		}
+		st := old
+		if st == nil || st.saved != saved || !slices.Equal(st.savedRules, raw) {
+			// 只提交了会话规则，不代表待提交的切档已被取消。
+			if st != nil && st.saved == saved {
+				mode = st.mode
+			}
+			st = &sessState{mode: mode, saved: saved, savedRules: slices.Clone(raw), gen: s.gen[mode]}
+			for _, r := range raw {
+				if rule, err := ParseRule(r, Allow); err == nil {
+					st.rules = append(st.rules, rule)
+					st.raw = append(st.raw, r)
+				}
+			}
+			if s.state == nil {
+				s.state = map[string]*sessState{}
+			}
+			s.state[id] = st
+		}
 		s.tick++
 		st.used = s.tick
+		s.evict()
 		s.mu.Unlock()
 		return st
 	}
-	s.mu.Unlock()
-	def := s.sessionDefault(id) // 不持锁：要读权限项注册表、可能调应用的确认查询
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.state == nil {
-		s.state = map[string]*sessState{}
-	}
-	if st := s.state[id]; st != nil {
-		return st
-	}
-	st := &sessState{mode: def}
-	if s.Load != nil {
-		s.mu.Unlock()
-		m, raw := s.Load(id)
-		s.mu.Lock()
-		if cur := s.state[id]; cur != nil {
-			return cur
-		}
-		if m != "" {
-			st.mode = m
-		}
-		for _, r := range raw {
-			if rule, err := ParseRule(r, Allow); err == nil {
-				st.rules = append(st.rules, rule)
-				st.raw = append(st.raw, r)
-			}
-		}
-	}
-	st.gen = s.gen[st.mode]
-	s.tick++
-	st.used = s.tick
-	s.state[id] = st
-	s.evict()
-	return st
 }
 
 // defaultMode 新会话的缺省档位：用户 permissions.toml 的 mode，没写用内置缺省。调用方不持锁。
@@ -266,27 +285,20 @@ func rank(m Mode) int {
 func (s *Sessions) Registry() *Registry { return s.reg() }
 
 // Mode 会话当前档位。
-func (s *Sessions) Mode(id string) Mode {
-	st := s.get(id)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return st.mode
-}
+func (s *Sessions) Mode(id string) Mode { return s.Policy(id).Mode }
 
-// Def 会话当前档位的定义；档位已不存在（自定义文件被删）时退回内置 ask。
-func (s *Sessions) Def(id string) *ModeDef {
-	if d, ok := s.reg().Get(s.Mode(id)); ok {
-		return d
-	}
-	return builtinDef(Ask)
-}
+// Def 构造工具可见集使用缓存；实际权限判定经 Policy 重读会话头。
+func (s *Sessions) Def(id string) *ModeDef { return s.policy(s.get(id)).Def }
 
 // SetMode 切换档位（调用方负责持久化 ExtMode）。档位不存在时报错。
 func (s *Sessions) SetMode(id string, m Mode) error {
+	if s.force != "" && m != s.force {
+		return fmt.Errorf("permission: 启动参数强制了档位 %q", s.force)
+	}
 	if _, ok := s.reg().Get(m); !ok {
 		return fmt.Errorf("没有档位 %q", m)
 	}
-	st := s.get(id)
+	st := s.lookupState(id, true)
 	s.mu.Lock()
 	st.mode, st.gen = m, s.gen[m]
 	s.mu.Unlock()
@@ -374,14 +386,80 @@ func (s *Sessions) SandboxFor(id, tool string) toolhub.SandboxMode {
 }
 
 // Policy 会话策略：公共规则 + 会话规则 + 档位定义（deny/ask 规则仍优先于会话 allow）。
-func (s *Sessions) Policy(id string) Policy {
-	def := s.Def(id)
-	st := s.get(id)
+func (s *Sessions) Policy(id string) Policy { return s.policy(s.lookupState(id, true)) }
+
+func (s *Sessions) policy(st *sessState) Policy {
 	s.mu.Lock()
-	rules := append(append([]Rule(nil), s.Rules...), st.rules...)
-	m := st.mode
-	s.mu.Unlock()
-	return Policy{Mode: m, Def: def, Rules: rules, Root: s.Root, Sandbox: s.Fixed, Protected: s.Protected}
+	defer s.mu.Unlock()
+	return s.policyLocked(st)
+}
+
+func (s *Sessions) policyLocked(st *sessState) Policy {
+	p := s.selected(st.mode, st.rules)
+	// 内存刚切档时可以立即收紧，不能在落库成功前扩大授权。
+	if s.persistent && st.saved != st.mode {
+		previous := s.selected(st.saved, nil)
+		if toolhub.SandboxWider(p.SandboxOf("shell"), previous.SandboxOf("shell")) {
+			p.Sandbox = previous.SandboxOf("shell")
+		}
+		cap := &p.Cap
+		for *cap != nil {
+			cap = &(*cap).Cap
+		}
+		*cap = &previous
+	}
+	return p
+}
+
+// ModeView 只供协议展示，不作为执行授权。id 为空时只看快照；否则叠加同一持久值上的待提交切档。
+// 不再查库，避免用两次读取之间发生的切档拼出错误的 committed。
+func (s *Sessions) ModeView(id, saved string) Policy {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := Mode(saved)
+	if m == "" {
+		m = unselected
+	}
+	if id != "" {
+		if st := s.state[Top(id)]; st != nil && st.saved == m && st.mode != m {
+			return s.policyLocked(st)
+		}
+	}
+	return s.selected(m, nil)
+}
+
+// selected 的调用方持锁。缺失或失效时保留公共限制，禁止复用会话 allow。
+// 不依赖可替换的内置模板；受控操作至少逐次询问，沙箱固定只读。
+func (s *Sessions) selected(m Mode, rules []Rule) Policy {
+	def, valid := s.reg().Get(m)
+	p := Policy{Mode: m, Def: def, Rules: slices.Clone(s.Rules), Root: s.Root, Sandbox: s.Fixed, Protected: s.Protected}
+	if s.force != "" {
+		forced, ok := s.reg().Get(s.force)
+		if valid && ok {
+			p.Mode, p.Def = s.force, forced
+			// 已有会话的允许规则不能覆盖启动时强制的限制。
+			rules = nil
+		} else {
+			valid = false
+			if ok {
+				p.Cap = &Policy{Mode: s.force, Def: forced, Root: s.Root}
+			}
+		}
+	}
+	if !valid && s.persistent {
+		if m == unselected {
+			p.Mode = Ask
+		}
+		p.Sandbox = toolhub.SandboxReadOnly
+		p.Def = &ModeDef{ID: p.Mode, Title: "档位不可用，逐次确认", Default: toolhub.ActionAsk,
+			Items: map[string]ItemSetting{ItemSandbox: {Level: string(toolhub.SandboxReadOnly)}}}
+		return p
+	}
+	if !valid {
+		p.Def = builtinDef(Ask)
+	}
+	p.Rules = append(p.Rules, rules...)
+	return p
 }
 
 // AllowsSandbox 实现 toolhub.SandboxApprover：没有 deny / ask 规则命中，且某条带沙箱模式的 allow 规则覆盖本次申请。

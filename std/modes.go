@@ -32,19 +32,29 @@ func (m PermModes) DefaultMode() string { return string(m.P.DefaultMode()) }
 
 var _ appapi.ModeDefaulter = PermModes{}
 
-func (m PermModes) label(mode permission.Mode) string {
-	if d, ok := m.P.Registry().Get(mode); ok {
-		return permission.Label(d, m.P.Items())
-	}
-	return string(mode)
+func (m PermModes) state(p permission.Policy) appapi.ModeState {
+	return appapi.ModeState{Mode: string(p.Mode), Label: permission.Label(p.Def, m.P.Items()), Sandbox: string(p.SandboxOf("shell"))}
 }
 
 func (m PermModes) Get(id string) appapi.ModeState {
-	mode := m.P.Mode(id)
-	return appapi.ModeState{Mode: string(mode), Label: m.label(mode), Sandbox: string(m.P.SandboxMode(id))}
+	return m.state(m.P.Policy(id))
+}
+
+// ModeView 与授权使用同一解析器；空 id 只取已提交快照。
+func (m PermModes) ModeView(id, saved string) appapi.ModeState {
+	// 直接编辑文件后，查询可能早于下一次工具调用。读取失败时只保留选择标识。
+	err := m.P.Reload()
+	st := m.state(m.P.ModeView(id, saved))
+	if err != nil {
+		st.Label, st.Sandbox = "权限模板无法核实，暂停执行", ""
+	}
+	return st
 }
 
 func (m PermModes) Set(id, mode string) (appapi.ModeState, error) {
+	if err := m.P.Reload(); err != nil {
+		return appapi.ModeState{}, err
+	}
 	_, ok := m.P.Registry().Get(permission.Mode(mode))
 	if !ok {
 		return appapi.ModeState{}, appapi.Errorf(appapi.CodeNotFound, "没有档位 %q", mode)
@@ -52,7 +62,8 @@ func (m PermModes) Set(id, mode string) (appapi.ModeState, error) {
 	if err := m.P.SetMode(id, permission.Mode(mode)); err != nil {
 		return appapi.ModeState{}, err
 	}
-	return m.Get(id), nil
+	// 写入命令携带本次已验证的选择，不能再从并发可变的缓存取命令参数。
+	return m.state(m.P.ModeView("", mode)), nil
 }
 
 func (m PermModes) Notice(id string) string { return m.P.Notice(id) }

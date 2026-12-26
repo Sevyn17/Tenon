@@ -162,9 +162,10 @@ type Registry struct {
 	Builtin fs.FS
 	Dirs    []string
 
-	mu     sync.Mutex
-	defs   map[Mode]*ModeDef
-	stamps map[string]time.Time // 自定义档位文件 → mtime
+	refreshMu sync.Mutex // 串行扫描与发布，旧扫描不能覆盖刚生效的删除
+	mu        sync.Mutex
+	defs      map[Mode]*ModeDef
+	stamps    map[string]time.Time // 自定义档位文件 → mtime
 }
 
 // NewRegistry 读内核自带的内置档位与 dirs 下的自定义档位。
@@ -258,9 +259,11 @@ func (r *Registry) load() error {
 			if err != nil {
 				return err
 			}
-			if fi, err := e.Info(); err == nil {
-				stamps[p] = fi.ModTime()
+			fi, err := e.Info()
+			if err != nil {
+				return err
 			}
+			stamps[p] = fi.ModTime()
 			files[id], src[id] = f, p
 		}
 	}
@@ -409,6 +412,8 @@ func (r *Registry) List() []*ModeDef {
 
 // Refresh 自定义档位文件有增删改时重读，返回变化的档位名。重读失败保留旧定义并返回错误。
 func (r *Registry) Refresh() ([]Mode, error) {
+	r.refreshMu.Lock()
+	defer r.refreshMu.Unlock()
 	r.mu.Lock()
 	old, oldStamps := r.defs, r.stamps
 	r.mu.Unlock()
@@ -417,12 +422,17 @@ func (r *Registry) Refresh() ([]Mode, error) {
 		if dir == "" {
 			continue
 		}
-		ents, _ := os.ReadDir(dir)
+		ents, err := os.ReadDir(dir)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
 		for _, e := range ents {
 			if !e.IsDir() && strings.HasSuffix(e.Name(), ".toml") {
-				if fi, err := e.Info(); err == nil {
-					cur[filepath.Join(dir, e.Name())] = fi.ModTime()
+				fi, err := e.Info()
+				if err != nil {
+					return nil, err
 				}
+				cur[filepath.Join(dir, e.Name())] = fi.ModTime()
 			}
 		}
 	}
@@ -436,9 +446,7 @@ func (r *Registry) Refresh() ([]Mode, error) {
 		return nil, nil
 	}
 	if err := r.load(); err != nil {
-		r.mu.Lock()
-		r.stamps = cur // 同一份坏文件不重复报错
-		r.mu.Unlock()
+		// 失败不推进版本，否则下一次工具授权会把旧定义当作已核实。
 		return nil, err
 	}
 	r.mu.Lock()
@@ -507,6 +515,8 @@ func (r *Registry) Copy(src, dst Mode, dir string) (string, error) {
 	if err := os.WriteFile(p, []byte(b.String()), 0o644); err != nil {
 		return "", err
 	}
+	r.refreshMu.Lock()
+	defer r.refreshMu.Unlock()
 	if err := r.load(); err != nil {
 		return p, err
 	}

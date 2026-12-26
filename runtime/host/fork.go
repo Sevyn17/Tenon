@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -128,6 +129,22 @@ func (h *Host) ForkWith(ctx context.Context, src, dst string, options ForkOption
 	hdr.LastEntryID = last
 	hdr.PendingModelRequestID = ""
 	delete(hdr.Ext, ExtForkRequest)
+	// 子会话没有独立的权限选择。由子会话分出顶层分支只取父级档位，不复制额外允许规则。
+	if strings.Contains(dst, "/") {
+		delete(hdr.Ext, extModeKey)
+		delete(hdr.Ext, extRulesKey)
+	} else if top, _, child := strings.Cut(src, "/"); child {
+		parent, err := h.head(ctx, top)
+		if err != nil {
+			return Handle{}, err
+		}
+		if err := core.SetExt(extModeKey, parent.Snapshot.Header.Ext[extModeKey]); err != nil {
+			return Handle{}, err
+		}
+		hdr.Ext = core.Snapshot().Header.Ext
+		delete(hdr.Ext, ExtForkRequest)
+		delete(hdr.Ext, extRulesKey)
+	}
 	// 来源写进业务键 fork {from, upto, kind}（docs/89 §会话关系）：内核不认关系，分叉出的会话与别的会话一样平铺。
 	// 工作目录显式复制来源会话的（create 不继承）。
 	bm, err := store.MergeMeta(l.Meta.Meta, map[string]any{"client_id": nil, store.MetaFork: store.ForkInfo{From: src, Upto: hdr.LogLen, Kind: origin}})
@@ -183,9 +200,17 @@ func (h *Host) ForkAs(ctx context.Context, src, dst, def string, upto int, origi
 		return Handle{}, err
 	}
 	hdr.Config = cfg
-	delete(hdr.Ext, ExtForkRequest)
-	delete(hdr.Ext, extModeKey)
-	delete(hdr.Ext, extRulesKey)
+	for _, key := range []string{ExtForkRequest, extModeKey, extRulesKey} {
+		if err := core.SetExt(key, nil); err != nil {
+			return Handle{}, err
+		}
+	}
+	if ag.InitHeader != nil {
+		if err := ag.InitHeader(core); err != nil {
+			return Handle{}, err
+		}
+	}
+	hdr.Ext = core.Snapshot().Header.Ext
 	bm, err := store.MergeMeta(l.Meta.Meta, map[string]any{"client_id": nil, store.MetaFork: store.ForkInfo{From: src, Upto: hdr.LogLen, Kind: origin}})
 	if err != nil {
 		return Handle{}, err

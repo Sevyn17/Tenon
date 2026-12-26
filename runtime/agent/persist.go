@@ -59,6 +59,11 @@ func (a *Agent) openAs(ctx context.Context, cfg *session.Config, meta store.Sess
 			cfg = &c
 		}
 		a.Core = session.New(cfg)
+		if a.InitHeader != nil {
+			if err := a.InitHeader(a.Core); err != nil {
+				return false, err
+			}
+		}
 		meta.ID = a.SessionID
 		if err := a.fillUseConfig(&meta); err != nil {
 			return false, err

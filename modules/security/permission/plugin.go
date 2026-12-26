@@ -7,6 +7,7 @@ package permission
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/Sevyn17/tenon/runtime/component"
 	"github.com/Sevyn17/tenon/runtime/ext"
 	"github.com/Sevyn17/tenon/runtime/host"
+	"github.com/Sevyn17/tenon/runtime/session"
 	"github.com/Sevyn17/tenon/runtime/store"
 	"github.com/Sevyn17/tenon/runtime/toolhub"
 )
@@ -216,16 +218,50 @@ func (*plug) Setup(cx *component.Registrar) error {
 			if err := CheckItems(hub.Items()); err != nil {
 				return err
 			}
-			// [use.permission] default（docs/75 P1）：顶层会话按定义登记缺省档位，先于第一次读档位。
-			// Open 与 Create 两条路径都经会话构造走到这里。
-			if sc.Def != nil {
-				dm, _ := sc.Def.Use["permission"]["default"].(string)
-				cm, cc := capOf(sc.Def.Use["permission"])
-				caps := append([]string{cm}, cc...)
-				if err := checkDefault(s.reg(), dm, caps); err != nil {
+			// 只在新建顶层会话时应用缺省档位。捕获本次装配的选择，不从按 ID 缓存的状态推断。
+			// 恢复旧会话不依赖定义里的缺省模板是否仍存在。
+			var initial *ModeDef
+			if id == Top(id) {
+				selected := s.defaultMode()
+				var dm string
+				var caps []string
+				if sc.Def != nil {
+					dm, _ = sc.Def.Use["permission"]["default"].(string)
+					cm, cc := capOf(sc.Def.Use["permission"])
+					caps = append([]string{cm}, cc...)
+					if dm != "" && s.Pinned == "" {
+						selected = Mode(dm)
+					}
+				}
+				if sc.Agent.Store == nil {
+					return fmt.Errorf("permission: 缺少会话存储，无法核实档位")
+				}
+				exists, err := sc.Agent.Store.Exists(context.Background(), id)
+				if err != nil {
 					return err
 				}
-				s.SetDefinitionDefault(id, Mode(dm))
+				if !exists {
+					if err := checkDefault(s.reg(), dm, caps); err != nil {
+						return err
+					}
+					// SpecsFor 在首写之前构造模型工具集。初始可见性用同一次选择，不作为执行凭证。
+					initial, _ = s.reg().Get(selected)
+				}
+				previous := sc.Agent.InitHeader
+				sc.Agent.InitHeader = func(core *session.Core) error {
+					if previous != nil {
+						if err := previous(core); err != nil {
+							return err
+						}
+					}
+					if err := checkDefault(s.reg(), dm, caps); err != nil {
+						return err
+					}
+					if _, ok := s.reg().Get(selected); !ok {
+						return fmt.Errorf("permission: 新会话档位 %q 不存在", selected)
+					}
+					return core.SetExt(ExtMode, string(selected))
+				}
 			}
 			// [use.permission]（08 8.3）：定义给的权限上限档位，会话打开后由框架算好放进 Ctx。
 			// 没写时不加限制；写了但档位不存在时按 read-only 处理（不因笔误放开）。
@@ -278,6 +314,9 @@ func (*plug) Setup(cx *component.Registrar) error {
 						return false
 					}
 				}
+				if initial != nil && sc.Agent.Committed().Header.Version == 0 {
+					return Visible(initial, t, items)
+				}
 				return Visible(s.Def(id), t, items)
 			}); err != nil {
 				return err
@@ -293,7 +332,14 @@ func (*plug) Setup(cx *component.Registrar) error {
 				return p
 			}
 			// 04 4.3.1：判定从「Authorizes 层」改成 Hub 的 Authorizer（决策服务）。
-			hub.AddAuthorizer(Authorizer(policy))
+			guard := Authorizer(policy)
+			hub.AddAuthorizer(toolhub.AuthorizerFunc(func(ctx context.Context, cx *toolhub.Cx, args json.RawMessage) (toolhub.Decision, error) {
+				// 排队、后台唤醒和已批准调用也经过这里。预检与模型等待期间模板可能已删除。
+				if err := s.Reload(); err != nil {
+					return toolhub.Decision{Action: toolhub.DecisionDeny, Reason: "权限模板无法核实"}, nil
+				}
+				return guard.Authorize(ctx, cx, args)
+			}))
 			return nil
 		}})
 	return cx.Provide("permission", s)
@@ -352,15 +398,13 @@ func open(root string, cfg Config, force, fixedSandbox string, db func() store.S
 			return nil, fmt.Errorf("permission: permissions.toml 的 mode %q 不存在", cfg.Mode)
 		}
 	}
-	forced := false
 	if force != "" {
 		def = Mode(force)
 		if _, ok := reg.Get(def); !ok {
 			return nil, fmt.Errorf("permission: 没有档位 %q", force)
 		}
-		forced = true
 	}
-	s := &Sessions{Root: root, Rules: rules, Default: def, Reg: reg}
+	s := &Sessions{Root: root, Rules: rules, Default: def, Reg: reg, persistent: true, force: Mode(force)}
 	if fixedSandbox != "" {
 		if s.Fixed, err = toolhub.ParseSandboxMode(fixedSandbox); err != nil {
 			return nil, err
@@ -372,16 +416,16 @@ func open(root string, cfg Config, force, fixedSandbox string, db func() store.S
 			return "", nil
 		}
 		l, err := host.LoadHead(context.Background(), d, id)
-		if err != nil {
-			return "", nil
+		if err != nil || l == nil {
+			return unselected, nil
 		}
 		ext := l.Snapshot.Header.Ext
-		var m Mode
-		if v, _ := ext[ExtMode].(string); v != "" && !forced {
-			if _, ok := reg.Get(Mode(v)); ok {
-				m = Mode(v)
-			}
+		v, _ := ext[ExtMode].(string)
+		if v == "" {
+			return unselected, nil
 		}
+		// 不把失效模板当作没选过；实际执行时再查注册表。
+		m := Mode(v)
 		var raw []string
 		switch v := ext[ExtRules].(type) {
 		case []any:

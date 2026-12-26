@@ -353,6 +353,64 @@ func TestPermissionLoadsHeaderOnly(t *testing.T) {
 	}
 }
 
+func TestT29PendingMode(t *testing.T) {
+	saved := ReadOnly
+	var rules []string
+	s := &Sessions{persistent: true, Load: func(string) (Mode, []string) { return saved, rules }}
+	wr := eff("write_file", toolhub.Write, toolhub.EffectWrite)
+	if err := s.SetMode("s", Full); err != nil {
+		t.Fatal(err)
+	}
+	// 模拟检查点失败：存储一直保留旧值。子会话也不能先行放宽。
+	for _, id := range []string{"s", "s/child"} {
+		p := s.Policy(id)
+		if p.Decide(wr, nil).Action != Deny || p.SandboxOf("shell") != toolhub.SandboxReadOnly {
+			t.Fatalf("%s: pending mode widened old policy", id)
+		}
+	}
+	saved = Full
+	if s.Policy("s").Decide(wr, nil).Action != Allow {
+		t.Fatal("committed mode not applied")
+	}
+	if err := s.SetMode("s", ReadOnly); err != nil {
+		t.Fatal(err)
+	}
+	if s.Policy("s").Decide(wr, nil).Action != Deny {
+		t.Fatal("pending restriction not applied")
+	}
+	// 另一个检查点只更新了允许规则，并没有提交本次切档。
+	rules = []string{"read_file"}
+	if s.Policy("s/child").Decide(wr, nil).Action != Deny || s.ModeView("s", string(saved)).Mode != ReadOnly || s.ModeView("", string(saved)).Mode != Full {
+		t.Fatal("rule update lost pending restriction or changed committed snapshot")
+	}
+}
+
+func TestT29RefreshFailure(t *testing.T) {
+	dir := t.TempDir()
+	r, err := NewRegistry(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "custom.toml")
+	if err := os.WriteFile(path, []byte("base = ["), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := r.Refresh(); err == nil {
+			t.Fatal("invalid template accepted")
+		}
+	}
+	if err := os.WriteFile(path, []byte(`base = "ask"`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if d, ok := r.Get("custom"); !ok || d.Base != Ask {
+		t.Fatal("repaired template not loaded")
+	}
+}
+
 func TestRegistryCustomModes(t *testing.T) {
 	user, proj := t.TempDir(), t.TempDir()
 	write := func(dir, name, body string) {

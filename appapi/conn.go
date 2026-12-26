@@ -557,6 +557,10 @@ func (c *Conn) modeOf(id string, m map[string]any) *wire.Mode {
 		return nil
 	}
 	v, _ := m["value"].(string)
+	if resolver, ok := md.(savedModeResolver); ok {
+		state := wireMode(resolver.ModeView("", v))
+		return &state
+	}
 	out := &wire.Mode{Mode: v, Label: v}
 	for _, d := range md.List() {
 		if d.ID == v {

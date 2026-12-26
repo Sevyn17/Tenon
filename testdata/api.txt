@@ -223,6 +223,7 @@ github.com/Sevyn17/tenon/std: method (PermModes) DefaultMode() string
 github.com/Sevyn17/tenon/std: method (PermModes) ExtKeys() (mode string, rules string)
 github.com/Sevyn17/tenon/std: method (PermModes) Get(id string) github.com/Sevyn17/tenon/appapi.ModeState
 github.com/Sevyn17/tenon/std: method (PermModes) List() []github.com/Sevyn17/tenon/appapi.ModeInfo
+github.com/Sevyn17/tenon/std: method (PermModes) ModeView(id string, saved string) github.com/Sevyn17/tenon/appapi.ModeState
 github.com/Sevyn17/tenon/std: method (PermModes) Notice(id string) string
 github.com/Sevyn17/tenon/std: method (PermModes) NoticeOf(id string) (string, map[string]string, string)
 github.com/Sevyn17/tenon/std: method (PermModes) SessionAllow(tool string, args encoding/json.RawMessage) (rules []string, blocked []string)

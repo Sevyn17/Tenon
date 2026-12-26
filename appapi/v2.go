@@ -997,6 +997,7 @@ func (v *App) snapshotFrom(ctx context.Context, id string, l *store.Loaded) (wir
 	h := l.Snapshot.Header
 	modeHdr := h // 档位持久化在顶层会话头上（子会话跟随顶层）
 	if top := topOf(id); top != id {
+		modeHdr = session.Header{} // 读不到顶层时也不能采信子会话的历史档位
 		if tl, err := host.LoadHead(ctx, v.o.DB, top); err == nil {
 			modeHdr = tl.Snapshot.Header
 		}
@@ -1031,9 +1032,14 @@ func (v *App) committedMode(id string, h session.Header) *wire.Mode {
 	if m == nil {
 		return nil
 	}
-	st := m.Get(id)
 	key, _ := m.ExtKeys()
-	if saved, ok := h.Ext[key].(string); ok && saved != "" && saved != st.Mode {
+	saved, _ := h.Ext[key].(string)
+	if resolver, ok := m.(savedModeResolver); ok {
+		state := wireMode(resolver.ModeView("", saved))
+		return &state
+	}
+	st := m.Get(id)
+	if saved != "" && saved != st.Mode {
 		st = ModeState{Mode: saved, Label: saved}
 		for _, d := range m.List() {
 			if d.ID == saved {
@@ -1692,6 +1698,10 @@ func (v *App) apply(id string, hd host.Handle, c host.Command) (bool, error) {
 
 // —— 档位 ——
 
+type savedModeResolver interface {
+	ModeView(id, saved string) ModeState // 空 id 只取已提交值，非空时包括待提交切档
+}
+
 func wireMode(s ModeState) wire.Mode {
 	return wire.Mode{Mode: s.Mode, Label: s.Label, Sandbox: s.Sandbox}
 }
@@ -1728,18 +1738,23 @@ func (v *App) ModeGet(ctx context.Context, in wire.SessionArgs) (wire.ModeSetRes
 	if err := v.exists(ctx, in.Session); err != nil {
 		return wire.ModeSetResult{}, err
 	}
-	st := m.Get(in.Session)
-	committed := true
-	if l, err := host.LoadHead(ctx, v.o.DB, topOf(in.Session)); err == nil {
-		key, _ := m.ExtKeys()
-		if saved, ok := l.Snapshot.Header.Ext[key].(string); ok && saved != st.Mode {
-			committed = false
-		}
+	l, err := host.LoadHead(ctx, v.o.DB, topOf(in.Session))
+	if err != nil {
+		return wire.ModeSetResult{}, err
 	}
+	key, _ := m.ExtKeys()
+	saved, _ := l.Snapshot.Header.Ext[key].(string)
+	var st ModeState
+	if resolver, ok := m.(savedModeResolver); ok {
+		st = resolver.ModeView(in.Session, saved)
+	} else {
+		st = m.Get(in.Session)
+	}
+	committed := saved != "" && saved == st.Mode
 	return wire.ModeSetResult{State: wireMode(st), Committed: committed}, nil
 }
 
-// ModeSet 切换档位：立即对后续工具调用生效，持久化到顶层会话头。空闲时等落库，committed=true；
+// ModeSet 切换档位：标准权限组件立即收紧、提交后才放宽。持久化到顶层会话头。空闲时等落库，committed=true；
 // 回合中到步边界落库，committed=false，落库时发 session.mode_changed（10.2.2 规则 5）。
 func (v *App) ModeSet(ctx context.Context, in wire.ModeSetArgs) (wire.ModeSetResult, error) {
 	m, err := v.modes()

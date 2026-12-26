@@ -63,6 +63,8 @@ type Agent struct {
 	Hooks     Hooks
 	Store     PersistStore // nil = 不持久化
 	SessionID string
+	// InitHeader 在新建或按新定义分叉时初始化扩展，先于 CreateSession。恢复和普通分支不重新套用默认值。
+	InitHeader func(*session.Core) error
 	// Workdir Open 新建会话时记的工作目录（原样保存；空 = 没有工作目录）。
 	Workdir string
 

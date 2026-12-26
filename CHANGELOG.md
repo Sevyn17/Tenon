@@ -10,6 +10,10 @@
 
 ## [未发布]
 
+### 变更
+
+- **T29 会话权限**：标准权限组件在新会话首次写入时保存档位 ID。改默认不再影响已有会话；普通分支继承原选择，换定义分支重新选择。旧头缺值或模板已删时，受控操作逐次确认，命令沙箱只读，不迁移旧记录。排队、后台唤醒也在工具执行前核实权限。切档提交前只能收紧。`committed` 只表示档位 ID 已保存，不保证模板可用，详见[协议 10.2.2](<docs/01 - 设计文档/06 - 应用协议契约.md>)。Go 新增 `std.PermModes.ModeView`；协议字段及 Web 接口不变。
+
 ### 新增
 
 - `@tenon/client` 新增回执保护登记：`wsTransport(url, { rewindCommands })`、`wailsTransport(runtime, names, { rewindCommands })`、`autoTransport(loc, { rewindCommands })` 及 `createClient({ rewindCommands })`。登记的扩展命令复用原生 `session.rewind` 的回执分类和连接换代保护：已发出后断线、关闭、Wails 换运行时，应答同时带 `result` 与 `error`，或成功结果未通过应用校验时，返回不可重试的 `conflict / rewind_unknown`。未登记命令行为不变，Tenon 不内置产品命令名。
