@@ -175,6 +175,9 @@ func (m *RuntimeManager) Reload(_ context.Context) (string, error) {
 	}
 	root, prev := m.curRoot, m.cur.Runtime.loaded
 	defer m.hold()() // 重建期间全局实例不回收
+	finish := m.cur.Built.API.BeginRebuild()
+	swapped := false
+	defer func() { finish(swapped) }()
 	m.swap(nil, "")
 	ws, err := m.start(root)
 	if err != nil {
@@ -188,9 +191,11 @@ func (m *RuntimeManager) Reload(_ context.Context) (string, error) {
 		back.Built.API.NoticeKey("", wire.NoticeWarn, "runtime", appapi.NoticeKeyReloadReverted, map[string]string{"error": err.Error()},
 			"runtime rebuild failed, reverted to the previous config: "+err.Error())
 		m.swap(back, back.Runtime.Root)
+		swapped = m.o.OnRebuild != nil
 		return "", &appapi.ReloadReverted{Err: err}
 	}
 	m.swap(ws, ws.Runtime.Root)
+	swapped = m.o.OnRebuild != nil
 	return ws.Runtime.Root, nil
 }
 

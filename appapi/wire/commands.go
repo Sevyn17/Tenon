@@ -30,11 +30,13 @@ const InvalidNoActiveTurn = "no_active_turn"
 
 // conflict 的 details.reason。
 const (
-	ConflictExists        = "exists"
-	ConflictAnswered      = "answered"
-	ConflictStale         = "stale"
-	ConflictLeased        = "leased"
-	ConflictRewindUnknown = "rewind_unknown"
+	ConflictExists             = "exists"
+	ConflictAnswered           = "answered"
+	ConflictStale              = "stale"
+	ConflictLeased             = "leased"
+	ConflictRewindUnknown      = "rewind_unknown"
+	ConflictRuntimeRebuilding  = "runtime_rebuilding"
+	ConflictRuntimeUnavailable = "runtime_unavailable"
 )
 
 // —— 命令参数与结果（10.4）——

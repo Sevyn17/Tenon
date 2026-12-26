@@ -131,6 +131,16 @@ export function createSessionStore(conn: Connection, id: string, hooks: SessionS
     if (refillTo > 0) void loadOlder().catch(() => {});
   };
 
+  const loadError = async (error: unknown, generation: number) => {
+    // 只等待明确的换代冲突。重连或关闭会结束旧 replay；通知未到也不能永久卡住加载。
+    if (error instanceof ApiError && error.code === "conflict" && error.reason === "runtime_rebuilding") {
+      let timer: ReturnType<typeof setTimeout>;
+      await Promise.race([replay, new Promise<void>(resolve => { timer = setTimeout(resolve, 10_000); })]);
+      clearTimeout(timer!);
+    }
+    if (generation === gen) setState((s) => ({ ...s, status: "error", error: error instanceof Error ? error.message : String(error) }));
+  };
+
   const subscribe = async (after: number, generation: number, retryExpired: boolean) => {
     if (generation !== gen) return;
     const attempt: Subscription = {
@@ -147,7 +157,7 @@ export function createSessionStore(conn: Connection, id: string, hooks: SessionS
       if (generation !== gen) return;
       subscription = undefined;
       if (retryExpired && error instanceof ApiError && error.code === "cursor_expired") return load(false, undefined, false);
-      setState((state) => ({ ...state, status: "error", error: error instanceof Error ? error.message : String(error) }));
+      return loadError(error, generation);
     }
   };
 
@@ -237,7 +247,7 @@ export function createSessionStore(conn: Connection, id: string, hooks: SessionS
         await subscribe(snap.cursor, g, retryExpired);
       } catch (e) {
         if (g !== gen) return;
-        setState((s) => ({ ...s, status: "error", error: e instanceof Error ? e.message : String(e) }));
+        return loadError(e, g);
       }
     })();
     loading = p;

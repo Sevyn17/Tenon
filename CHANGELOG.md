@@ -20,6 +20,7 @@
 
 ### 修复
 
+- **T12 运行时重建**：`RuntimeManager` 关旧库前通过 `App.BeginRebuild` 停用旧订阅，支持重连通知的连接不再因正常换代误报 `session.lagged`。重建和回落都失败时提示重连或重启。会话加载新增 `conflict` 原因 `runtime_rebuilding`、`runtime_unavailable`，请同步更新 Web SDK；真实积压和回退回执处理不变。
 - **T46 权限模板刷新**：工具授权按自定义模板和基档的实际内容核对。即使文件长度和修改时间未变，已收紧的规则也会在本轮生效。读取或解析失败、授权期间检测到模板换代时，拒绝本次执行，不沿用旧的允许结论。
 - `@tenon/client` 的 WebSocket 传输对原生 `session.rewind` 和已登记命令按字段是否存在判断回执：成功帧出现 `error` 字段（即使值为 `false`、`0`、`null` 或 `""`），或失败帧出现 `result` 字段，均返回 `conflict / rewind_unknown`。关联到受保护请求 ID 的帧混入 `event` 时，先于事件派发立即拒绝为结果未知，混入的事件不派发，不重发；独立的事件帧、确定的成功、明确的拒绝和普通命令不变。
 

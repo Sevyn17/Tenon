@@ -303,6 +303,8 @@ github.com/Sevyn17/tenon/appapi/wire: const ConflictAnswered untyped string
 github.com/Sevyn17/tenon/appapi/wire: const ConflictExists untyped string
 github.com/Sevyn17/tenon/appapi/wire: const ConflictLeased untyped string
 github.com/Sevyn17/tenon/appapi/wire: const ConflictRewindUnknown untyped string
+github.com/Sevyn17/tenon/appapi/wire: const ConflictRuntimeRebuilding untyped string
+github.com/Sevyn17/tenon/appapi/wire: const ConflictRuntimeUnavailable untyped string
 github.com/Sevyn17/tenon/appapi/wire: const ConflictStale untyped string
 github.com/Sevyn17/tenon/appapi/wire: type CreateArgs struct{Session string; Definition string; ClientID string; Source string; Ref string; Title string; Workdir string}
 github.com/Sevyn17/tenon/appapi/wire: type CursorRef struct{Cursor int64; SubscriptionID string}

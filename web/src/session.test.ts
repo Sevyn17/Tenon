@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ApiError, createClient } from "./index";
 import type { Transport } from "./transport";
 import type { Envelope, Interaction, SessionSnapshot } from "./wire.gen";
@@ -51,6 +51,71 @@ function fake(handlers: Record<string, Handler>) {
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
+
+describe("T12 运行时重建", () => {
+  const retired = () => new ApiError({ code: "conflict", message: "reconnect", retry: false, details: { reason: "runtime_rebuilding" } });
+  const reconnect = { kind: "local.reconnected" } as Envelope;
+
+  it.each(["session.get", "session.entries", "session.subscribe"])("%s 退役后等新连接，不读旧库", async (cmd) => {
+    let swapped = false;
+    const f = fake(Object.fromEntries(["session.get", "session.entries", "session.subscribe"].map((name) => [name, () => {
+      if (!swapped && name === cmd) throw retired();
+      return name === "session.get" ? snap() : {};
+    }])));
+    const st = createClient({ transport: f.t }).session("s");
+    const opening = st.open();
+    await tick();
+    expect(st.get().status).not.toBe("error");
+    expect(f.calls.filter(x => x === "session.get")).toHaveLength(1);
+    swapped = true;
+    f.emit(reconnect);
+    await opening;
+    await tick();
+    expect(st.get().status).toBe("ready");
+    expect(f.calls.filter(x => x === "session.get")).toHaveLength(2);
+  });
+
+  it.each(["runtime_unavailable", "internal"])("%s 立即报错，不等待重连", async (reason) => {
+    const f = fake({ "session.get": () => {
+      throw new ApiError({ code: reason === "internal" ? "internal" : "conflict", message: reason, retry: false, details: { reason } });
+    } });
+    const st = createClient({ transport: f.t }).session("s");
+    await st.open();
+    expect(st.get()).toMatchObject({ status: "error", error: reason });
+  });
+
+  it("没有换代通知时有界报错", async () => {
+    vi.useFakeTimers();
+    try {
+      const f = fake({ "session.get": () => { throw retired(); } });
+      const st = createClient({ transport: f.t }).session("s");
+      const opening = st.open();
+      await vi.advanceTimersByTimeAsync(10_000);
+      await opening;
+      expect(st.get()).toMatchObject({ status: "error", error: "reconnect" });
+      expect(f.calls).toEqual(["session.get"]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each([true, false])("旧代读迟到不覆盖新快照，失败=%s", async (failure) => {
+    const gate = deferred();
+    let swapped = false;
+    const f = fake({ "session.get": () => swapped ? snap({ cursor: 8 }) : gate.promise.then(() => {
+      if (failure) throw Error("old failure");
+      return snap();
+    }) });
+    const st = createClient({ transport: f.t }).session("s");
+    const opening = st.open();
+    await tick();
+    swapped = true;
+    f.emit(reconnect);
+    await tick();
+    gate.resolve();
+    await opening;
+    expect(st.get()).toMatchObject({ cursor: 8, status: "ready" });
+    expect(f.calls.filter(x => x === "session.subscribe")).toHaveLength(1);
+  });
+});
 
 describe("SessionStore 发送时序", () => {
   it("open 还没订阅好时 send 先等订阅建立（首页先订阅再发送）", async () => {

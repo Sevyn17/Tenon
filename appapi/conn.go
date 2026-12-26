@@ -64,6 +64,7 @@ type Conn struct {
 	wake       chan struct{}    // 队列有新事件（容量 1）
 	space      chan struct{}    // 队列被取走时关闭并换新（回放时等空间用）
 	closed     bool
+	rebuild    rebuildState
 	poll       time.Duration // 跨进程轮询间隔；0 = pollInterval
 	soft, hard int           // 背压阈值；0 = softQueue / hardQueue
 	caps       []string      // 传输层追加的能力（AddCapabilities），hello 时并进 capabilities
@@ -92,6 +93,7 @@ func (c *Conn) AddCapabilities(caps ...string) {
 }
 
 type subscription struct {
+	live   *bus.Sub
 	id     string
 	cancel context.CancelFunc
 }
@@ -110,6 +112,7 @@ func (a *App) NewConn(ctx context.Context, p wire.Principal) *Conn {
 	if !a.ext.empty() { // 产品事件（ext.go）：装了扩展才挂
 		go c.watchExt(a.o.Bus.Subscribe(cctx, bus.Filter{Kinds: []string{extBusKind}}))
 	}
+	a.connections.add(c)
 	context.AfterFunc(cctx, c.Close)
 	return c
 }
@@ -139,6 +142,7 @@ func (c *Conn) limits() (int, int) {
 
 // Close 结束全部订阅；之后 Next 返回错误。可重复调用。
 func (c *Conn) Close() {
+	c.a.connections.remove(c)
 	c.cancel()
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -171,6 +175,23 @@ func (c *Conn) Call(ctx context.Context, cmd string, args json.RawMessage) (resu
 	}
 	if c.p.Role != wire.RoleOperator && !viewerCommands[cmd] {
 		return nil, Errorf(wire.CodeForbidden, "principal %s (%s) may not run %s", c.p.ID, c.p.Role, cmd)
+	}
+	switch cmd {
+	case "session.get", "session.entries", "session.subscribe":
+		// 不在旧库上发起补读；已发出的读即使成功也不能当作新代快照。
+		c.mu.Lock()
+		err = c.readErrorLocked()
+		c.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if stale := c.readErrorLocked(); stale != nil {
+				result, err = nil, stale
+			}
+		}()
 	}
 	switch cmd {
 	case "session.subscribe":
@@ -244,6 +265,11 @@ func (c *Conn) Subscribe(ctx context.Context, in wire.SubscribeArgs) error {
 	sctx, cancel := context.WithCancel(c.ctx)
 	sub := &subscription{id: in.SubscriptionID, cancel: cancel}
 	c.mu.Lock()
+	if err := c.readErrorLocked(); err != nil {
+		c.mu.Unlock()
+		cancel()
+		return err
+	}
 	if previous := c.pending[in.Session]; previous != nil {
 		previous.cancel()
 	}
@@ -297,6 +323,7 @@ func (c *Conn) Subscribe(ctx context.Context, in wire.SubscribeArgs) error {
 		old.cancel()
 	}
 	c.dropLocked(in.Session, true)
+	sub.live = live
 	c.subs[in.Session] = sub
 	c.delivered[in.Session] = after
 	go c.run(sctx, in, live, evs, max(wm, after))
@@ -583,6 +610,12 @@ func (c *Conn) watchSessions(sub *bus.Sub) {
 		case e.Kind == EventDeleted:
 			row = wire.SessionsChanged{ID: e.Session, RunState: wire.RunIdle, UpdatedAt: e.At, Deleted: true}
 		case (e.Kind == store.EventRunState || e.Kind == store.EventMeta) && e.Seq > 0:
+			c.mu.Lock()
+			retired := c.rebuild != activeApp
+			c.mu.Unlock()
+			if retired {
+				return // 旧总线里排队的列表变化不再触发查库。
+			}
 			l, err := host.LoadHead(c.ctx, c.a.o.DB, e.Session)
 			if err != nil {
 				continue

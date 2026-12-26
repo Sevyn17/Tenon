@@ -64,12 +64,13 @@ type Options struct {
 
 // App 一个进程一个：持有装配结果，对外提供命令与事件。方法并发安全。
 type App struct {
-	o         Options
-	streams   sync.Map // 会话 id → *streamer
-	lives     sync.Map // 会话 id → *liveState（protocol 2 分段流式与快照 live，stream2.go）
-	followups followupCache
-	notices   *noticeLog // 最近的提示（客户端改进 M10 T19，notice.go）
-	ext       *extTable  // 产品扩展的命令表（ext.go）；没有扩展时为空表
+	o           Options
+	connections connSet
+	streams     sync.Map // 会话 id → *streamer
+	lives       sync.Map // 会话 id → *liveState（protocol 2 分段流式与快照 live，stream2.go）
+	followups   followupCache
+	notices     *noticeLog // 最近的提示（客户端改进 M10 T19，notice.go）
+	ext         *extTable  // 产品扩展的命令表（ext.go）；没有扩展时为空表
 }
 
 // New 构造 App：把 DB 的提交事件接到总线（Follow 的实时部分）；包一层 Host.Hooks
