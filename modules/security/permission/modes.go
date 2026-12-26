@@ -29,10 +29,10 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/BurntSushi/toml"
 
@@ -162,10 +162,53 @@ type Registry struct {
 	Builtin fs.FS
 	Dirs    []string
 
-	refreshMu sync.Mutex // 串行扫描与发布，旧扫描不能覆盖刚生效的删除
-	mu        sync.Mutex
-	defs      map[Mode]*ModeDef
-	stamps    map[string]time.Time // 自定义档位文件 → mtime
+	refreshMu  sync.Mutex // 串行扫描与发布，旧扫描不能覆盖刚生效的删除
+	generation uint64     // 发布新定义或核实失败，均使进行中的授权失效
+	mu         sync.Mutex
+	defs       map[Mode]*ModeDef
+	sources    []modeSource // 最近一次成功解析的自定义档位原文，受 refreshMu 保护
+}
+
+type modeSource struct {
+	id         Mode
+	path, body string
+}
+
+// 按目录优先级和文件名顺序读取，比较和解析使用同一份字节，不能用 mtime 或大小代替。
+func (r *Registry) readSources() ([]modeSource, error) {
+	var sources []modeSource
+	for _, dir := range r.Dirs {
+		if dir == "" {
+			continue
+		}
+		// Windows 对普通文件调用 ReadDir 也可能报路径不存在。只有目录确实未建时才跳过。
+		info, err := os.Stat(dir)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() {
+			return nil, fmt.Errorf("permission: %s 不是档位目录", dir)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".toml") {
+				continue
+			}
+			p := filepath.Join(dir, e.Name())
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return nil, err
+			}
+			sources = append(sources, modeSource{Mode(strings.TrimSuffix(e.Name(), ".toml")), p, string(b)})
+		}
+	}
+	return sources, nil
 }
 
 // NewRegistry 读内核自带的内置档位与 dirs 下的自定义档位。
@@ -174,15 +217,15 @@ func NewRegistry(dirs ...string) (*Registry, error) { return NewRegistryFS(nil, 
 // NewRegistryFS 同 NewRegistry，内置档位取 builtin（nil = 内核自带）。builtin 里必须有 Builtins 列的四个档位。
 func NewRegistryFS(builtin fs.FS, dirs ...string) (*Registry, error) {
 	r := &Registry{Builtin: builtin, Dirs: dirs}
-	if err := r.load(); err != nil {
+	if _, err := r.Refresh(); err != nil {
 		return nil, err
 	}
 	return r, nil
 }
 
-func decodeMode(where string, b []byte) (ModeFile, error) {
+func decodeMode(where, body string) (ModeFile, error) {
 	var f ModeFile
-	md, err := toml.Decode(string(b), &f)
+	md, err := toml.Decode(body, &f)
 	if err != nil {
 		return f, fmt.Errorf("permission: %s：%w", where, err)
 	}
@@ -192,7 +235,7 @@ func decodeMode(where string, b []byte) (ModeFile, error) {
 	return f, nil
 }
 
-func (r *Registry) load() error {
+func (r *Registry) load(sources []modeSource) error {
 	files := map[Mode]ModeFile{}
 	src := map[Mode]string{}
 	builtin := map[Mode]bool{}
@@ -216,7 +259,7 @@ func (r *Registry) load() error {
 		if err != nil {
 			return err
 		}
-		f, err := decodeMode("内置档位 "+e.Name(), b)
+		f, err := decodeMode("内置档位 "+e.Name(), string(b))
 		if err != nil {
 			return err
 		}
@@ -227,45 +270,19 @@ func (r *Registry) load() error {
 			return fmt.Errorf("permission: 内置档位缺 %s.toml", id)
 		}
 	}
-	stamps := map[string]time.Time{}
-	for _, dir := range r.Dirs {
-		if dir == "" {
-			continue
+	for _, source := range sources {
+		id, p := source.id, source.path
+		if builtin[id] {
+			return fmt.Errorf("permission: %s：不能覆盖内置档位 %s，请改名", p, id)
 		}
-		ents, err := os.ReadDir(dir)
+		if err := checkID(string(id)); err != nil {
+			return fmt.Errorf("permission: %s：%w", p, err)
+		}
+		f, err := decodeMode(p, source.body)
 		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			return fmt.Errorf("permission: %s：%w", dir, err)
+			return err
 		}
-		for _, e := range ents {
-			if e.IsDir() || !strings.HasSuffix(e.Name(), ".toml") {
-				continue
-			}
-			p := filepath.Join(dir, e.Name())
-			id := Mode(strings.TrimSuffix(e.Name(), ".toml"))
-			if builtin[id] {
-				return fmt.Errorf("permission: %s：不能覆盖内置档位 %s，请改名", p, id)
-			}
-			if err := checkID(string(id)); err != nil {
-				return fmt.Errorf("permission: %s：%w", p, err)
-			}
-			b, err := os.ReadFile(p)
-			if err != nil {
-				return err
-			}
-			f, err := decodeMode(p, b)
-			if err != nil {
-				return err
-			}
-			fi, err := e.Info()
-			if err != nil {
-				return err
-			}
-			stamps[p] = fi.ModTime()
-			files[id], src[id] = f, p
-		}
+		files[id], src[id] = f, p
 	}
 	// 先解析没有 base 的档位，再解析带 base 的（base 只能指向没有 base 的档位）。
 	defs := map[Mode]*ModeDef{}
@@ -299,8 +316,16 @@ func (r *Registry) load() error {
 	for id, d := range defs {
 		d.Source, d.Builtin, d.File = src[id], builtin[id], files[id]
 	}
+	// 多文件没有共同的文件系统事务。解析期间主档、基档或目录发生变化时，不发布混合版本。
+	current, err := r.readSources()
+	if err != nil {
+		return err
+	}
+	if !slices.Equal(current, sources) {
+		return errors.New("permission: 解析期间档位文件发生变化")
+	}
 	r.mu.Lock()
-	r.defs, r.stamps = defs, stamps
+	r.defs, r.sources = defs, sources
 	r.mu.Unlock()
 	return nil
 }
@@ -412,50 +437,38 @@ func (r *Registry) List() []*ModeDef {
 
 // Refresh 自定义档位文件有增删改时重读，返回变化的档位名。重读失败保留旧定义并返回错误。
 func (r *Registry) Refresh() ([]Mode, error) {
+	changed, _, err := r.refresh()
+	return changed, err
+}
+
+// 发布后 defs 不再原地修改。核实失败使并发判定失效，但不更新原文缓存。
+func (r *Registry) refresh() ([]Mode, uint64, error) {
 	r.refreshMu.Lock()
 	defer r.refreshMu.Unlock()
-	r.mu.Lock()
-	old, oldStamps := r.defs, r.stamps
-	r.mu.Unlock()
-	cur := map[string]time.Time{}
-	for _, dir := range r.Dirs {
-		if dir == "" {
-			continue
-		}
-		ents, err := os.ReadDir(dir)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, err
-		}
-		for _, e := range ents {
-			if !e.IsDir() && strings.HasSuffix(e.Name(), ".toml") {
-				fi, err := e.Info()
-				if err != nil {
-					return nil, err
-				}
-				cur[filepath.Join(dir, e.Name())] = fi.ModTime()
-			}
-		}
+	cur, err := r.readSources()
+	if err == nil && r.defs != nil && slices.Equal(cur, r.sources) {
+		return nil, r.generation, nil
 	}
-	same := len(cur) == len(oldStamps)
-	for p, t := range cur {
-		if !oldStamps[p].Equal(t) {
-			same = false
+	r.generation++
+	if err != nil {
+		return nil, r.generation, err
+	}
+	old, previous := r.defs, r.sources
+	if err := r.load(cur); err != nil {
+		return nil, r.generation, err
+	}
+	// 多个目录有同名档位时，和 load 一样以最后一个为准。基档只允许继承一层。
+	byID := func(sources []modeSource) map[Mode]modeSource {
+		out := make(map[Mode]modeSource, len(sources))
+		for _, src := range sources {
+			out[src.id] = src
 		}
+		return out
 	}
-	if same {
-		return nil, nil
-	}
-	if err := r.load(); err != nil {
-		// 失败不推进版本，否则下一次工具授权会把旧定义当作已核实。
-		return nil, err
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	before, after := byID(previous), byID(cur)
 	var changed []Mode
 	for id, d := range r.defs {
-		o := old[id]
-		if o == nil || o.Source != d.Source || !oldStamps[d.Source].Equal(r.stamps[d.Source]) ||
-			(d.Base != "" && !oldStamps[r.defs[d.Base].Source].Equal(r.stamps[r.defs[d.Base].Source])) {
+		if before[id] != after[id] || before[d.Base] != after[d.Base] {
 			changed = append(changed, id)
 		}
 	}
@@ -465,7 +478,7 @@ func (r *Registry) Refresh() ([]Mode, error) {
 		}
 	}
 	sort.Slice(changed, func(i, j int) bool { return changed[i] < changed[j] })
-	return changed, nil
+	return changed, r.generation, nil
 }
 
 // Copy 把档位 src 复制成 dir 下的 <dst>.toml。src 没有 base 时新档位写 base = src；
@@ -515,9 +528,7 @@ func (r *Registry) Copy(src, dst Mode, dir string) (string, error) {
 	if err := os.WriteFile(p, []byte(b.String()), 0o644); err != nil {
 		return "", err
 	}
-	r.refreshMu.Lock()
-	defer r.refreshMu.Unlock()
-	if err := r.load(); err != nil {
+	if _, err := r.Refresh(); err != nil {
 		return p, err
 	}
 	return p, nil

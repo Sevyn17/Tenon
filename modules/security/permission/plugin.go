@@ -332,17 +332,31 @@ func (*plug) Setup(cx *component.Registrar) error {
 				return p
 			}
 			// 04 4.3.1：判定从「Authorizes 层」改成 Hub 的 Authorizer（决策服务）。
-			guard := Authorizer(policy)
-			hub.AddAuthorizer(toolhub.AuthorizerFunc(func(ctx context.Context, cx *toolhub.Cx, args json.RawMessage) (toolhub.Decision, error) {
-				// 排队、后台唤醒和已批准调用也经过这里。预检与模型等待期间模板可能已删除。
-				if err := s.Reload(); err != nil {
-					return toolhub.Decision{Action: toolhub.DecisionDeny, Reason: "权限模板无法核实"}, nil
-				}
-				return guard.Authorize(ctx, cx, args)
-			}))
+			hub.AddAuthorizer(s.checkedAuthorizer(policy))
 			return nil
 		}})
 	return cx.Provide("permission", s)
+}
+
+// 排队、后台唤醒和已批准调用也经过这里。查会话头和判定期间不持刷新锁，
+// 若期间发生换代或另一次核实失败，不能用跨版本的档位和上限放行。
+func (s *Sessions) checkedAuthorizer(policy func(string) Policy) toolhub.Authorizer {
+	guard := Authorizer(policy)
+	return toolhub.AuthorizerFunc(func(ctx context.Context, cx *toolhub.Cx, args json.RawMessage) (toolhub.Decision, error) {
+		generation, err := s.reload()
+		if err != nil {
+			return toolhub.Decision{Action: toolhub.DecisionDeny, Reason: "权限模板无法核实"}, nil
+		}
+		d, err := guard.Authorize(ctx, cx, args)
+		if err != nil || d.Action != toolhub.DecisionAllow {
+			return d, err // 需要确认的调用获批后会重新授权。
+		}
+		// 外部编辑不一定触发 Reload。放行前再核实原文，并排除期间变更后又恢复的情况。
+		if current, err := s.reload(); err != nil || current != generation {
+			return toolhub.Decision{Action: toolhub.DecisionDeny, Reason: "授权期间权限模板发生变化或无法核实"}, nil
+		}
+		return d, nil
+	})
 }
 
 func (*plug) Start(*component.Scope) error { return nil }

@@ -324,15 +324,7 @@ func (s *Sessions) Notice(id string) string { return s.NoticeOf(id).Text }
 
 // NoticeOf 同 Notice，另带稳定键与参数。
 func (s *Sessions) NoticeOf(id string) ModeNotice {
-	changed, err := s.reg().Refresh()
-	s.mu.Lock()
-	if s.gen == nil {
-		s.gen = map[Mode]int{}
-	}
-	for _, m := range changed {
-		s.gen[m]++
-	}
-	s.mu.Unlock()
+	err := s.Reload()
 	st := s.get(id)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -489,9 +481,14 @@ func (s *Sessions) DefaultSandboxFor(tool string) toolhub.SandboxMode {
 // Reload 自定义档位文件改过之后立即重读（产品的档位编辑命令写完文件后调），变化的档位标记为已更新：
 // 用着它们的会话下一回合收到"配置已更新"。重读失败保留旧定义并返回错误。
 func (s *Sessions) Reload() error {
-	changed, err := s.reg().Refresh()
-	if err != nil {
-		return err
+	_, err := s.reload()
+	return err
+}
+
+func (s *Sessions) reload() (uint64, error) {
+	changed, generation, err := s.reg().refresh()
+	if err != nil || len(changed) == 0 {
+		return generation, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -501,7 +498,7 @@ func (s *Sessions) Reload() error {
 	for _, m := range changed {
 		s.gen[m]++
 	}
-	return nil
+	return generation, nil
 }
 
 // SetDefault 改当前进程里新会话的缺省档位（产品写完用户级 permissions.toml 后调）。启动参数固定了档位（Pinned）时
